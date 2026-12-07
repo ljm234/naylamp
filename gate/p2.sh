@@ -3480,8 +3480,9 @@ al_salir() {
 	# WHAT DOES NOT WATCH IT, said: no bench row. gate/p2-guard-test.sh runs
 	# each copy with `set -e` in place and would get as far as here, but the seal is NOT
 	# written in the rehearsal, so the branch is not reached from there; and
-	# gate/p2-iron-test.sh sources this file under its own `set -uo pipefail`,
-	# without `-e`, so it reproduces the indulgent version. It is written down instead of
+	# gate/p2-iron-test.sh sources this file and keeps the `-e` of line 55, but its
+	# row 17ha runs this trap inside a command substitution, where bash outside POSIX
+	# mode drops `-e`, so it reproduces the indulgent version. It is written down instead of
 	# pretending that a row covers it.
 	set +e
 	limpia_flota

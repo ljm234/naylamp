@@ -79,7 +79,7 @@ cp "${REPO}/go.work" "${TALLER}/" 2>/dev/null || true
 # was immediate and ugly: `17db` appeared in the falling-row list of EVERY
 # mutant, including the ones that touch nothing of its own, which means the sweep was
 # measuring a bench running in a broken tree and calling it a bite. Only the
-# `.go` files are copied, 144 files and 1.3 MB; nothing is compiled here.
+# `.go` files are copied; nothing is compiled here.
 (cd "${REPO}" && find engine -name '*.go' -print0) | while IFS= read -r -d '' g; do
 	mkdir -p "${TALLER}/$(dirname "${g}")"
 	cp "${REPO}/${g}" "${TALLER}/${g}"
@@ -603,7 +603,7 @@ echo "and the unmutated CONTROL gave ${CONTROL} rows failing over the whole benc
 if [ "${MITADES}" -ne 0 ]; then
 	echo "${MITADES} of those are HALVES of a double defence: they are expected silent, and ${MITADES_MAL} came out otherwise"
 fi
-# ---- THE FOUR THE FOURTH ROUND LEFT UNBACKED -----------------------------------
+# ---- THE FOUR THAT THE FOURTH ROUND LEFT UNBACKED ------------------------------
 #
 # THE CENSUS FOUND THEM AND NOT I. After closing the fourth round the list of
 # rows some mutant knocks down was crossed against the new rows, and FOUR did not appear:

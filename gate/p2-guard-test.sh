@@ -810,19 +810,32 @@ done
 set +e
 count_line="$(declare -f techo_de_ensayos | sed -n 's/^[[:space:]]*\(quedan="\$(.*)"\);*$/\1/p')"
 found="$(printf '%s\n' "${count_line}" | grep -c '^quedan=')"
-got_empty="$(set -euo pipefail; REPO_DIR="${count_dir}/empty"; eval "${count_line}"; printf '%s' "${quedan}")"
-rc_empty=$?
-got_three="$(set -euo pipefail; REPO_DIR="${count_dir}/three"; eval "${count_line}"; printf '%s' "${quedan}")"
-rc_three=$?
+# The two counts run only when exactly one count line was found. With none,
+# ${quedan} trips set -u in each subshell and prints that on standard error;
+# with more than one, the row fails on found all the same.
+got_empty=""; rc_empty=""; got_three=""; rc_three=""
+if [ "${found}" = 1 ]; then
+	got_empty="$(set -euo pipefail; REPO_DIR="${count_dir}/empty"; eval "${count_line}"; printf '%s' "${quedan}")"
+	rc_empty=$?
+	got_three="$(set -euo pipefail; REPO_DIR="${count_dir}/three"; eval "${count_line}"; printf '%s' "${quedan}")"
+	rc_three=$?
+fi
 set -e
 if [ "${found}" = 1 ] && [ "${rc_empty}" -eq 0 ] && [ "${got_empty}" = 0 ] && [ "${rc_three}" -eq 0 ] && [ "${got_three}" = 3 ]; then
 	anota_fila OK
 	printf '%-26s %s\n' "F10-ceiling-count" "0 in an empty gate/out and 3 in one holding three artifacts, status 0 both times   OK"
-else
+elif [ "${found}" = 1 ]; then
 	anota_fila FAILING
 	printf '%-26s %s\n' "F10-ceiling-count" "FAILING: count lines found ${found}; empty gate/out: status ${rc_empty}, count [${got_empty}]; three artifacts: status ${rc_three}, count [${got_three}]"
 	MAL=$((MAL + 1))
+else
+	anota_fila FAILING
+	printf '%-26s %s\n' "F10-ceiling-count" "FAILING: count lines found ${found}, so neither count was run"
+	MAL=$((MAL + 1))
 fi
+# The two fixture trees go with the row: the bench keeps SCRATCH for the logs
+# of its rows, and these hold nothing those logs need.
+rm -rf -- "${SCRATCH}/F10-ceiling-count"
 techo_de_ensayos
 
 echo
