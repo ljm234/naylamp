@@ -1,12 +1,16 @@
 # Naylamp
 
-Naylamp is a distributed vector database written in Go. It stores vectors in
-collections and answers nearest-neighbor queries with an HNSW index. Writes go
-to a write-ahead log before they are applied, with checkpoints and recovery
-after a crash. Each shard is a Raft group of replicas, a router sends each write
-to its shard's leader and merges searches from every shard into one top-k, and
-nodes talk over TCP with mutual TLS 1.3. The engine uses only the Go standard
-library.
+Naylamp is a distributed vector database written in Go. It stores vectors by id
+and answers nearest-neighbor queries, by cosine distance, with an HNSW index.
+Each shard is a Raft group of replicas, a router sends each write to its shard's
+leader and merges searches from every shard into one top-k, and nodes talk over
+TCP with mutual TLS 1.3. The engine uses only the Go standard library.
+
+A write is acknowledged once a majority of its shard's replicas have it on disk,
+in the Raft log, and the leader has applied it. A replica that restarts rebuilds
+its vectors and its index from that log. Folding a long log into a snapshot is
+implemented and tested, but no command turns it on yet, so the log of a running
+node only grows.
 
 The cluster is tested in deterministic simulation. One seed fixes every message
 delay, drop and duplicate, every partition and every crash and restart, so any
@@ -30,28 +34,33 @@ ends with the same state hash on every shard (`TestClusterDST_DeterministicRepla
 | Network partitions | a node cut off from its shard in both directions or in one, then healed | `engine/naylamp/cluster_dst_test.go` |
 | Crashes and restarts | any node, or a shard's current leader, stopped and reopened from its own directory | `engine/naylamp/cluster_dst_test.go` |
 | Power loss | all three replicas of a group lose power, the followers in the middle of their own writes; every file is cut back to its size at the last fsync | `engine/faultio/disk.go`, `engine/naylamp/quorum_powerloss_test.go` |
-| Torn and corrupted log tails | garbage bytes, a cut in the middle of a record, a flipped checksum | `engine/persist/crash_inject_test.go`, `engine/raft/persisted_test.go` |
+| Torn and corrupted log tails | in the Raft log, a record cut short by a power loss and a byte that fails its checksum; in the log of `engine/persist`, garbage bytes and a cut at every byte | `engine/raft/persisted_test.go`, `engine/persist/crash_inject_test.go` |
 
 The cluster sweep, `TestClusterDST_Seeded`, runs two shards of three replicas
 under delay, loss, duplication, partitions, crashes and restarts, and checks that:
 
-- every write the router acknowledged is present, with its last value, once the
-  cluster heals;
+- once the cluster heals, a search finds every vector that was acknowledged and
+  not deleted since;
 - the replicas of each shard hold identical state, compared by hash;
 - each shard holds as many records as an in-memory oracle expects;
-- while faults are active, a read right after a write or a delete reflects it;
+- while faults are active, every read that completes right after a write or a
+  delete reflects it;
 - a search across both shards returns the oracle's nearest neighbors, in order;
 - the sweep injected at least a set number of partitions, crashes and dropped
   messages for its seed count, so a quiet run cannot pass.
 
+The sweep sends writes only to a shard whose three replicas are up and connected,
+which keeps the oracle exact. Partitions and crashes hit the other shard or fall
+between writes; delay, loss and duplication never stop.
+
 The Raft sweep, `TestRaft_SafetyInvariants_Seeded`, checks four safety properties
 from the Raft paper (election safety, log matching, leader completeness and
 state machine safety) on groups of three and five. The single-engine sweep,
-`TestDST_ManySeeds`, checks the store count, the set of indexed ids and the
-reachability of every vector through the graph against an oracle
-(`engine/dst/invariants.go`). In the power-loss test, a write the group
-acknowledged is still there after the cut; the same scenario with fsync turned
-into a no-op brings the write back on none of the three replicas.
+`TestDST_ManySeeds`, drives one collection in memory and checks the store count,
+the set of indexed ids and the reachability of every vector through the graph
+against an oracle (`engine/dst/invariants.go`). In the power-loss test, a write
+the group acknowledged is still there after the cut; the same scenario with
+fsync turned into a no-op brings the write back on none of the three replicas.
 
 ## Build and run
 
@@ -94,10 +103,13 @@ Measured on 6 and 7 December 2026 (UTC) at commit 69d5be1, go1.26.10, Apple M1 M
 | SIFT1M | | recall@10 = 0.9942 at efSearch 100, 0.9990 at 300, 0.9993 at 600 to 2,400 | 1,000,000 vectors of 128 dimensions, 10,000 queries, passed in 4,928 s |
 | `make test`, `make test-race` | 40 per sweep | all 10 packages with tests passed | in 215 s and 234 s |
 
-Every push to main runs `.github/workflows/ci.yml`: build, vet, the tests with
-`-short` under the race detector, the recall floor at 50,000 vectors, govulncheck,
-golangci-lint, five guard scripts in `gate/` that test the project's own
-safeguards, and the tests of `gate/hygiene`.
+The two recall rows measure the index alone, in one process: cosine distance for
+the random vectors, L2 distance for SIFT1M.
+
+Every push to main and every pull request to it runs `.github/workflows/ci.yml`:
+build, vet, the tests with `-short` under the race detector, the recall floor at
+50,000 vectors, govulncheck, golangci-lint, five guard scripts in `gate/` that
+test the project's own safeguards, and gofmt, vet and the tests of `gate/hygiene`.
 
 ## Repository layout
 
@@ -105,14 +117,14 @@ safeguards, and the tests of `gate/hygiene`.
 |---|---|
 | `engine/vector` | vector store, L2 and cosine distance, brute-force search used as ground truth |
 | `engine/hnsw` | HNSW index: insert, delete, search |
-| `engine/persist` | write-ahead log, checkpoints, snapshots, compaction, crash recovery |
-| `engine/raft` | Raft core: election with pre-vote, log replication, snapshot transfer, read index |
+| `engine/persist` | the block format and the index encoding the cluster uses, and a single-node engine with its own write-ahead log, checkpoints and crash recovery, which no command starts |
+| `engine/raft` | Raft core: election with pre-vote, log replication, snapshot transfer, read index; its log, vote and snapshot on disk |
 | `engine/cluster` | simulated network, TCP transport with mutual TLS that ties each frame to its sender's certificate, shard map |
-| `engine/naylamp` | collections, replicated nodes, router, client protocol, cluster tests |
+| `engine/naylamp` | replicated nodes, router, client protocol, in-memory collections, cluster tests |
 | `engine/faultio` | file layer and the fsync-boundary disk used in the power-loss tests |
-| `engine/dst` | single-engine simulation against an oracle |
+| `engine/dst` | simulation of one in-memory collection against an oracle |
 | `engine/cmd` | `naylampd`, a node or routing client process, and `naylamp`, an interactive demo |
-| `gate` | scripts that run the cluster on three Linux hosts with real failures |
+| `gate` | scripts that run the cluster on three Linux hosts with real failures, tests of the project's own safeguards, and checks made before a commit is signed |
 
 ## License
 
