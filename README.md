@@ -108,7 +108,7 @@ the random vectors, L2 distance for SIFT1M.
 
 Every push to main and every pull request to it runs `.github/workflows/ci.yml`:
 build, vet, the tests with `-short` under the race detector, the recall floor at
-50,000 vectors, govulncheck, golangci-lint, five guard scripts in `gate/` that
+50,000 vectors, govulncheck, golangci-lint, six guard scripts in `gate/` that
 test the project's own safeguards, and gofmt, vet and the tests of `gate/hygiene`.
 
 ## Repository layout

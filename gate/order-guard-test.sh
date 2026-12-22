@@ -22,16 +22,6 @@
 # segundo defecto siga abierto, que es DEFER-095. El dia que se cierre, esta fila
 # avisa y hay que decidir que hacer con ella en vez de descubrirlo tarde.
 #
-# Y por eso esta cabecera es mas larga que la de sus vecinas, medido el 5 de
-# septiembre de 2026, contando desde la linea 2 hasta la primera que no es
-# comentario ni blanco: 144 de 435 aqui, 40 de 199 en clean-guard-test.sh y 42
-# de 217 en hook-guard-test.sh. Esa cifra propia se re-cuenta cada vez que la
-# cabecera crece, que es lo que le paso a la version anterior: decia 137 de 429
-# con 141 de 432 debajo cuando entro en d3247e3. Vigila dos defensores en tres paquetes en vez de un
-# guion en uno, y lleva dentro una decision que se tomo una vez y que sin
-# escribir se vuelve a discutir. Si algun dia sobra, lo que sobra es la
-# explicacion del overlay, no el limite.
-#
 # EL LIMITE DEL INSTRUMENTO.
 # Este guion NO muta el arbol. Usa `go test -overlay`, que sustituye ficheros en
 # la COMPILACION: el compilador ve un fichero distinto y el arbol no se toca ni
@@ -121,16 +111,11 @@
 # exito, y esa linea sigue afirmando que lockstep se queda verde cuando ya nadie
 # lo mira.
 #
-# Eso NO se cierra escribiendo un guardian de este guion, y la razon es que la
-# cadena no termina: al guardian le haria falta el suyo. Esta casa ya paro en el
-# segundo nivel y lo hizo en los dos guiones que preceden a este.
-# gate/hook-guard-test.sh no lo corre ni lo vigila nadie: el 5 de septiembre de
-# 2026, git grep -n hook-guard-test devuelve dos lineas y las dos son del propio
-# fichero. Y gate/clean-guard-test.sh si corre en CI, pero nada comprueba que SUS
-# filas sigan mordiendo. Los tres estan en el mismo escalon y por eleccion. Lo
-# que lo sostiene no es un tercer guion, es que quien toque este fichero dispare
-# la fila roja a mano, y la forma medida de romperlo queda dicha: borrar dos de
-# las cuatro comprobaciones de la fila 3.
+# A guard for this script would not close that: it would need a guard of its own,
+# and the chain never ends. gate/clean-guard-test.sh is in the same position: CI
+# runs it, and nothing checks that its rows still fail when they should. In both,
+# whoever changes the file has to run the red rows by hand. The measured way to
+# break this one is to delete two of the four checks of row 3.
 #
 # Uso: ./gate/order-guard-test.sh    (desde donde sea, rc=0 si todas van)
 #

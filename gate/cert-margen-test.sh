@@ -10,11 +10,9 @@
 # seis horas, habria aparecido si el numero hubiera seguido escrito en cada
 # guion.
 #
-# POR QUE ESTA SI PUEDE IR A CI, al reves que gate/hook-guard-test.sh. Aquella
-# depende de `.git/hooks/commit-msg`, que no esta versionado, asi que en un
-# corredor no habria nada que probar (clausula 16). Esta mira ficheros del arbol
-# y acuna certificados de usar y tirar con `openssl`, que es lo unico que
-# necesita. No enciende nada, no toca la nube y no escribe fuera de su caja.
+# It can run in CI because it reads files of the tree and mints throwaway
+# certificates with `openssl`, and needs nothing else. It powers nothing on,
+# touches no cloud and writes nothing outside its own directory.
 #
 # Uso: ./gate/cert-margen-test.sh    (desde donde sea, rc=0 si todas van)
 

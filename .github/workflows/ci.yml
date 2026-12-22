@@ -238,6 +238,13 @@ jobs:
       - name: Shell guard
         working-directory: .
         run: ./gate/clean-guard-test.sh
+      # The message guard tests the three checks a commit message goes through
+      # before it is signed: gate/msg-shas.sh, gate/msg-sitio.sh and
+      # gate/msg-cifras.sh. It makes the repositories and folders it needs under
+      # the system temporary directory, and reads nothing else of the tree.
+      - name: Message guard
+        working-directory: .
+        run: ./gate/msg-guard-test.sh
       # order-guard-test.sh lands the day the defender it fires does, and it is
       # the piece that takes TestPowerCutSweep_EveryReplicaStillBoots out of the
       # class DEFER-077 is about. That defender closes two ordering defects no
@@ -311,14 +318,9 @@ jobs:
       - name: Order guard
         working-directory: .
         run: ./gate/order-guard-test.sh
-      # THE TLS MARGIN GUARD, and it is here for a reason that its sibling
-      # gate/hook-guard-test.sh cannot claim. That one depends on
-      # .git/hooks/commit-msg, which is not versioned, so a runner would have
-      # nothing to test and it would be red always; clause 16 of the backlog
-      # protocol is written about exactly that. This one reads files of the tree
-      # and mints throwaway certificates with openssl, which every runner has.
-      # It powers nothing on, touches no cloud and writes only inside its own
-      # temporary directory.
+      # The TLS margin guard reads files of the tree and mints throwaway
+      # certificates with openssl, which every runner has. It powers nothing on,
+      # touches no cloud and writes only inside its own temporary directory.
       #
       # WHAT IT DEFENDS is not the number but the AGREEMENT. gate/build.sh
       # re-mints only when the material fails the margin and gate/p2-preflight.sh
