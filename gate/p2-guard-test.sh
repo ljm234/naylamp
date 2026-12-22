@@ -177,23 +177,17 @@ otro_banco_vivo() {
 # borraba. Eso si borraba estado ajeno.
 CERROJO="${MARCA_BANCO}.lock"
 if ! mkdir "${CERROJO}" 2>/dev/null; then
-	# EL PERDEDOR NO ROBA EL CERROJO POR NO VER TODAVIA EL MARCADOR, y esa era la
-	# fuga que caza la fila 13g del banco de guardas. La primera version hacia:
-	# mkdir falla -> pregunto por el marcador -> no esta -> lo doy por resto,
-	# rmdir, mkdir, sigo. Con dos bancos saliendo a la vez, el ganador toma el
-	# cerrojo y todavia no ha escrito su marcador, asi que el perdedor lo lee
-	# ausente y se cuela: pasaban los DOS, medido.
-	#
-	# La ventana entre tomar el cerrojo y escribir el marcador es de milisegundos,
-	# asi que el perdedor ESPERA a que aparezca, con cota, y solo despues de
-	# gastarla lo trata como resto. La cota va corta porque lo unico que se espera
-	# es un printf y un mv.
+	# The copy that has the lock writes its marker a few milliseconds later. A
+	# second copy waits for it, up to three seconds, before it treats the lock as
+	# one that an old run left behind. While it waits, it asks for a live bench and
+	# for nothing else: a marker that appears between two questions belongs to the
+	# copy that is running. Rows 13g, 13h and 13i of gate/clean-guard-test.sh start
+	# two copies at once.
 	OTRO=""
 	i_cerrojo=0
 	while [ "${i_cerrojo}" -lt 30 ]; do
 		if OTRO="$(otro_banco_vivo)"; then break; fi
 		OTRO=""
-		[ -f "${MARCA_BANCO}" ] && break
 		sleep 0.1
 		i_cerrojo=$((i_cerrojo + 1))
 	done

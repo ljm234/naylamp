@@ -542,20 +542,9 @@ wait "${pid_vivo2}" 2>/dev/null || true
 # existe: las dos filas salieron FALLA por no encontrar el guion y no por lo que
 # venian a medir, que es un falso rojo tan inutil como un falso verde.
 BANCO="${AQUI}/p2-guard-test.sh"
-# Si el banco no esta, las OCHO filas se saltan con su fallo cada una. La
-# version anterior ponia BANCO="" y seguia: tres filas mas abajo, `sed ... ""`
-# devuelve 1 bajo set -e y mata el guion DESPUES de que la redireccion haya creado
-# gate/banco-sin-guarda-de-prueba.sh vacio, que se queda en el arbol sin que nadie
-# lo diga. Medido: rc 1 y el fichero creado igual.
-#
-# Y ERAN OCHO Y NO CUATRO, que es una correccion del 8 de septiembre de 2026. Un
-# lector conto las etiquetas que viven dentro del bloque BANCO_OK y salieron ocho:
-# 13, 13a, 13b, 13c, 13d, 13e, 13f y 13g. El respaldo nombraba cuatro, asi que sin
-# el banco desaparecian cuatro filas SIN fallo y sin cuenta, n_filas daba 23 en vez
-# de 27, y ninguna de las dos anti-vacuidades lo notaba porque las dos cuentas
-# seguian casando entre si. Ademas una de las cuatro se llamaba "13d limpia" y la
-# fila de verdad se llama "13d retira": el respaldo describia una fila que no
-# existe. Las etiquetas de aqui son las de las filas, copiadas de ellas.
+# Without the bench, every row of this block fails here under its own name. A list
+# that left one out would lose it with no failure and no change in the count, and
+# going on with an empty path would end this script half way under set -e.
 BANCO_OK=1
 if [ ! -x "${BANCO}" ]; then
 	BANCO_OK=0
@@ -567,6 +556,8 @@ if [ ! -x "${BANCO}" ]; then
 	anota_fila FAILING; mal "13e rojo(f): FALLA, sin banco no se puede medir"
 	anota_fila FAILING; mal "13f ajeno:   FALLA, sin banco no se puede medir"
 	anota_fila FAILING; mal "13g a-la-vez: FALLA, sin banco no se puede medir"
+	anota_fila FAILING; mal "13h window:  FAILING, there is no bench to measure"
+	anota_fila FAILING; mal "13i red:     FAILING, there is no bench to measure"
 fi
 
 if [ "${BANCO_OK}" -eq 1 ]; then
@@ -787,7 +778,49 @@ retira_marca_banco' 2>/dev/null || true
 		anota_fila FAILING; mal "13g a-la-vez: FALLA, pasaron ${llegaron}; el cerrojo no excluye"
 	fi
 	limpia_arnes
-	rm -f "${ARNES}" "${ARNES_LARGO}" "${ARNES_SOLAPA}" "${ARNES_SIN_GUARDA}" "${ARNES_SIN_RET}"
+
+	# 13h: two at once again, with the window between them held open. The one that
+	# has the lock waits before it writes its marker, and the other waits after it
+	# asks for a live bench, so the marker shows up in between. Only one may get
+	# past.
+	# 13i, red: the same with the wait as it was, which also ended when it saw a
+	# marker. Both get past.
+	ARNES_VENTANA="${CAJON}/ventana-p2-guard-test.sh"
+	ARNES_VIEJO="${CAJON}/viejo-p2-guard-test.sh"
+	awk '/^printf .pid: / { print "sleep 0.5" } { print } $0 == "\t\tOTRO=\"\"" { print "\t\tsleep 1" }' "${ARNES_SOLAPA}" > "${ARNES_VENTANA}"
+	awk '{ print } $0 == "\t\tsleep 1" { print "\t\t[ -f \"${MARCA_BANCO}\" ] && break" }' "${ARNES_VENTANA}" > "${ARNES_VIEJO}"
+	a_la_vez() {
+		# a_la_vez <script> <files>: starts it twice at once and prints how many of
+		# the two got past the prologue.
+		limpia_arnes
+		bash "$1" > "$2-1.txt" 2>&1 &
+		pa=$!
+		bash "$1" > "$2-2.txt" 2>&1 &
+		pb=$!
+		wait "${pa}" 2>/dev/null || true
+		wait "${pb}" 2>/dev/null || true
+		limpia_arnes
+		cat "$2-1.txt" "$2-2.txt" | grep -c "pase el prologo" || true
+	}
+	largo() { wc -l < "$1"; }
+	if [ $(($(largo "${ARNES_VENTANA}") - $(largo "${ARNES_SOLAPA}"))) -ne 2 ] || [ $(($(largo "${ARNES_VIEJO}") - $(largo "${ARNES_VENTANA}"))) -ne 1 ]; then
+		anota_fila FAILING; mal "13h window:  FAILING, the copies do not hold the window open"
+		anota_fila FAILING; mal "13i red:     FAILING, the copies do not hold the window open"
+	else
+		llegaron=$(a_la_vez "${ARNES_VENTANA}" "${CAJON}/a13h")
+		if [ "${llegaron}" -eq 1 ]; then
+			anota_fila OK; echo "13h window:  OK, with the window held open only one got past"
+		else
+			anota_fila FAILING; mal "13h window:  FAILING, with the window held open ${llegaron} got past"
+		fi
+		llegaron=$(a_la_vez "${ARNES_VIEJO}" "${CAJON}/a13i")
+		if [ "${llegaron}" -eq 2 ]; then
+			anota_fila OK; echo "13i red:     OK, with the old wait both got past"
+		else
+			anota_fila FAILING; mal "13i red:     FAILING, with the old wait ${llegaron} got past, so row 13h does not test the wait"
+		fi
+	fi
+	rm -f "${ARNES}" "${ARNES_LARGO}" "${ARNES_SOLAPA}" "${ARNES_SIN_GUARDA}" "${ARNES_SIN_RET}" "${ARNES_VENTANA}" "${ARNES_VIEJO}"
 fi
 
 n_filas=$(grep -c . "${ROW_LOG}" || true)
