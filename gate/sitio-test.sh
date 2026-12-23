@@ -1,38 +1,20 @@
 #!/usr/bin/env bash
-# sitio-test.sh: una fila que llama a una funcion por su NOMBRE no cubre el SITIO
-# desde el que esa funcion se llama de verdad.
+# sitio-test.sh: finds the functions of gate/p2.sh that gate/p2-iron-test.sh
+# tests by their name while nothing tests the place where the script calls them.
 #
-# DE DONDE SALE, y no es un habito: es una clase que mordio CINCO veces el 9 de
-# septiembre de 2026, en un solo dia, y las cinco con la misma forma. `banner` no
-# despachaba a su rama de fierro y las filas llamaban a `banner_fierro`, asi que
-# seguian verdes. `veredicto_en_vuelo` abria un `begin_check` dentro del bloque de
-# `P2.cut.fired` y le borraba los FAIL, y la fila la llamaba sola, donde funciona.
-# `comprueba_rango_en_vuelo` sabia contar y nadie miraba que el escritor la
-# CORRIERA. El manifiesto del escritor nunca se metia en el python que lo consume,
-# que es donde estaba el bloqueante. Y `barre_ensayos_viejos` se llama desde la
-# trampa de salida, que ninguna fila ejerce.
+# A row that calls a function shows that the function works. It does not show
+# that gate/p2.sh calls it, or calls it at the right moment: that call can be
+# missing, or come too early, with every row green.
 #
-# LAS CINCO SE ARREGLARON UNA A UNA, y esa es justo la senal de que hacia falta
-# esto: una clase que se arregla por instancias vuelve. Lo que este guion trae es
-# el PREDICADO, que no depende de que nadie se acuerde.
+# What counts as not covered: a function that a row calls by its name,
+# that gate/p2.sh also calls as a statement of its own, inside another
+# function that no row runs.
 #
-# EL PREDICADO, escrito antes de contar nada:
+# A call whose value is used, in an `if`, a substitution or a condition, is left
+# out. There the row and the script ask the function for the same thing.
 #
-#   Una fila NO cubre el SITIO de una funcion si la invoca POR SU NOMBRE y esa
-#   funcion tiene al menos un sitio de llamada DESNUDO -una sentencia por si sola,
-#   cuyo lugar y cuyo orden importan- dentro de otra funcion del guion que NINGUNA
-#   fila del banco llega a ejercer.
-#
-# Y LO QUE EL PREDICADO DESCARTA A PROPOSITO, porque contarlo seria contar de mas:
-# si el sitio consume el VALOR que la funcion devuelve -dentro de un `if`, de una
-# sustitucion o de una condicion- entonces llamarla por su nombre mide exactamente
-# lo mismo que mide el sitio, y la fila si lo cubre. Medido sobre el banco de hoy:
-# el predicado grueso da 43 pares y el afilado 23, o sea que veinte de aquellos
-# eran predicados puros leidos por su valor.
-#
-# COMO SE USA: lo que no este cubierto tiene que estar DECLARADO abajo, con su
-# razon escrita. Un par nuevo que no este ni cubierto ni declarado pone rojo este
-# guion. No es un techo que se sube: es una lista que se lee.
+# What is not covered has to be declared below, with its reason. A call that is
+# neither covered nor declared makes this script fail.
 set -uo pipefail
 
 echo "BANCO: sitio-test"
@@ -53,10 +35,8 @@ import re, sys, collections, io
 
 guion, banco = sys.argv[1], sys.argv[2]
 
-# LO DECLARADO, y cada linea lleva su razon. Un par que este aqui no pone rojo el
-# guion; uno que no este ni aqui ni cubierto, si. La lista se lee, no se cuenta:
-# quien anada uno tiene que escribir por que, y esa frase es la que un lector
-# discute.
+# Each declared pair, a function and the place that calls it, with the reason
+# why no row runs that place.
 DECLARADO = {
     ('escribe_running', 'phase_build'):
         'phase_build cruza-compila y despliega, o sea que ejercerla aqui seria construir binarios dentro de un banco que existe para no encender nada. El sitio es UNA linea sin condicion.',
@@ -70,15 +50,8 @@ DECLARADO = {
         'mismo caso, y aparecio al enrutar la 17ia por el despacho: la fase del corte ya se ejerce entera, pero el ORDEN en que main la llama respecto de las otras siete no lo mira nadie, y eso se dice en vez de darse por cubierto.',
 }
 
-# LA CONTABILIDAD DEL GATE VA APARTE, y con su razon: begin_check, end_check,
-# fail, pass, note, record_verdict y not_run no son piezas de nada. Son el andamio
-# con el que una fila CONSTRUYE una secuencia para probar el sitio de otra cosa, y
-# marcarlas como "probadas por su nombre" seria contar como defecto justo el gesto
-# que lo arregla. Su sitio esta en cada fase, y el UNICO sitio suyo que ha decidido
-# algo -el `begin_check` que veredicto_en_vuelo abria dentro del bloque de
-# P2.cut.fired y le borraba los FAIL- tiene su propia fila, que monta esa secuencia
-# exacta y mira el VEREDICTO. Excluirlas sin decirlo seria la trampa; decirlo es la
-# lista.
+# The functions that keep the account of the gate are left out. Rows use them to
+# build the sequence they test, so a call by name says nothing here.
 CONTABILIDAD = {'begin_check', 'end_check', 'fail', 'pass', 'note',
                 'record_verdict', 'not_run', 'verdict_of', 'stop'}
 
@@ -110,20 +83,13 @@ def es_com(l):
     return l.lstrip().startswith('#')
 
 def solo_codigo(l):
-    # EL RECORRIDO SABE DE COMILLAS, y la primera version no. Contaba parentesis a
-    # secas, asi que un `grep -q 'os.fsync(os.open'` le desbalanceaba la cuenta: el
-    # tramo de la sustitucion se comia el resto de la linea, la prosa del final
-    # sobrevivia dentro de el, y la guarda daba un falso positivo. Una guarda que
-    # senala lo que esta bien se apaga tan rapido como una que calla lo que esta
-    # mal. Aqui se recorre caracter a caracter llevando el estado de las comillas,
-    # y un parentesis dentro de comillas no cuenta.
+    # Walks the line and keeps the code, without the text in quotes. A
+    # parenthesis inside quotes is not counted, so a pattern such as
+    # `os.fsync(os.open` does not upset the count.
     #
-    # Y SE APLICA POR DENTRO DE LAS SUSTITUCIONES, que es la otra mitad y la que
-    # mentia en la direccion PELIGROSA. Una fila que LEE el texto de una fase, con
-    # un `$(awk '/^phase_cut_fierro/,/^}/' p2.sh)`, contaba como si la EJERCIERA, y
-    # entonces todo lo que tenga su sitio ahi dentro salia cubierto sin estarlo.
-    # Cinco pares reales desaparecian por esa via. Recorrer tambien por dentro deja
-    # el patron del awk donde le toca, que es en la prosa.
+    # Substitutions are walked in the same way. A row that reads the
+    # text of a phase, as in $(awk '/^phase_cut_fierro/,/^}/' p2.sh),
+    # names it and does not run it.
     fuera, i, n = [], 0, len(l)
     while i < n:
         c = l[i]
@@ -133,8 +99,8 @@ def solo_codigo(l):
             fuera.append(' ')
             continue
         if c == '"':
-            # una cadena entre comillas dobles PUEDE llevar sustituciones dentro, y
-            # esas si son codigo. Se recorre por dentro y solo se conservan ellas.
+            # A text in double quotes can hold substitutions, and those are
+            # code. Only they are kept.
             i += 1
             while i < n and l[i] != '"':
                 if l[i] == '$' and i + 1 < n and l[i + 1] == '(':
@@ -154,8 +120,8 @@ def solo_codigo(l):
     return ''.join(fuera)
 
 def _sustitucion(l, i, n):
-    # devuelve el texto de la sustitucion que empieza en i, y donde acaba. Cuenta
-    # parentesis SALTANDOSE los que van dentro de comillas.
+    # Returns the text of the substitution that begins at i, and where it ends.
+    # The parentheses inside quotes are not counted.
     j, hondo = i + 2, 1
     while j < n and hondo:
         c = l[j]
@@ -183,14 +149,8 @@ for n in defs:
     for k, l in enumerate(src):
         if a <= k <= b or es_com(l):
             continue
-        # EL LADO DEL GUION SE MIRA CON LAS MISMAS GAFAS QUE EL DEL BANCO, y hasta
-        # la cuarta vuelta no. Aqui se casaba la linea CRUDA, asi que un nombre de
-        # funcion dentro de un `note "...seal_artifact..."` entraba en sitios[] como
-        # si fuera una llamada. El ancla de `desnuda` tapaba casi todo el dano -una
-        # cita dentro de comillas no empieza la linea- pero la asimetria es el
-        # defecto: dos lados de la misma comparacion leidos con dos reglas. Una
-        # guarda cuya cuenta depende de que nadie escriba el nombre en un mensaje se
-        # apaga el dia que alguien mejore un mensaje.
+        # The script is read with the same rule as the bench, so that the name
+        # of a function inside a message does not count as a call.
         l = solo_codigo(l)
         if not pat.search(l):
             continue
@@ -203,10 +163,9 @@ filas, ini = [], 0
 for k, l in enumerate(b):
     m = re.match(r'^\s*(fila|roja|no_aplica)\s+(\S+)', l)
     if m:
-        # LA DEFINICION DE `roja` NO ES UNA FILA. `roja` esta escrita en terminos de
-        # `fila`, con un `fila "${id}" ...` dentro de su cuerpo, y ese renglon casa
-        # este patron como cualquier otro. Un id que no es un literal es el ayudante
-        # y no una fila del banco, y contarlo inflaba la cifra que esta casa archiva.
+        # `roja` is written in terms of `fila`, so its own body
+        # matches this pattern. An id that is not a literal belongs to
+        # a helper and not to a row.
         if not re.match(r'^[0-9A-Za-z]+$', m.group(2)):
             continue
         filas.append({'id': m.group(2), 'cuerpo': b[ini:k + 1]})
@@ -216,24 +175,11 @@ if len(filas) < 50:
     print('test: VACIO. Solo %d filas extraidas de %s' % (len(filas), banco), file=sys.stderr)
     raise SystemExit(1)
 
-# LA PROSA DE UNA FILA NO CUENTA COMO INVOCACION, y la primera version de este
-# guion la contaba. Se midio quitandole a una fila la llamada que da su cobertura:
-# la guarda siguio verde, porque el NOMBRE de la funcion seguia apareciendo dentro
-# del texto que la fila imprime. Una guarda que confunde nombrar con llamar dice
-# que todo esta cubierto en cuanto alguien escriba la palabra, que es la forma mas
-# barata de un verde falso.
+# What a row prints does not count as a call. The substitutions are set aside,
+# the text in quotes is dropped, and only then is the name looked for.
 #
-# LO QUE SI CUENTA: el codigo. Se conservan las sustituciones $(...), que es donde
-# una fila llama de verdad, y se tira todo lo que quede entre comillas, que es
-# donde una fila HABLA. El orden importa: primero se apartan las sustituciones,
-# luego se borra la prosa, y solo entonces se busca.
-# Y EL PATRON SIN COMILLAS TAMPOCO ES UNA LLAMADA. `solo_codigo` ya deja fuera
-# `grep -q 'phase_cut_fierro'`, porque el patron va entrecomillado; un
-# `grep -c phase_cut_fierro gate/p2.sh` a pelo se colaba y contaba como si la fila
-# EJERCIERA la fase. Ninguna fila del banco lo hacia el 9 de septiembre de 2026
-# -se midio antes de escribir esto, y salieron cero- asi que esto no arregla nada
-# que estuviera roto: cierra la puerta antes de que alguien la use, que es cuando
-# sale barato. La direccion del fallo es la peligrosa, la de dar por cubierto.
+# The pattern given to grep, sed or awk is not a call either, also
+# when it has no quotes.
 _BUSCADORES = re.compile(r'\b(?:grep|egrep|fgrep|sed|awk)\b((?:\s+-{1,2}[A-Za-z0-9-]+)*)\s+(\S+)')
 
 def sin_patron(l):
@@ -252,24 +198,11 @@ ejercidas = set()
 for f in filas:
     ejercidas |= f['invoca']
 
-# LA COBERTURA SE PROPAGA POR EL GRAFO, y no hacerlo era el mismo defecto que este
-# guion existe para cazar, cometido por el guion. `ejercidas` era el conjunto de
-# nombres que alguna fila escribe LITERALMENTE. Con eso, una fila que corre
-# `phase_cut` con ES_FIERRO=1 -y que por tanto recorre `phase_cut_fierro` entera,
-# que es justo la forma buena- dejaba a `phase_cut_fierro` FUERA de las ejercidas,
-# y los sitios que viven dentro de ella salian descubiertos. La guarda premiaba
-# llamar a la pieza por su nombre y castigaba entrar por el circuito. Se midio el
-# 9 de septiembre de 2026 al enrutar la 17ia por el despacho: tres pares aparecieron
-# de golpe sobre un banco que acababa de mejorar.
-#
-# LO QUE SE PROPAGA Y LO QUE NO: si una fila ejerce f, se dan por alcanzadas las
-# funciones cuyo sitio de llamada vive DENTRO del cuerpo de f, y asi hacia abajo.
-# Es una sobre-aproximacion consciente: una llamada en una rama no tomada cuenta
-# igual. La misma sobre-aproximacion que ya se hacia para las llamadas directas,
-# porque ejercer una funcion tampoco garantiza recorrer todas sus lineas. Lo que
-# NO se propaga es `main`, que no lo ejerce ninguna fila y por eso no arrastra el
-# guion entero; el dia que alguna lo ejerza, esta guarda se apaga sola y la linea
-# de abajo tiene que volverse a pensar.
+# What a row runs also runs what it calls, so the calls inside a function
+# that a row runs count as covered, and so on down. It says a little too
+# much, because a call in a branch that is not taken counts too. `main` is
+# run by no row. If one ran it one day, everything would count as covered and
+# this rule would have to change.
 llama = collections.defaultdict(set)
 for n in sitios:
     for (_, c, _t) in sitios[n]:
@@ -298,12 +231,9 @@ declarados = [p for p in pares if p in DECLARADO]
 huerfanos = [p for p in pares if p not in DECLARADO]
 
 print('guion: %s, %d funciones' % (guion.split('/')[-1], len(defs)))
-# Y LA CIFRA SE DICE CON SU PREDICADO. Estos son los BLOQUES en que se parte el
-# banco, uno por cada `fila`, `roja` o `no_aplica` con id literal. No coincide con
-# las filas que el banco EJECUTA y no tiene por que: las dos `no_aplica` son
-# alternativas de filas que tambien estan escritas, y hay filas dentro de un `if`
-# que solo corren en su rama. Decir "N filas" a secas era declarar una poblacion
-# que no era la suya, en un fichero cuyas cifras se archivan y se re-derivan.
+# These are the blocks of the bench, one for each `fila`, `roja` or
+# `no_aplica` with a literal id. They are not the rows it runs: some blocks
+# are the two sides of one `if`.
 print('banco: %s, %d bloques de fila, %d ids distintos'
       % (banco.split('/')[-1], len(filas), len({f['id'] for f in filas})))
 print()
@@ -319,18 +249,8 @@ if huerfanos:
               % (n, c, ', '.join(quien)))
 print()
 
-# LA GUARDA SE VIGILA A SI MISMA, y la cuarta vuelta del lector la pidio con la
-# cuenta puesta: de trece exenciones escritas, el guion solo alcanzaba CINCO. Las
-# otras ocho eran cadaveres. Y no eran inocentes: estaban muertas porque el banco
-# habia CUBIERTO sus sitios de verdad -las filas del recorrido de al_salir y la
-# del despacho por ES_FIERRO- asi que seguian ahi como exenciones vivas para el
-# dia en que esa cobertura se perdiera. Una regresion que descubriera el sitio de
-# seal_artifact en al_salir habria entrado en silencio, absorbida por una linea
-# escrita meses antes para un mundo distinto.
-#
-# UNA EXENCION QUE YA NO HACE FALTA SE BORRA, no se deja dormida. Un cadaver aqui
-# es rojo por la misma razon por la que lo es un par sin declarar: los dos son el
-# guion diciendo que algo esta cubierto sin que nadie lo haya vuelto a comprobar.
+# A declaration that is no longer needed has to be removed. If it stayed, it
+# would hide the loss of the row that covers the call today.
 cadaveres = sorted(p for p in DECLARADO if p not in pares)
 if cadaveres:
     print('DECLARACIONES MUERTAS, que exoneran un sitio que ya nadie descubre:')
@@ -338,10 +258,7 @@ if cadaveres:
         print('  %-24s en %-22s ya no aparece como par: o el sitio esta cubierto y '
               'la linea sobra, o la funcion se renombro y la linea miente' % (n, c))
     print()
-# LA ETIQUETA DICE PARES Y NO FILAS, que es lo que esta linea cuenta. Decia
-# `filas` y publicaba 5 sobre un banco de 129, o sea que la cifra que la casa
-# archiva y re-deriva nombraba una poblacion que no era la suya. La cuenta de
-# filas del banco va aparte y arriba.
+# The total counts pairs and not rows.
 print('RESULTADO: %d pares, %d en FALLA' % (len(pares), len(huerfanos) + len(cadaveres)))
 if huerfanos:
     print('test: %d par(es) prueban la PIEZA y no el SITIO, y no estan declarados.' % len(huerfanos), file=sys.stderr)

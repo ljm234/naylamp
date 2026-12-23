@@ -1,43 +1,25 @@
 #!/bin/sh
-# sello-test.sh: el sello de gate/p1.sh se TERMINA, y una corrida matada entre el
-# sello y su veredicto final se distingue de una completa mirando el artefacto.
+# sello-test.sh: tests that gate/p1.sh finishes its seal, so that a run
+# killed between the seal and its last verdict can be told from a
+# complete one by its artifact.
 #
-# DE DONDE SALE. El 8 de septiembre de 2026 se pregunto si p1.sh puede morir
-# despues de escribir el sello y antes de emitir su veredicto final. La respuesta
-# medida es que si, pero solo por SIGKILL o por perdida de maquina: las senales
-# atrapables llegan diferidas hasta que cleanup termina. La defensa que se
-# propuso entonces fue que el artefacto se delata solo, porque el sello lleva
-# `expected:` y `verdicts:` y una corrida a medias tendria menos veredictos que
-# esperados.
+# The seal, a file named SEALED, lists the verdicts a run expects and the ones
+# it gave. It is written while the run is alive, before P1.hygiene gives its
+# verdict, so a complete run would show 18 verdicts for 19 expected, the same as
+# one that was killed there. completa_el_sello closes the seal at the end: it
+# writes the last verdicts and a line `closed:` with the time.
 #
-# ESA DEFENSA ERA FALSA, y lo demostro el propio archivo. seal_artifact no
-# reescribe: su primera guarda es `[ -e SEALED ] && return 0`. El sello que vale
-# lo escribe phase_hygiene mientras la corrida vive, o sea ANTES de que
-# P1.hygiene emita su veredicto, asi que las TRES corridas de fierro archivadas
-# llevan 19 esperados y 18 veredictos, y el que falta es siempre P1.hygiene. Una
-# corrida completa tenia exactamente la misma forma que una matada en la ventana:
-# la senal valia lo mismo en los dos casos, que es no valer nada.
+# The rows check that both counts agree in a complete run, that a seal this run
+# did not write is left alone, and that the line `expected:`, which the
+# subcommand seals compares, comes out byte for byte the same.
 #
-# QUE PRUEBA ESTE BANCO. Que completa_el_sello deja las dos cuentas iguales en
-# una corrida completa, que no toca el sello cuando no fue esta corrida quien lo
-# escribio, y que `expected:` sale identica byte a byte, que es la linea que el
-# subcomando seals compara para proponer sustituciones.
-#
-# CORRE LA FUNCION DE VERDAD, no una copia de su logica: la extrae de gate/p1.sh
-# por sus llaves y la mete en este shell. Si alguien la renombra o la borra, la
-# extraccion sale vacia y el banco lo dice en vez de quedarse verde probando aire.
+# The function is taken from gate/p1.sh itself. If it is renamed or removed,
+# nothing is found and the script says so.
 
 set -eu
 
-# QUIEN ES ESTE BANCO, dicho en su PRIMERA linea de salida y en una forma que no
-# es prosa. Entra el 8 de septiembre de 2026. El barrido que revisa el archivo de
-# corridas/ clasificaba cada captura buscando por el CUERPO el texto de alguna de
-# sus filas, y eso tiene dos agujeros medidos: el texto de una fila se reescribe,
-# y entonces las capturas de ese banco dejan de existir para el barrido sin que
-# nadie lo note; y un informe ESCRITO que cita unas filas se cuenta como corrida,
-# que es como cuatro analisis del archivo acabaron contados como capturas. Una
-# cita vive siempre por el medio de un fichero, nunca en su primera linea, asi que
-# esta linea distingue una corrida de una cita a una corrida.
+# The first line names the bench, which tells a saved run from a
+# text that quotes its rows.
 echo "BANCO: sello-test"
 
 . "$(dirname "$0")/entorno.sh"
@@ -54,11 +36,9 @@ ROW_LOG="${CAJON}/bench-rows"
 anota_fila() { printf '%s\n' "$1" >> "${ROW_LOG}"; }
 fallos=0
 mal() { echo "$1" >&2; fallos=$((fallos + 1)); }
-# UNA FILA PUEDE NO APLICAR AQUI, y entonces no se cuenta como fila. gate/out/
-# esta en .gitignore, asi que la fila que mide el sello de fierro archivado no
-# existe en CI: la evidencia no se versiona. Clausula 16. Contarla como OK seria
-# publicar un pase que nadie corrio, y contarla como FALLA pondria roja a CI por
-# la ausencia de algo que CI no puede tener. Se declara y se cuenta aparte.
+# A row that does not apply on this machine is not counted. gate/out is not in
+# git, so the row that reads the seal of a real run has nothing to read in a
+# clone. It is announced and counted apart.
 omitidas=0
 no_aplica() { echo "$1" >&2; omitidas=$((omitidas + 1)); }
 
@@ -73,7 +53,7 @@ limpia_y_cierra() {
 }
 trap limpia_y_cierra EXIT
 
-# ---- la extraccion, y su propia anti-vacuidad -------------------------------
+# ---- the function, taken from gate/p1.sh ----
 FUENTE="${CAJON}/completa_el_sello.sh"
 awk '/^completa_el_sello\(\) \{$/,/^\}$/' "${P1}" > "${FUENTE}"
 n_ext=$(grep -c '' "${FUENTE}" || true)
@@ -88,11 +68,11 @@ if ! grep -q 'SELLO_ESCRITO_AQUI' "${FUENTE}"; then
 fi
 echo "extraidas ${n_ext} lineas de completa_el_sello desde gate/p1.sh"
 
-# ---- un sello de mentira con la forma exacta del de verdad -------------------
+# ---- a seal with the form of the real ones ----
 ESPERADOS="P1.pre P1.provenance P1.exact P1.ledger P1.reach P1.recall.500 P1.recall.5k P1.recall.50k P1.point.ledger P1.point.exact P1.point.reach P1.point.shape P1.point.floor P1.red.reach P1.red.ledger P1.red.ghost P1.red.floor P1.red.shape P1.hygiene"
 
 siembra() {
-	# $1 = run id, $2 = veredictos que YA estan en el sello
+	# $1 = run id, $2 = the verdicts the seal already has
 	rm -rf -- "${TMPDIR:-/tmp}/naylamp-sello-$$/out/p1-$1"
 	mkdir -p "${TMPDIR:-/tmp}/naylamp-sello-$$/out/p1-$1"
 	{
@@ -116,7 +96,7 @@ siembra() {
 
 cuenta() { grep -m1 "^$2:" "$1" | sed "s/^$2: *//" | tr ' ' '\n' | grep -c . || true; }
 
-# El juego de veredictos completo y el que escribe phase_hygiene (uno menos).
+# All the verdicts, and the ones phase_hygiene writes, which are one fewer.
 VER_COMPLETO=""
 for e in ${ESPERADOS}; do VER_COMPLETO="${VER_COMPLETO}${e}=pass "; done
 VER_PARCIAL=""
@@ -125,15 +105,13 @@ for e in ${ESPERADOS}; do
 	VER_PARCIAL="${VER_PARCIAL}${e}=pass "
 done
 
-# corre <run id> <bandera> <out_local> ; deja la salida de error en ${CAJON}/err
+# corre <run id> <flag> <out_local>: leaves what it says on
+# stderr in ${CAJON}/err
 corre() {
 	(
-		# `set +e` REPRODUCE EL CONTEXTO REAL Y NO LO RELAJA, y sin el este banco
-		# probaba una situacion que no ocurre. `cleanup` de gate/p1.sh hace `set +e`
-		# en su segunda linea y llama a la funcion despues, asi que una redireccion
-		# que falla NO aborta alli. Heredando el `set -e` de este banco, el caso del
-		# directorio sin permiso de escritura moria antes de llegar al `if` que
-		# decide, y la fila salia roja por el arnes y no por el objeto.
+		# In gate/p1.sh, cleanup turns errexit off before it calls this
+		# function, so a failed redirection does not end it. The rows
+		# need the same setting.
 		set +e
 		. "${FUENTE}"
 		OUT_DIR="${TMPDIR:-/tmp}/naylamp-sello-$$/out"
@@ -145,7 +123,7 @@ corre() {
 	) 2> "${CAJON}/err" || true
 }
 
-# ---- 1 completa -------------------------------------------------------------
+# ---- 1. a complete run ----
 siembra 20260908T100000Z-111 "${VER_PARCIAL}"
 S="${CAJON}/out/p1-20260908T100000Z-111/SEALED"
 antes_v=$(cuenta "${S}" verdicts)
@@ -158,27 +136,25 @@ else
 	anota_fila FAILING; mal "1 completa: FALLA, antes ${antes_v}, despues ${despues_v}, esperados ${despues_e}"
 fi
 
-# ---- 2 esperada intacta -----------------------------------------------------
-# La linea que seals compara entre dos sellos. Si esta reescritura la tocara,
-# seals empezaria a proponer sustituciones al azar.
+# ---- 2. the line `expected:` does not change ----
 if [ "$(grep -m1 '^expected:' "${S}")" = "expected:    ${ESPERADOS}" ]; then
 	anota_fila OK; echo "2 intacta: OK, la linea expected sale identica byte a byte"
 else
 	anota_fila FAILING; mal "2 intacta: FALLA, la linea expected cambio: $(grep -m1 '^expected:' "${S}" | cut -c1-70)"
 fi
 
-# ---- 3 cierre ---------------------------------------------------------------
+# ---- 3. the seal is closed, with its time ----
 if grep -qE '^closed:      [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$' "${S}"; then
 	anota_fila OK; echo "3 cierre: OK, el sello dice a que hora se termino, que no es la hora en que se escribio"
 else
 	anota_fila FAILING; mal "3 cierre: FALLA, no hay linea closed: con forma de instante UTC"
 fi
 
-# ---- 4 bandera --------------------------------------------------------------
-# LA FILA QUE MAS PESA. `p1.sh hygiene <run id>` adopta el id de otra corrida y
-# apunta OUT_LOCAL a un artefacto ya terminado. Si la guarda mirase
-# SEALED_THIS_RUN, que tambien vale 1 cuando el sello simplemente se ENCUENTRA,
-# una higiene suelta le machacaria diecinueve veredictos y le pondria dos.
+# ---- 4. a seal that this run did not write ----
+# `p1.sh hygiene <run id>` works on the artifact of another run, which is
+# finished. The guard must ask SELLO_ESCRITO_AQUI. SEALED_THIS_RUN is
+# also 1 when the seal was only found there, and then nineteen verdicts
+# would be replaced by two.
 siembra 20260908T100000Z-222 "${VER_PARCIAL}"
 S2="${CAJON}/out/p1-20260908T100000Z-222/SEALED"
 md5_antes=$(md5 -q "${S2}" 2>/dev/null || md5sum "${S2}" | cut -d' ' -f1)
@@ -190,13 +166,9 @@ else
 	anota_fila FAILING; mal "4 bandera: FALLA, el sello cambio con SELLO_ESCRITO_AQUI=0"
 fi
 
-# ---- 5 ajeno ----------------------------------------------------------------
-# EL SELLO TIENE QUE EXISTIR EN EL SITIO AJENO, y la primera version de esta fila
-# no lo sembraba: apuntaba OUT_LOCAL a un p1-local que no existia, asi que la
-# funcion devolvia en la guarda del `-f` sin llegar nunca al case, y la fila salia
-# roja diciendo que el rechazo no se pronunciaba. La fila probaba la guarda
-# equivocada. Aqui el artefacto ajeno existe y esta sellado, que es el unico caso
-# en que la comprobacion del nombre significa algo.
+# ---- 5. a folder that is not of a run on real machines ----
+# The folder exists and has a seal, so that the function gets as far as
+# the check of its name.
 mkdir -p "${CAJON}/out/p1-local-20260908T100000Z-333"
 siembra 20260908T100000Z-333 "${VER_PARCIAL}"
 cp "${CAJON}/out/p1-20260908T100000Z-333/SEALED" "${CAJON}/out/p1-local-20260908T100000Z-333/SEALED"
@@ -210,7 +182,7 @@ else
 	anota_fila FAILING; mal "5 ajeno: FALLA, md5 $([ "${md5_antes}" = "${md5_despues}" ] && echo igual || echo distinto), stderr [$(head -c 80 "${CAJON}/err")]"
 fi
 
-# ---- 6 repite ---------------------------------------------------------------
+# ---- 6. a second call changes nothing ----
 corre 20260908T100000Z-111 1 "${CAJON}/out/p1-20260908T100000Z-111"
 n_closed=$(grep -c '^closed:' "${S}" || true)
 n_ver=$(grep -c '^verdicts:' "${S}" || true)
@@ -220,7 +192,7 @@ else
 	anota_fila FAILING; mal "6 repite: FALLA, ${n_closed} lineas closed y ${n_ver} verdicts tras la segunda pasada"
 fi
 
-# ---- 7 basura ---------------------------------------------------------------
+# ---- 7. no temporary file is left ----
 restos=$(find "${CAJON}/out" -name 'SEALED.a-medias' | wc -l | tr -d ' ')
 if [ "${restos}" -eq 0 ]; then
 	anota_fila OK; echo "7 basura: OK, no sobrevive ningun SEALED.a-medias"
@@ -228,9 +200,8 @@ else
 	anota_fila FAILING; mal "7 basura: FALLA, quedan ${restos} ficheros SEALED.a-medias"
 fi
 
-# ---- 8 archivo --------------------------------------------------------------
-# Sobre una COPIA de un sello de fierro de verdad, el del 4 de septiembre, que es
-# el que descubrio todo esto. No se toca el original.
+# ---- 8. the seal of a real run ----
+# A copy of it. The original is not touched.
 REAL="${RAIZ}/gate/out/p1-20260904T204300Z-48669/SEALED"
 if [ -r "${REAL}" ]; then
 	mkdir -p "${CAJON}/out/p1-20260904T204300Z-48669"
@@ -248,22 +219,16 @@ else
 	no_aplica "8 archivo: NO APLICA aqui, ${REAL} no existe porque gate/out/ esta en .gitignore"
 fi
 
-# ---- 9 corta ----------------------------------------------------------------
-# LA PRIMERA VERSION DE ESTA FILA NO LLAMABA A LA FUNCION, y lo trajo un lector:
-# sembraba un sello parcial y comparaba sus dos cuentas, que es una tautologia
-# sobre `siembra` y salia verde con la funcion vaciada del todo. Lo que separa de
-# verdad a un sello viejo de uno de una corrida cortada NO son las dos cuentas,
-# que en los dos casos no cuadran: es la linea `closed:`. Un sello que esta funcion
-# no ha cerrado no la lleva; uno cortado por un Ctrl-C SI la lleva, y sigue corto.
-# Eso es lo que el subcomando seals usa para describir en vez de acusar, asi que es
-# lo que hay que probar.
+# ---- 9. a run that was cut short ----
+# The two counts do not agree in a seal that was never closed, nor in one closed
+# by a run that was interrupted. The line `closed:` is what tells them apart,
+# and seals uses it to say which of the two it is.
 siembra 20260908T100000Z-444 "${VER_PARCIAL}"
 S5="${CAJON}/out/p1-20260908T100000Z-444/SEALED"
 sin_cerrar=$(grep -c '^closed:' "${S5}" || true)
 c_e=$(cuenta "${S5}" expected); c_v=$(cuenta "${S5}" verdicts)
-# y ahora la MISMA corrida, cortada: se llama con veredictos parciales, que es lo
-# que deja un INT o un TERM, porque EXPECTED se fija de golpe al arrancar y
-# VERDICTS crece por fases.
+# The same run, interrupted. EXPECTED is set whole at the start and VERDICTS
+# grows with each phase, so the function is called with some of the verdicts.
 siembra 20260908T100000Z-445 "${VER_PARCIAL}"
 S5b="${CAJON}/out/p1-20260908T100000Z-445/SEALED"
 (
@@ -284,10 +249,9 @@ else
 	anota_fila FAILING; mal "9 corta: FALLA, closed sin cerrar=${sin_cerrar} cortada=${con_cierre}; cuentas ${c_v}/${c_e} y ${d_v}/${d_e}"
 fi
 
-# ---- 10 mutante -------------------------------------------------------------
-# La fila 4 es la que sostiene todo el argumento, asi que se comprueba que MUERDE:
-# con la guarda cambiada a la bandera equivocada, el sello de una higiene suelta
-# se machaca, y la fila 4 tendria que ponerse roja.
+# ---- 10. red: row 4 with the wrong flag ----
+# With SEALED_THIS_RUN in the guard, the seal of the other run is overwritten,
+# and row 4 would have to fail.
 sed 's/SELLO_ESCRITO_AQUI/SEALED_THIS_RUN/g' "${FUENTE}" > "${CAJON}/mutante.sh"
 if cmp -s "${FUENTE}" "${CAJON}/mutante.sh"; then
 	anota_fila FAILING; mal "10 mutante: FALLA, la mutacion no cambio nada, asi que no prueba nada"
@@ -313,20 +277,13 @@ else
 	fi
 fi
 
-# ---- 11 y 12: LA RAMA DE FALLO, que no cubria NINGUNA fila ------------------
-#
-# Un lector lo midio y es el agujero mas grave que tenia este banco. Las diez filas
-# de arriba corren TODAS por el camino feliz, asi que con la rama del `else`
-# cambiada para que BORRE EL SELLO en vez de borrar el fichero de al lado, el banco
-# salia 10 filas y 0 en FALLA. Lo mismo con cualquiera de las tres condiciones del
-# `if` quitada. Cinco mutaciones sin una sola fila roja.
-#
-# Las dos de aqui fuerzan el rechazo por dos caminos distintos, uno mutando y otro
-# REAL, y las dos exigen lo mismo: el sello sigue ahi byte a byte, no queda ningun
-# `.a-medias`, y se dice en voz alta. Con eso, una rama de fallo que borre el sello
-# pone rojas las dos.
+# ---- 11 and 12. when the seal cannot be closed ----
+# The rows above follow the path where all goes well. These two force a
+# refusal, one with a mutation and one with a real cause. In both the seal has
+# to stay as it was, byte for byte, with no temporary file beside it, and the
+# function has to say it.
 comprueba_rechazo() {
-	# $1 etiqueta, $2 runid, $3 glosa
+	# $1 = label, $2 = run id, $3 = what the row shows
 	local eti="$1" runid="$2" glosa="$3" m_despues restos
 	m_despues=$(md5 -q "${CAJON}/out/p1-${runid}/SEALED" 2>/dev/null || md5sum "${CAJON}/out/p1-${runid}/SEALED" | cut -d' ' -f1)
 	restos=$(find "${CAJON}/out/p1-${runid}" -name 'SEALED.a-medias' 2>/dev/null | wc -l | tr -d ' ')
@@ -339,7 +296,7 @@ comprueba_rechazo() {
 	fi
 }
 
-# 11: la reescritura sale corrupta, asi que la guarda de `expected:` la caza.
+# 11: the new text comes out damaged, and the check of `expected:` stops it.
 siembra 20260908T100011Z-777 "${VER_PARCIAL}"
 S11="${CAJON}/out/p1-20260908T100011Z-777/SEALED"
 MD5_ANTES=$(md5 -q "${S11}" 2>/dev/null || md5sum "${S11}" | cut -d' ' -f1)
@@ -360,9 +317,8 @@ else
 	comprueba_rechazo "11 rechaza" 20260908T100011Z-777 "con la reescritura corrompida la guarda de expected la caza"
 fi
 
-# 12: el caso REAL y sin mutar nada, el que el comentario de la funcion describe:
-# no se puede escribir al lado del sello. Es la unica via por la que la rama del
-# else se recorre en produccion.
+# 12: nothing can be written beside the seal, which is how this
+# happens in a real run.
 siembra 20260908T100012Z-777 "${VER_PARCIAL}"
 S12="${CAJON}/out/p1-20260908T100012Z-777/SEALED"
 MD5_ANTES=$(md5 -q "${S12}" 2>/dev/null || md5sum "${S12}" | cut -d' ' -f1)
@@ -371,12 +327,8 @@ corre 20260908T100012Z-777 1 "${CAJON}/out/p1-20260908T100012Z-777"
 chmod 700 "${CAJON}/out/p1-20260908T100012Z-777"
 comprueba_rechazo "12 sin-permiso" 20260908T100012Z-777 "sin permiso de escritura al lado del sello"
 
-# ---- 13 sin-verdicts --------------------------------------------------------
-# Un sello sin linea `verdicts:` se daba por terminado EN SILENCIO: la reescritura
-# salia identica, pasaba las tres condiciones, se movia encima y no se anadia
-# `closed:`. El artefacto quedaba entonces descrito como escrito por una version
-# que no terminaba sus sellos, que es la confusion que la rama de fallo se molesta
-# en confesar. Ahora lo confiesa aqui tambien.
+# ---- 13. a seal with no line `verdicts:` ----
+# There is nothing to finish in it, and the function has to say so.
 mkdir -p "${CAJON}/out/p1-20260908T100014Z-777"
 printf 'run id:      20260908T100014Z-777\nexpected:    A B C\nfin\n' > "${CAJON}/out/p1-20260908T100014Z-777/SEALED"
 SV="${CAJON}/out/p1-20260908T100014Z-777/SEALED"
@@ -389,11 +341,10 @@ else
 	anota_fila FAILING; mal "13 sin-verdicts: FALLA, md5 $([ "${sv_antes}" = "${sv_despues}" ] && echo igual || echo distinto), stderr [$(head -c 60 "${CAJON}/err")]"
 fi
 
-# ---- 14 sin-salto -----------------------------------------------------------
-# Un sello cuya ultima linea no termina en salto perdia esa linea, porque `read`
-# devuelve falso al llegar a ella. Y la perdida quedaba tapada: el `closed:` que se
-# anade compensa exactamente el uno que falta, asi que el recuento de lineas daba
-# el visto bueno. Medido por un lector: 403 bytes entraban y salian 393.
+# ---- 14. a seal whose last line has no line feed ----
+# `read` returns false on that line, and it would be lost. The count
+# of lines would not show it, because the line `closed:` makes up for
+# the one that is missing.
 mkdir -p "${CAJON}/out/p1-20260908T100015Z-777"
 printf 'run id:      20260908T100015Z-777\nexpected:    A B C\nverdicts:    A=pass\nULTIMA SIN SALTO' > "${CAJON}/out/p1-20260908T100015Z-777/SEALED"
 corre 20260908T100015Z-777 1 "${CAJON}/out/p1-20260908T100015Z-777"
@@ -403,21 +354,10 @@ else
 	anota_fila FAILING; mal "14 sin-salto: FALLA, la ultima linea sin salto se perdio en la reescritura"
 fi
 
-# ---- 15 rechaza-corta -------------------------------------------------------
-# LA TERCERA CONDICION, el recuento de lineas, que se quedaba sin vigilar. Un
-# lector midio que quitarla no ponia roja ninguna fila, y con las filas 11 y 12
-# dentro seguia sin ponerla, porque las dos rompen ademas la linea `expected:` y
-# la caza la condicion de antes.
-#
-# Lo que esta condicion protege es una reescritura que PIERDA lineas dejando
-# `expected:` intacta. La mutacion las tira: se le anade el patron de linea vacia
-# al brazo que ya descarta `closed:`, con lo que el sello de prueba pierde sus dos
-# lineas en blanco y gana la de `closed:`, o sea una menos en neto.
-#
-# Y NO SIRVE PARA EL CASO DE LA LINEA SIN SALTO, que es lo que hay que decir aqui
-# para no venderla de mas: alli se pierde UNA linea y el `closed:` que se anade la
-# compensa exactamente, asi que este recuento da el visto bueno. De ese caso se
-# ocupa la fila 14, mirando la linea por su texto.
+# ---- 15. the count of lines ----
+# It guards against a new text that loses lines and keeps `expected:` as it was.
+# The mutation drops the empty lines, so the text ends up one line short. The
+# case of row 14 is another one: there the count comes out right.
 siembra 20260908T100015Z-777 "${VER_PARCIAL}"
 S15="${CAJON}/out/p1-20260908T100015Z-777/SEALED"
 MD5_ANTES=$(md5 -q "${S15}" 2>/dev/null || md5sum "${S15}" | cut -d' ' -f1)
@@ -438,18 +378,15 @@ else
 	comprueba_rechazo "15 rechaza-corta" 20260908T100015Z-777 "con la reescritura perdiendo lineas y expected intacta, el recuento la caza"
 fi
 
-# ---- el resumen -------------------------------------------------------------
+# ---- the total ----
 n_filas=$(grep -c . "${ROW_LOG}" || true)
 n_falla=$(grep -c '^FAILING$' "${ROW_LOG}" || true)
 if [ "${omitidas}" -ne 0 ]; then
 	echo "${omitidas} fila(s) no aplican en esta maquina y no se cuentan como filas; el motivo va impreso arriba"
 fi
 echo "RESULTADO: ${n_filas} rows, ${n_falla} failing"
-# COMPLETO SE PONE AQUI Y NO CUATRO LINEAS MAS ABAJO, y es una correccion del 8 de
-# septiembre. En los otros bancos las dos anti-vacuidades salen por exit 1 ANTES
-# de COMPLETO=1, asi que la trampa imprime "ABORTADO antes del resumen" habiendo
-# impreso el resumen justo encima. El resumen es esta linea: llegar aqui es haber
-# terminado, y lo que venga despues es un rojo ordinario, no un aborto.
+# The run is complete once its total is printed. What fails after this line is a
+# failure and not an interrupted run.
 COMPLETO=1
 if [ "${n_filas}" -eq 0 ]; then
 	echo "test: VACIO. El registro de filas salio a cero, asi que este banco no ha probado nada" >&2

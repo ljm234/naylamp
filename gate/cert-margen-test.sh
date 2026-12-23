@@ -1,32 +1,24 @@
 #!/bin/sh
-# Prueba del margen del material TLS, con su BRAZO ROJO dentro.
+# cert-margen-test.sh: tests that every script agrees on how long the TLS
+# certificates have to be valid.
 #
-# QUE DEFIENDE, y no es el numero sino el ACUERDO. `gate/build.sh` re-acuna solo
-# cuando el material falla el margen, y `gate/p2-preflight.sh` se niega a abrir
-# una sesion cuando falla el mismo margen. Si los dos numeros se separan, hay una
-# VENTANA MUERTA entre ellos: un tramo en el que la lista previa dice que no y el
-# remedio documentado, re-construir, devuelve los mismos certificados. Con los
-# dos en 7200 no se noto; el 8 de septiembre de 2026, al subir la lista previa a
-# seis horas, habria aparecido si el numero hubiera seguido escrito en cada
-# guion.
+# gate/build.sh makes new certificates only when the ones it has fail the
+# margin, and gate/p2-preflight.sh refuses to open a session when they fail
+# it. If each had a number of its own, the check could refuse certificates
+# that a new build would keep. The margin lives in gate/cert-margen.sh and the
+# scripts load it from there.
 #
 # It can run in CI because it reads files of the tree and mints throwaway
 # certificates with `openssl`, and needs nothing else. It powers nothing on,
 # touches no cloud and writes nothing outside its own directory.
 #
-# Uso: ./gate/cert-margen-test.sh    (desde donde sea, rc=0 si todas van)
+# Usage: ./gate/cert-margen-test.sh    (from any folder)
+# Exit:  0 if every row holds
 
 set -eu
 
-# QUIEN ES ESTE BANCO, dicho en su PRIMERA linea de salida y en una forma que no
-# es prosa. Entra el 8 de septiembre de 2026. El barrido que revisa el archivo de
-# corridas/ clasificaba cada captura buscando por el CUERPO el texto de alguna de
-# sus filas, y eso tiene dos agujeros medidos: el texto de una fila se reescribe,
-# y entonces las capturas de ese banco dejan de existir para el barrido sin que
-# nadie lo note; y un informe ESCRITO que cita unas filas se cuenta como corrida,
-# que es como cuatro analisis del archivo acabaron contados como capturas. Una
-# cita vive siempre por el medio de un fichero, nunca en su primera linea, asi que
-# esta linea distingue una corrida de una cita a una corrida.
+# The first line names the bench, which tells a saved run from a
+# text that quotes its rows.
 echo "BANCO: cert-margen-test"
 
 . "$(dirname "$0")/entorno.sh"
@@ -34,12 +26,8 @@ echo "BANCO: cert-margen-test"
 AQUI=$(cd "$(dirname "$0")" && pwd)
 RAIZ_REPO=$(cd "${AQUI}/.." && pwd)
 
-# Y SE TRABAJA DESDE LA RAIZ DEL REPOSITORIO, que es lo que la linea de uso
-# promete y no cumplia. Un lector lo corrio desde /tmp: el hook hace
-# `git rev-parse --show-toplevel` desde el directorio de trabajo, sin raiz sale
-# con uno, y la fila `limpio` salia FALLA. Peor que el rojo falso: corrido desde
-# OTRO repositorio, las filas de shas juzgarian contra la historia equivocada y
-# podrian salir verdes por la razon que no es.
+# The rows run from the root of the repository, wherever the
+# script was called from.
 cd "${RAIZ_REPO}" || {
 	echo "test: no se pudo entrar en ${RAIZ_REPO}" >&2
 	exit 1
@@ -55,18 +43,8 @@ fi
 . "${MARGEN_FICH}"
 
 CAJON=$(mktemp -d "${TMPDIR:-/tmp}/cert-margen-test.XXXXXX")
-# LA BANDERA DE TERMINACION, y la trae un lector adversarial del 8 de septiembre
-# de 2026. Una trampa EXIT se COME el estado de salida cuando el guion muere por
-# `set -e` o `set -u`: medido en el `/bin/sh` de esta maquina, que es bash 3.2,
-# un abortado pasa de rc 1 a rc 0 en cuanto hay trampa. Y preservar `$?` dentro
-# de la trampa NO lo arregla, porque para entonces ya vale 0. Medido sobre este
-# banco: con una variable sin definir a mitad, imprimia cuatro filas verdes,
-# ningun RESULTADO, y salia con CERO. Los tres guardias de vacuidad que este
-# fichero tiene quedaban anulados de golpe.
-#
-# Lo que si funciona en todos los shells es una bandera: la trampa comprueba si
-# el guion llego a su resumen, y si no, lo DICE y sale con uno. Un abortado deja
-# de ser indistinguible de un verde.
+# In bash 3.2 a script that stops under set -e or set -u exits through an EXIT
+# trap with status 0. COMPLETO says whether the run reached its total.
 COMPLETO=0
 limpia_y_cierra() {
 	if [ "${COMPLETO}" -ne 1 ]; then
@@ -84,12 +62,11 @@ ROW_LOG="${CAJON}/bench-rows"
 ok()  { echo "$1"; printf 'OK\n' >> "${ROW_LOG}"; }
 mal() { echo "$1" >&2; printf 'FAILING\n' >> "${ROW_LOG}"; fallos=$((fallos + 1)); }
 
-# Los guiones que TIENEN que estar de acuerdo. La lista va escrita una vez y las
-# dos filas de abajo se derivan de ella, para que anadir un cuarto guion no deje
-# una comprobacion mirando a tres.
+# The scripts that have to agree. The rows below go through this list, so a new
+# script is added in one place.
 USUARIOS="build.sh p2-preflight.sh p2.sh"
 
-# ---- el numero se lee, y es un numero ----
+# ---- the margin is there, and it is a number ----
 case "${CERT_MARGEN_SEG:-}" in
 	''|*[!0-9]*)
 		mal "valor:  FALLA, CERT_MARGEN_SEG no es un numero de segundos: '${CERT_MARGEN_SEG:-}'"
@@ -99,22 +76,13 @@ case "${CERT_MARGEN_SEG:-}" in
 		;;
 esac
 
-# ---- NINGUN GUION LLEVA EL NUMERO ESCRITO ----
-# Es la fila que impide que el acuerdo se rompa: en cuanto alguien vuelva a
-# poner un literal, hay dos numeros y puede haber ventana muerta.
+# ---- no script has the number written in it ----
 literales=0
 sueltos=""
 for g in ${USUARIOS}; do
-	# EL PATRON SE ENSANCHO, y lo trajo un lector que probo las dos formas mas
-	# naturales de volver a meter el numero: `-checkend "7200"`, que es como este
-	# arbol entrecomilla todo lo demas, y `-checkend ${CERT_MARGEN_SEG:-7200}`,
-	# que es lo que escribiria quien quiera "un valor por si acaso" y es
-	# exactamente la ventana muerta. La primera version exigia digito PEGADO al
-	# espacio y no veia ninguna de las dos.
-	# Y ACOTADO A LA LINEA DEL `checkend`, porque la primera version del patron
-	# ensanchado casaba cualquier `${VAR:-0}` del guion: cuatro aciertos
-	# legitimos en p2-preflight.sh y p2.sh, y una guarda que enrojece sobre
-	# codigo correcto se apaga sola.
+	# The number can also come back in quotes, as in `-checkend "7200"`, or as a
+	# default, as in `-checkend ${CERT_MARGEN_SEG:-7200}`. Only lines with
+	# `checkend` are read, because a default of another variable is not this.
 	n=$(grep -cE 'checkend[[:space:]]*"?[0-9]|checkend.*:-[0-9]' "${RAIZ_REPO}/gate/${g}" 2>/dev/null || true)
 	case "${n}" in ''|*[!0-9]*) n=0 ;; esac
 	if [ "${n}" -gt 0 ]; then literales=$((literales + n)); sueltos="${sueltos} ${g}(${n})"; fi
@@ -125,13 +93,11 @@ else
 	mal "literal: FALLA, ${literales} literal(es) de checkend sueltos:${sueltos}; con dos numeros hay ventana muerta"
 fi
 
-# ---- y los tres lo SOURCEAN ----
+# ---- all of them load gate/cert-margen.sh ----
 faltan=""
 for g in ${USUARIOS}; do
-	# SE EXIGE LA ORDEN DE SOURCE Y NO LA MENCION, porque la primera version
-	# preguntaba si el nombre del fichero aparecia en el guion y eso lo cumple
-	# hasta un comentario: rebobinada la linea de source y sustituida por un
-	# valor a mano, la fila seguia verde. Ahora se busca la orden.
+	# The command that loads it is what counts. The name of the file
+	# in a comment does not.
 	grep -qE '^[[:space:]]*(\.|source)[[:space:]]+"\$\{GATE_DIR\}/cert-margen\.sh"' "${RAIZ_REPO}/gate/${g}" \
 		|| faltan="${faltan} ${g}"
 done
@@ -141,13 +107,8 @@ else
 	mal "source: FALLA, no lo sourcean:${faltan}; ese guion decide con otro margen o con ninguno"
 fi
 
-# ---- NI EN PROSA: NINGUN TEXTO CITA LA DURACION A MANO ----
-# El predicado de la fila `literal` mira el ARGUMENTO de `checkend` y no ve un
-# numero escrito dentro de un `echo`. Un lector encontro asi el undecimo texto,
-# `gate/build.sh` diciendo "valid for at least 2 hours" con el margen ya en
-# seis, y ademas en la rama de CONSERVAR, que es la que mas se recorre. La
-# pasada barrio diez textos y publico "cero literales" bajo un predicado que no
-# alcanzaba a la clase que la frase prometia.
+# ---- no message says the duration by hand ----
+# A number in an `echo` does not follow the margin when the margin changes.
 prosa=""
 for g in ${USUARIOS}; do
 	c=$(grep -cEi '(valid for at least|expir(es|ing) within|caduca|quedan menos de)[^"]*[0-9]+[[:space:]]*(hours?|horas|h\b)' "${RAIZ_REPO}/gate/${g}" 2>/dev/null || true)
@@ -160,11 +121,7 @@ else
 	mal "prosa:  FALLA, textos con la duracion escrita:${prosa}; un mensaje que miente sobre el margen es peor que ninguno"
 fi
 
-# ---- Y NADIE PISA EL VALOR DESPUES DE SOURCEARLO ----
-# Sourcear y asignar una linea despues pasaba las seis filas: la de `source`
-# mira que exista la ORDEN, la de `literal` mira el `checkend`, y ninguna miraba
-# el VALOR con que el guion decide. La ventana muerta que este fichero existe
-# para cerrar se podia reabrir sin poner nada rojo. Lo trajo un lector.
+# ---- no script changes the value after it loads it ----
 pisan=""
 for g in ${USUARIOS}; do
 	a=$(grep -cE '^[[:space:]]*(export[[:space:]]+)?CERT_MARGEN_SEG=' "${RAIZ_REPO}/gate/${g}" 2>/dev/null || true)
@@ -177,9 +134,9 @@ else
 	mal "pisa:   FALLA, asignan el margen despues de sourcearlo:${pisan}; sourcear y pisar reabre la ventana muerta"
 fi
 
-# ---- ANTI-VACUIDAD de las dos filas de arriba ----
-# Sin esto, un cambio en el nombre de un guion dejaria el bucle sin visitar nada
-# y las dos filas dirian OK sobre un conjunto vacio.
+# ---- the list was not empty ----
+# If a script changed its name, the rows above would go through nothing and
+# pass.
 vistos=0
 for g in ${USUARIOS}; do
 	[ -f "${RAIZ_REPO}/gate/${g}" ] && vistos=$((vistos + 1))
@@ -190,23 +147,12 @@ else
 	mal "censo:  FALLA, de los tres guiones solo existen ${vistos}; las filas de arriba certifican sobre un conjunto que no recorrieron"
 fi
 
-# ---- EL PREDICADO, DISPARADO POR LOS DOS LADOS ----
-# LA PRIMERA VERSION DE ESTA FILA HABRIA SIDO ROJA EN CI, y lo trajo un lector
-# que la corrio dentro de ubuntu:24.04. Acunaba el certificado corto con
-# `openssl req -x509 -not_after`, que existe en el OpenSSL 3.6 de esta maquina y
-# NO en el 3.0.13 de ese corredor ni en LibreSSL 3.3.6, que es el /usr/bin/openssl
-# de este mismo Mac. El banco se moria despues de la fila `censo`, sin resumen y
-# sin una palabra, y el paso de CI habria salido rojo desde el primer empujon.
+# ---- the check itself, from both sides ----
+# One certificate of one day is read with two margins. It has to pass with the
+# margin of the scripts and fail with that margin plus a day.
 #
-# LA FORMA PORTATIL usa solo `-days`, que lleva OpenSSL desde siempre: un
-# certificado de UN DIA, mirado con dos margenes distintos. Con el margen de la
-# casa pasa, y con el margen mas un dia no pasa. Eso es lo que la fila tiene que
-# demostrar, que el predicado DISCRIMINA y no dice que si a todo.
-#
-# LO QUE ESTA FORMA NO EJERCE, y va declarado en vez de disimulado: no acuna un
-# certificado mas corto que el margen, porque hacerlo portatil no se puede con
-# `-days`, cuya unidad es el dia. La aritmetica es la misma y la conclusion
-# tambien; lo que se pierde es la fixture literal.
+# `-days` is the option that every version of openssl has. Its unit is a day, so
+# this cannot make a certificate that is shorter than the margin.
 MARGEN_LARGO=$(( CERT_MARGEN_SEG + 86400 ))
 openssl req -x509 -newkey rsa:2048 -keyout "${CAJON}/k.pem" -out "${CAJON}/un-dia.pem" \
 	-nodes -subj "/CN=margen" -days 1 >/dev/null 2>&1 || true
@@ -223,13 +169,9 @@ else
 	mal "limite: FALLA, con margen ${MARGEN_LARGO}s rc=${corto_rc} y con ${CERT_MARGEN_SEG}s rc=${largo_rc}; el margen no separa los dos lados"
 fi
 
-# ---- SIN EL FICHERO, LOS TRES SE NIEGAN ----
-# LA PRIMERA VERSION PROBABA UNO Y SU TITULO DECIA TRES, y ademas lo invocaba con
-# `sh`, cuando los tres guiones son de bash y llevan `set -o pipefail`: en un
-# corredor de Linux, donde `sh` es dash, eso muere en la linea 7 con "Illegal
-# option -o pipefail" y devuelve 2 por casualidad, que es justo el codigo que la
-# fila esperaba. Verde por el motivo equivocado, y rojo en cuanto se mirase el
-# texto. Ahora se recorre la lista y se invoca cada guion por su propio shebang.
+# ---- without gate/cert-margen.sh, each of the three refuses to run ----
+# Each script is run by its own first line. They are bash scripts, and under
+# another shell they would stop for another reason with the same status.
 faltan_cerrados=""
 for g in ${USUARIOS}; do
 	COPIA="${CAJON}/repo-${g}"

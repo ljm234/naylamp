@@ -1,144 +1,69 @@
 #!/bin/sh
-# Brazos rojos de los dos defensores de ORDEN de este arbol, disparados por
-# programa: TestPowerCutSweep_EveryReplicaStillBoots, en engine/naylamp, y
-# TestCrashInsideCheckpoint_AckedWritesSurvive, en engine/persist.
+# order-guard-test.sh: the red arms of the two tests that defend an order of
+# steps, TestPowerCutSweep_EveryReplicaStillBoots in engine/naylamp and
+# TestCrashInsideCheckpoint_AckedWritesSurvive in engine/persist.
 #
-# Por que existe: esos defensores cierran tres averias de ORDEN que ningun otro
-# brazo del arbol ve, y hasta el 5 de septiembre de 2026 sus mutaciones se
-# aplicaban a mano. Un brazo que depende de que alguien se acuerde es DEFER-077
-# en su forma pura, y estos eran sus ejemplares mas recientes.
+# Each test guards against steps of a write done in the wrong order. This script
+# applies the mutations they are meant to catch and checks that they turn red,
+# and that they are green on the tree as it is.
 #
-# Que prueba, en una frase: que las tres mutaciones que esos defensores dicen
-# cazar los ponen rojos de verdad, y que el arbol sin mutar los deja verdes.
+# The tree is not changed. `go test -overlay` replaces a file while it compiles,
+# so the compiler sees another file and nothing on disk moves. It takes seconds
+# and leaves nothing behind.
 #
-# LA FILA ROJA DEL CHECKPOINT TIENE UNA RAZON PROPIA Y NO ES SIMETRIA. Es la 7 y
-# el rojo del brazo del
-# checkpoint DEPENDE de un segundo defecto sin defensor: Recover lee la marca
-# del manifest sin comprobar que el snapshot exista. Arreglado ese, la mutacion
-# del orden deja de perder datos y el brazo se queda verde sin que nadie lo
-# note; medido el 5 de septiembre de 2026 poniendo las dos cosas a la vez sobre
-# una copia, el guion sale con 1 y nombra su fila roja del checkpoint. O sea que
-# esta fila no vigila una mutacion: vigila que el rojo siga encendido mientras el
-# segundo defecto siga abierto, que es DEFER-095. El dia que se cierre, esta fila
-# avisa y hay que decidir que hacer con ella en vez de descubrirlo tarde.
+# An overlay that does not take effect gives no error: the tree compiles as
+# always and the test is green, which would read as a mutation the test did not
+# catch. Three things rule that out:
+#   - each patch is found by its text, which has to appear exactly once in the
+#     file. If it is missing or appears twice, the script stops;
+#   - each mutant has to differ from its original;
+#   - before the red rows, a canary replaces the same file with one that does
+#     not compile. If the canary compiles, the overlay is not in use and the
+#     script stops.
 #
-# EL LIMITE DEL INSTRUMENTO.
-# Este guion NO muta el arbol. Usa `go test -overlay`, que sustituye ficheros en
-# la COMPILACION: el compilador ve un fichero distinto y el arbol no se toca ni
-# un byte. Eso es mejor que copiar el arbol, porque cuesta segundos, no deja
-# residuo y no puede confundirse de directorio; y es distinto de mutar, que hay
-# que decirlo: lo que se prueba es el codigo con un fichero sustituido, no un
-# arbol mutado. Para lo que este brazo afirma da igual, porque la unidad de
-# compilacion es la misma; para lo que afirmaria un brazo sobre el estado del
-# arbol, no, y por eso no se afirma.
+# The paths of an overlay are resolved from the current folder, and the workflow
+# runs its steps from engine/. The script uses absolute paths and also moves to
+# the root of the repository, since the path of the package is relative.
 #
-# LA ANTI-VACUIDAD, que es la mitad que un brazo rojo se juega. Un overlay que no
-# prende no rompe nada: compila el arbol de siempre y el defensor sale VERDE, y
-# sin una guarda eso se leeria como "la mutacion no lo puso rojo", que es lo
-# contrario de lo que paso. Aqui se cierra por:
-#   - el parche se ancla en TEXTO y exige encontrarlo EXACTAMENTE UNA VEZ; si el
-#     fichero objetivo cambio y el ancla no aparece, o aparece dos veces, el
-#     guion para y lo dice, en vez de escribir un mutante que no muta;
-#   - cada mutante se compara con su original y tiene que DIFERIR;
-#   - y va una fila CANARIO por delante de las rojas: un overlay que sustituye
-#     el mismo fichero por uno que no compila. Si el canario compila, el overlay
-#     no esta entrando y el guion para. Esa fila es la que separa "la mutacion
-#     no entro" de "el defensor no la caza", que sin ella dan el mismo verde.
+# The rows:
+#   1  control: on the tree as it is, the test of engine/naylamp is green
+#   2  canary: the overlay is in use, in engine/naylamp and in engine/raft
+#   3  red A: processReady writes the entries after it frames the messages and
+#      applies what is committed. The catching-up scenario turns red and
+#      lockstep stays green. If both turned red, the mutation would break more
+#      than the order
+#   4  red B: Storage.SaveHardState renames the file before it syncs it. Both
+#      scenarios turn red
+#   5  control: on the tree as it is, the test of engine/persist is green
+#   6  canary for engine/persist
+#   7  red C: checkpointWith writes the snapshot after the manifest and the
+#      truncation. The test of the checkpoint turns red
 #
-# EL SITIO SE LOCALIZA POR TEXTO Y NUNCA POR NUMERO DE LINEA. No es una
-# preferencia: el 5 de septiembre de 2026, una edicion de comentario dentro de
-# engine/naylamp/persist_order_test.go movio los dos mensajes de ese defensor de
-# sitio sin cambiar una coma de lo que dicen. Un brazo anclado en numeros habria
-# empezado a mentir ese dia. El movimiento no se puede re-derivar de la historia
-# porque ocurrio antes de que el fichero entrara, y el fichero entro con el mismo
-# d3247e3 que trae este guion. Las lineas concretas que la primera version de
-# esta nota daba ya no describen el fichero: hoy los dos subtests salen por sus
-# t.Run y no por donde la nota decia. Se deja el hecho y se retira el numero, que
-# es lo que esta seccion predica.
+# Row 7 depends on a second defect, which has no test yet: Recover trusts the
+# mark of the manifest without checking that the snapshot exists. Once that is
+# repaired, the mutation of row 7 no longer loses data and its test stays green.
+# Row 7 will fail then, and that is its notice.
 #
-# Y EL DIRECTORIO DE TRABAJO IMPORTA, medido y no supuesto. Las claves de un
-# overlay se resuelven contra el directorio actual, y `.github/workflows/ci.yml`
-# fija `working-directory: engine` por defecto. Con claves relativas a la raiz,
-# el mismo fichero de overlay da FAIL desde la raiz y `ok naylamp/engine/naylamp
-# 4.123s` desde engine/, o sea que no entra y no avisa. Este guion escribe claves
-# ABSOLUTAS y ademas se planta en la raiz del repositorio. Y la razon de llevar
-# las dos NO es la que la primera version de esta cabecera daba: decia que con
-# una sola el fallo volvia a ser mudo, y esta MEDIDO que es falso por los dos
-# lados. Con claves relativas y el cd puesto, las cuatro filas salen OK; con
-# claves absolutas y sin cd desde engine/, tambien. Cada mitad basta para que el
-# overlay entre. Se llevan las dos porque el cd hace falta de todos modos, ya que
-# la ruta del paquete es relativa, y porque una clave absoluta no depende de
-# donde lo invoquen. Y cuando faltan las DOS el fallo tampoco es mudo: lo caza el
-# canario, que es para lo que esta.
+# Rows 3 and 4 also look for the text of the error, because a shell script
+# cannot ask for the identity of an error of Go. If a message is reworded, they
+# fail; they do not pass by mistake.
 #
-# Las filas:
-#   1. CONTROL. El arbol sin tocar deja el defensor verde. Sin esto, un rojo no
-#      prueba nada: podria estar rojo por cualquier otra cosa.
-#   2. CANARIO. El overlay entra de verdad, comprobado con uno que no compila.
-#   3. ROJO A. Bajado el bloque de AppendEntries de (*Node).processReady por
-#      detras del enmarcado de rd.Msgs y del bucle de rd.Committed, el escenario
-#      catching-up se pone rojo y lockstep se queda verde. Ese reparto es parte
-#      de la fila: si los dos se pusieran rojos, la mutacion estaria rompiendo
-#      algo mas ancho que el orden que dice romper.
-#   4. ROJO B. Publicado el hard state antes de que cruce la barrera, o sea el
-#      os.Rename por delante del f.Sync() en Storage.SaveHardState, los dos
-#      escenarios se ponen rojos.
-#   5. CONTROL del brazo del checkpoint. La fila 1 hecha al tercer paquete:
-#      TestCrashInsideCheckpoint_AckedWritesSurvive verde sobre el arbol sano.
-#   6. CANARIO de engine/persist, que es la fila 2 para ese mismo paquete.
-#   7. ROJO C. Movido el paso del snapshot de checkpointWith por detras del
-#      manifest y de la truncacion, el brazo del checkpoint se pone rojo.
+# Nothing checks that the rows of this script still fail when they should, and
+# the same is true of gate/clean-guard-test.sh. Whoever changes either one has
+# to run the red rows by hand. The measured way to break this one is to delete
+# two of the four checks of row 3.
 #
-# LO QUE ESTE GUION HACE Y NO DEBERIA GUSTARLE A NADIE, dicho antes de que lo
-# encuentre otro. Las filas 3 y 4 cierran con un grep sobre el TEXTO del error
-# que el defensor imprime, y anclar en texto es justo lo que esta pasada acaba de
-# quitarle al brazo rojo de quorum por la regla de DEFER-077. La diferencia que
-# lo hace tolerable, y no lo hace bueno: alli era el UNICO predicado vivo, asi
-# que un renombrado producia un falso VERDE; aqui es uno de cuatro conjuntos y
-# lo que produce es un falso ROJO, que para a quien mide en vez de dejarlo pasar.
-# Un guion de shell no tiene manera de preguntar por la identidad de un error de
-# Go, asi que el arreglo de verdad seria que el defensor imprimiera un codigo
-# estable y este guion lo buscara. Medido: renombrados los dos literales sin
-# tocar comportamiento, las filas 3 y 4 fallan y el guion sale con 1.
+# Usage: ./gate/order-guard-test.sh    (from any folder)
+# Exit:  0 if every row holds
 #
-# DONDE PARA ESTA CADENA, y va escrito para que la proxima sesion no lo vuelva a
-# descubrir como duda. Este guion tiene sus guardas disparadas: el ancla muerde
-# por los dos lados, cero coincidencias y dos, las dos con estado 3; el canario
-# para la corrida si ningun overlay prende; y sus filas rojas fallan con los
-# literales renombrados, medido en la seccion anterior. Lo que NO
-# tiene es que ninguna de las tres se dispare sola. Borradas dos de las cuatro
-# comprobaciones de la fila 3, medido, el guion sale con 0, imprime su linea de
-# exito, y esa linea sigue afirmando que lockstep se queda verde cuando ya nadie
-# lo mira.
-#
-# A guard for this script would not close that: it would need a guard of its own,
-# and the chain never ends. gate/clean-guard-test.sh is in the same position: CI
-# runs it, and nothing checks that its rows still fail when they should. In both,
-# whoever changes the file has to run the red rows by hand. The measured way to
-# break this one is to delete two of the four checks of row 3.
-#
-# Uso: ./gate/order-guard-test.sh    (desde donde sea, rc=0 si todas van)
-#
-# No toca el repositorio: su cajon esta bajo el directorio temporal del sistema
-# y lo crea y lo retira el mismo.
-#
-# COSTE: corre los dos defensores cinco veces, tres el de engine/naylamp y dos el
-# de engine/persist, y los canarios no corren nada porque rompen la construccion.
-# Las cifras, sus ejes de maquina y de carga y la razon de que ninguna lleve
-# identificador de corrida estan en el comentario del paso Order guard de
-# ci.yml, que es quien paga el tiempo y donde se decide si el paso se queda.
+# It works in a temporary folder that it makes and removes. It runs the
+# first test three times and the second one twice; the canaries run nothing,
+# since they do not compile.
 
 set -eu
 
-# QUIEN ES ESTE BANCO, dicho en su PRIMERA linea de salida y en una forma que no
-# es prosa. Entra el 8 de septiembre de 2026. El barrido que revisa el archivo de
-# corridas/ clasificaba cada captura buscando por el CUERPO el texto de alguna de
-# sus filas, y eso tiene dos agujeros medidos: el texto de una fila se reescribe,
-# y entonces las capturas de ese banco dejan de existir para el barrido sin que
-# nadie lo note; y un informe ESCRITO que cita unas filas se cuenta como corrida,
-# que es como cuatro analisis del archivo acabaron contados como capturas. Una
-# cita vive siempre por el medio de un fichero, nunca en su primera linea, asi que
-# esta linea distingue una corrida de una cita a una corrida.
+# The first line names the bench, which tells a saved run from a
+# text that quotes its rows.
 echo "BANCO: order-guard-test"
 
 . "$(dirname "$0")/entorno.sh"
@@ -156,36 +81,9 @@ for f in "${NODE_GO}" "${STORAGE_GO}" "${CHECKPOINT_GO}"; do
 done
 
 CAJON=$(mktemp -d "${TMPDIR:-/tmp}/order-guard-test.XXXXXX")
-# LA BANDERA DE TERMINACION, escrita el 8 de septiembre de 2026 y la trae un
-# lector adversarial. Una trampa EXIT se COME el estado de salida cuando el
-# guion muere por `set -e` o `set -u`: medido en el `/bin/sh` de esta maquina,
-# que es bash 3.2, un abortado pasa de rc 1 a rc 0. Preservar `$?` dentro de la
-# trampa no lo arregla, porque para entonces ya vale 0. Medido sobre este mismo
-# banco: abortado a mitad devolvia CERO, y dos de estos bancos corren en CI, o
-# sea que un banco muerto se leia como un paso verde.
-# LA LINEA DE RESULTADO, UNIFORME EN TODOS LOS BANCOS DE ESTA CASA, y entra el
-# 8 de septiembre de 2026 por una orden de quien encarga. Nace de que una trampa
-# EXIT convertia un abortado en rc 0: cualquier banco archivado pudo morir a
-# medias y leerse como verde, asi que hay que poder barrer `corridas/` y separar
-# lo completo de lo abortado.
-#
-# Y NACE TAMBIEN DE QUE EL PRIMER BARRIDO FALLO POR ANCLARSE AL TEXTO. La linea
-# final de OTRO banco, el de limpieza, decia una cosa el 6 de septiembre y otra
-# el 7. La de ESTE no ha cambiado nunca, comprobado con git show sobre la
-# historia, y la primera version de este comentario decia "este banco" porque
-# se clono del suyo sin releer el deictico: la misma clase que el bloque
-# denuncia, cometida dentro del bloque. Un predicado anclado a la redaccion
-# daba por ABORTADA una corrida entera, asi que un
-# predicado anclado a su redaccion daba por ABORTADA una corrida entera. Una
-# marca de terminacion no puede ser prosa: tiene que ser una FORMA estable,
-# `RESULTADO: <n> rows, <n> failing`. **Y NO ES IGUAL EN LOS SIETE, que es lo
-# que decia esta linea y no describia el arbol:** son SEIS con esa forma y uno,
-# `gate/p2-iron-test.sh`, con un superconjunto de tres numeros,
-# `RESULTADO: <n> filas, <n> de ellas rojas, <n> en FALLA`. El predicado del
-# barrido acepta las dos a proposito, con un grupo opcional; la afirmacion de que
-# eran siete iguales se escribio cuatro veces en el arbol y era falsa en todas.
-# Desde el 8 de septiembre son OCHO bancos, con gate/sello-test.sh. Y con la
-# cuenta derivada del registro y no tecleada.
+# Each row leaves a line in ROW_LOG, and the total at the end is counted from
+# it. In bash 3.2 a script that stops under set -e or set -u exits through an
+# EXIT trap with status 0, so COMPLETO says whether the run reached its total.
 ROW_LOG="${CAJON}/bench-rows"
 : > "${ROW_LOG}"
 anota_fila() { printf '%s\n' "$1" >> "${ROW_LOG}"; }
@@ -200,18 +98,15 @@ limpia_y_cierra() {
 }
 trap limpia_y_cierra EXIT
 
-# El overlay se resuelve contra el directorio actual, asi que este guion corre
-# desde la raiz del repositorio Y escribe claves absolutas. Con una sola de las
-# dos el overlay entra igual, medido por los dos lados; se llevan las dos por lo
-# que la cabecera explica.
+# The overlay is resolved from the current folder.
 cd "${RAIZ}"
 
-# sustituye <fichero> <fichero-con-el-texto-viejo> <fichero-con-el-nuevo> <salida>
+# sustituye <file> <file with the old text> <file with the new text> <output>
 #
-# Empareja una SECUENCIA DE LINEAS, no un numero de linea, y exige que aparezca
-# exactamente una vez. Cero coincidencias significa que el fichero objetivo
-# cambio y el parche ya no describe el sitio; dos significa que el ancla dejo de
-# ser unica y el parche podria prender donde no toca. Las dos paran el guion.
+# Replaces a sequence of lines, found by its text, that has to appear
+# exactly once. None means that the file has changed and the patch no
+# longer describes it. Two mean that the patch could land in the wrong
+# place. Both stop the script.
 sustituye() {
 	awk -v viejo="$2" -v nuevo="$3" '
 		BEGIN {
@@ -242,7 +137,7 @@ sustituye() {
 	' "$1" > "$4"
 }
 
-# El bloque que la mutacion A mueve, y las dos anclas, escritos como texto.
+# The block that mutation A moves, and the two places it goes between.
 cat > "${CAJON}/a-bloque.txt" <<'FIN'
 	if len(rd.Entries) > 0 {
 		if err := n.storage.AppendEntries(rd.Entries); err != nil {
@@ -265,10 +160,9 @@ cat > "${CAJON}/a-ancla-con-bloque.txt" <<'FIN'
 	for _, rs := range rd.ReadStates {
 FIN
 
-# La mutacion B es un cambio de orden dentro de SaveHardState. Se escribe el
-# bloque entero porque sus cadenas de error lo hacen unico, y porque la linea
-# `if err := f.Sync(); err != nil {` aparece DOS veces en ese fichero y no sirve
-# de ancla por si sola.
+# Mutation B changes the order inside SaveHardState. The whole block is
+# written here because the line `if err := f.Sync(); err != nil {`
+# appears twice in that file.
 cat > "${CAJON}/b-viejo.txt" <<'FIN'
 	if err := f.Sync(); err != nil {
 		_ = f.Close()
@@ -297,9 +191,8 @@ cat > "${CAJON}/b-nuevo.txt" <<'FIN'
 	return fsyncDir(s.dir)
 FIN
 
-# La mutacion C mueve el paso 1 de checkpointWith por detras de los pasos 2 y 3.
-# Se escribe el bloque de los tres pasos entero porque cada uno lleva su cadena
-# de error y eso lo hace unico en el fichero.
+# Mutation C moves step 1 of checkpointWith after steps 2 and 3. The whole block
+# is written here because its error messages make it unique in the file.
 cat > "${CAJON}/c-viejo.txt" <<'FIN'
 	// Step 1: snapshot to disk, atomically.
 	if err := writeSnapshotWith(dir, snap, open); err != nil {
@@ -333,27 +226,24 @@ cat > "${CAJON}/c-nuevo.txt" <<'FIN'
 	}
 FIN
 
-# Mutante A, en dos pasos: se quita el bloque de donde esta y se pone delante de
-# la otra ancla. Si cualquiera de los dos no prende, sustituye() para el guion.
+# Mutant A, in two steps: the block is taken out and then put
+# before the other place.
 sustituye "${NODE_GO}" "${CAJON}/a-bloque.txt" "${CAJON}/vacio.txt" "${CAJON}/paso1.go"
 sustituye "${CAJON}/paso1.go" "${CAJON}/a-ancla.txt" "${CAJON}/a-ancla-con-bloque.txt" "${CAJON}/node_a.go"
 
-# Mutante B, en uno.
+# Mutant B, in one step.
 sustituye "${STORAGE_GO}" "${CAJON}/b-viejo.txt" "${CAJON}/b-nuevo.txt" "${CAJON}/storage_b.go"
 
-# Mutante C, en uno.
+# Mutant C, in one step.
 sustituye "${CHECKPOINT_GO}" "${CAJON}/c-viejo.txt" "${CAJON}/c-nuevo.txt" "${CAJON}/checkpoint_c.go"
 
-# Un canario por paquete mutado. Si uno compila, el overlay no esta entrando para
-# ese fichero. Van uno por paquete porque el overlay se declara por fichero, asi
-# que comprobar solo uno dejaria los demas sin comprobar, que es la mitad del
-# argumento.
+# One canary for each file that is mutated, because an overlay is declared by
+# file.
 printf 'package naylamp\n\nesto no es go y no compila\n' > "${CAJON}/node_canario.go"
 printf 'package raft\n\nesto no es go y no compila\n' > "${CAJON}/storage_canario.go"
 printf 'package persist\n\nesto no es go y no compila\n' > "${CAJON}/checkpoint_canario.go"
 
-# Cada mutante tiene que DIFERIR de su original. Un parche que prendiera y no
-# cambiara nada dejaria las filas rojas certificando un arbol sano.
+# Each mutant has to differ from its original.
 cmp -s "${NODE_GO}" "${CAJON}/node_a.go" && { echo "test: VACIO, el mutante A salio identico a node.go" >&2; exit 1; }
 cmp -s "${STORAGE_GO}" "${CAJON}/storage_b.go" && { echo "test: VACIO, el mutante B salio identico a storage.go" >&2; exit 1; }
 cmp -s "${CHECKPOINT_GO}" "${CAJON}/checkpoint_c.go" && { echo "test: VACIO, el mutante C salio identico a checkpoint.go" >&2; exit 1; }
@@ -372,7 +262,8 @@ PAQUETE_CP=./engine/persist/
 SELECTOR_CP=TestCrashInsideCheckpoint_AckedWritesSurvive
 PLAZO=900s
 
-# corre_en <overlay-o-vacio> <salida> <paquete> <selector> -> imprime el rc
+# corre_en <overlay or empty> <output> <package> <test>: runs it and prints its
+# status
 corre_en() {
 	rc=0
 	if [ -n "$1" ]; then
@@ -383,17 +274,17 @@ corre_en() {
 	echo "${rc}"
 }
 
-# corre <fichero-de-overlay-o-vacio> <fichero-de-salida> -> imprime el rc
+# corre <overlay or empty> <output>: the same, for the test of engine/naylamp
 corre() { corre_en "$1" "$2" "${PAQUETE}" "${SELECTOR}"; }
-# El nombre del subtest va seguido de su reloj entre parentesis, asi que el
-# patron ancla en el nombre y en el espacio que lo cierra, no en el fin de linea.
+# The name of a subtest is followed by its time in parentheses, so the pattern
+# ends in a space and not at the end of the line.
 paso()  { grep -q "^ *--- PASS: ${SELECTOR}/$1 " "$2"; }
 falla() { grep -q "^ *--- FAIL: ${SELECTOR}/$1 " "$2"; }
 
 fallos=0
 mal() { echo "$1" >&2; fallos=$((fallos + 1)); }
 
-# ---- 1. CONTROL: el arbol sin tocar deja el defensor verde ----
+# ---- 1. control: the tree as it is leaves the test green ----
 rc=$(corre "" "${CAJON}/control.txt")
 if [ "${rc}" -eq 0 ] && paso lockstep "${CAJON}/control.txt" && paso catching-up "${CAJON}/control.txt"; then
 	anota_fila OK; echo "1 control: OK, el arbol sin mutar deja los dos escenarios verdes"
@@ -403,7 +294,7 @@ else
 	exit 1
 fi
 
-# ---- 2. CANARIO: el overlay entra de verdad, en los DOS paquetes ----
+# ---- 2. canary: the overlay is in use, in both packages ----
 for lado in a b; do
 	rc=$(corre "${CAJON}/ov_canario_${lado}.json" "${CAJON}/canario_${lado}.txt")
 	if [ "${rc}" -ne 0 ] && ! grep -q "^ok " "${CAJON}/canario_${lado}.txt"; then
@@ -415,7 +306,7 @@ for lado in a b; do
 	fi
 done
 
-# ---- 3. ROJO A: el orden dentro de processReady ----
+# ---- 3. red A: the order inside processReady ----
 rc=$(corre "${CAJON}/ov_a.json" "${CAJON}/rojo_a.txt")
 if [ "${rc}" -ne 0 ] && falla catching-up "${CAJON}/rojo_a.txt" && paso lockstep "${CAJON}/rojo_a.txt" \
 	&& grep -q "restored commit exceeds restored log" "${CAJON}/rojo_a.txt"; then
@@ -424,7 +315,7 @@ else
 	anota_fila FAILING; mal "3 rojo(A): FALLA, la mutacion del orden de processReady no dio el reparto que este brazo afirma"
 fi
 
-# ---- 4. ROJO B: el hard state publicado antes de cruzar la barrera ----
+# ---- 4. red B: the hard state is renamed before it is synced ----
 rc=$(corre "${CAJON}/ov_b.json" "${CAJON}/rojo_b.txt")
 if [ "${rc}" -ne 0 ] && falla lockstep "${CAJON}/rojo_b.txt" && falla catching-up "${CAJON}/rojo_b.txt" \
 	&& grep -q "corrupt hard state file" "${CAJON}/rojo_b.txt"; then
@@ -433,10 +324,7 @@ else
 	anota_fila FAILING; mal "4 rojo(B): FALLA, la mutacion del orden de SaveHardState no puso rojos los dos escenarios"
 fi
 
-# ---- 5. CONTROL del brazo del checkpoint, y 6. su CANARIO ----
-#
-# Van juntos porque son la misma pregunta hecha al tercer paquete: el brazo esta
-# verde sobre el arbol sano, y el overlay entra en engine/persist.
+# ---- 5. control of the checkpoint, and 6. its canary ----
 rc=$(corre_en "" "${CAJON}/control_cp.txt" "${PAQUETE_CP}" "${SELECTOR_CP}")
 if [ "${rc}" -eq 0 ] && grep -q "^--- PASS: ${SELECTOR_CP} " "${CAJON}/control_cp.txt"; then
 	anota_fila OK; echo "5 control(cp): OK, el brazo del checkpoint esta verde sobre el arbol sin mutar"
@@ -455,14 +343,10 @@ else
 	exit 1
 fi
 
-# ---- 7. ROJO C: el orden de los tres pasos de checkpointWith ----
+# ---- 7. red C: the order of the three steps of checkpointWith ----
 #
-# Esta fila existe por una razon que la cabecera desarrolla y que conviene tener
-# delante al leer un fallo: el rojo del brazo del checkpoint DEPENDE de que
-# Recover lea la marca del manifest sin comprobar que el snapshot exista, y esa
-# lectura no la defiende nadie. Arreglada esa segunda, la mutacion del orden
-# deja de perder datos y el brazo se queda verde sin que nadie lo note. Esta
-# fila es quien lo nota.
+# The test turns red only while Recover does not check that the snapshot exists,
+# as the start of this file explains.
 rc=$(corre_en "${CAJON}/ov_c.json" "${CAJON}/rojo_c.txt" "${PAQUETE_CP}" "${SELECTOR_CP}")
 if [ "${rc}" -ne 0 ] && grep -q "^--- FAIL: ${SELECTOR_CP} " "${CAJON}/rojo_c.txt" \
 	&& grep -q "acknowledged writes came back intact after recovery" "${CAJON}/rojo_c.txt"; then
@@ -474,14 +358,8 @@ fi
 n_filas=$(grep -c . "${ROW_LOG}" || true)
 n_falla=$(grep -c '^FAILING$' "${ROW_LOG}" || true)
 echo "RESULTADO: ${n_filas} rows, ${n_falla} failing"
-# COMPLETO SE PONE AQUI Y NO DESPUES DE LAS DOS ANTI-VACUIDADES, y es una
-# correccion del 8 de septiembre de 2026. Estaban las dos por delante, saliendo
-# por exit 1 con COMPLETO todavia en cero, asi que la trampa imprimia "ABORTADO
-# antes del resumen" JUSTO DEBAJO del resumen que se acababa de imprimir. Un
-# lector midio lo que costaba: el barrido del archivo leia la linea de RESULTADO,
-# daba la corrida por terminada, y el banner que la contradecia tres lineas mas
-# abajo no lo miraba nadie. El resumen es la linea de RESULTADO: llegar hasta
-# aqui es haber terminado, y lo que salga rojo despues es un rojo ordinario.
+# The run is complete once its total is printed. What fails after this line is a
+# failure and not an interrupted run.
 COMPLETO=1
 if [ "${n_filas}" -eq 0 ]; then
 	echo "test: VACIO. El registro de filas salio a cero, asi que este banco no ha probado nada" >&2
