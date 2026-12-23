@@ -152,8 +152,8 @@ if [ "${ES_FIERRO}" -eq 1 ]; then
 	MUT_PORTS=()
 	MUT_CLIENT_PORT=""
 	# THE MUTANT DOES NOT LAND ON naylamp/bin/naylampd, and that is not tidiness.
-	# gate/omnibus.sh:589 reads `sha256sum naylamp/bin/naylampd` on every host to
-	# assert the fleet is homogeneous, and gate/deploy.sh:20 puts the sane build
+	# gate/omnibus.sh reads `sha256sum naylamp/bin/naylampd` on every host to
+	# assert the fleet is homogeneous, and gate/deploy.sh puts the sane build
 	# there. A mutant at that path changes the omnibus's answer without anybody
 	# asking it to.
 	MUT_REMOTO="naylamp/bin/naylampd-mutante"
@@ -375,8 +375,8 @@ TREE MEASURED: ${REPO_DIR}
 HOSTS: ${NAYLAMP_GATE_HOSTS:-not recorded}
 CARRIER: the Raft entry log inside naylampd, which is the half that makes its
 directory entry durable. raft.openFreshSegment calls fsyncDir(s.dir)
-(engine/raft/storage.go:455 and :460); persist.openActiveSegment returns without
-it (engine/persist/wal.go:149), and fsyncDir appears zero times in that file.
+(engine/raft/storage.go); persist.openActiveSegment returns without it
+(engine/persist/wal.go), and fsyncDir appears zero times in that file.
 That gap is DEFER-028 and this gate does NOT exercise it: persist.DB is out by
 name, and no binary in this tree starts one. Outside its own package, persist is
 used only for encoding helpers.
@@ -421,8 +421,8 @@ under this cut. It does not say why, and this gate does not need it to.
 TREE MEASURED: ${REPO_DIR}
 CARRIER: the Raft entry log inside naylampd, which is the half that makes its
 directory entry durable. raft.openFreshSegment calls fsyncDir(s.dir)
-(engine/raft/storage.go:455 and :460); persist.openActiveSegment returns without
-it (engine/persist/wal.go:149), and fsyncDir appears zero times in that file.
+(engine/raft/storage.go); persist.openActiveSegment returns without it
+(engine/persist/wal.go), and fsyncDir appears zero times in that file.
 That gap is DEFER-028 and this gate does NOT exercise it: persist.DB is out by
 name, and no binary in this tree starts one. Outside its own package, persist is
 used only for encoding helpers.
@@ -745,7 +745,7 @@ sysrq_permite_reinicio() {
 # bench that measures arithmetic.
 
 # mayoria_de <total>: the majority size, the same one cluster.Config.Quorum()
-# computes at engine/cluster/config.go:87.
+# computes in engine/cluster/config.go.
 mayoria_de() { printf '%s' "$(( $1 / 2 + 1 ))"; }
 
 # corte_completo <rebooted> <total>: whether the cut may be accepted. THE THREE,
@@ -799,7 +799,7 @@ testigo_veredicto() {
 # the BARRIER into a measurement of the CUT.
 #
 # The problem it solves: with the barrier healthy, s.active.Sync() in
-# engine/raft/storage.go:304 runs before any entry can be acked, so the acked
+# Storage.AppendEntries runs before any entry can be acked, so the acked
 # loss expected from a clean cut is ZERO, the guard records `none`, and section
 # 10.12 reads that `none` as a named infrastructure red. A perfect run would
 # publish a failure. DEFER-046 already said the local guard, `disk.BytesCut() > 0`,
@@ -2445,7 +2445,7 @@ phase_recover() {
 # moment in the whole session when each replica's directory holds exactly what
 # the barrier left and nothing replication put back. One `cluster.sh start-node`
 # before this and the evidence is gone: OpenStorage truncates a torn tail on
-# open, engine/raft/storage.go:237 and :250, so the file comes back SMALLER, and
+# open, in Storage.replaySegment, so the file comes back smaller, and
 # then Raft heals the gap from the leader. Neither is a lie the gate could see.
 phase_recover_arranque_fierro() {
 	local n v listo=0 t0 rc_l
@@ -2640,8 +2640,8 @@ PY
 	# this branch only reads what is already on disk here.
 	#
 	# AND THE PREDICATE IS A MAJORITY, NOT THE THREE. Raft acks on a majority:
-	# cluster.Config.Quorum() is len(Nodes)/2+1, engine/cluster/config.go:87, and
-	# the leader advances its commit to matches[Quorum()-1], engine/raft/raft.go:1050,
+	# cluster.Config.Quorum() is len(Nodes)/2+1, engine/cluster/config.go, and
+	# the leader advances its commit to matches[Quorum()-1], engine/raft/raft.go,
 	# which with three nodes is the SECOND highest match. Measured by probe on
 	# 2026-09-07: with one replica partitioned the leader committed to index 2
 	# while that replica stayed at 0. So a replica that had not yet persisted the
@@ -3045,8 +3045,8 @@ phase_red_fierro() {
 
 	sha_sano="$(shasum -a 256 "${BIN}" | cut -d' ' -f1)"
 
-	# --- ship it, under its own name so record_binary_digests keeps measuring the
-	# --- sane one, gate/omnibus.sh:589
+	# --- ship it, under its own name so record_binary_digests, in
+	# --- gate/omnibus.sh, keeps measuring the sane one
 	begin_check
 	for n in "${NODE_IDS[@]}"; do
 		# The LINUX one, never the native one. Shipping a darwin binary to Ubuntu
@@ -3197,9 +3197,9 @@ phase_red_fierro() {
 	#      is DEFER-072, in the one place on the iron path where it had not been
 	#      paid.
 	#   2. The predicate measured whether a FILE was empty, not whether the acked
-	#      write was gone. openFreshSegment fsyncs the directory entry at
-	#      engine/raft/storage.go:460, and the mutation only removes the entry
-	#      sync at :304, so a log with any earlier flushed byte reads as "kept"
+	#      write was gone. openFreshSegment fsyncs the directory entry, in
+	#      engine/raft/storage.go, and the mutation only removes the entry sync
+	#      of AppendEntries, so a log with any earlier flushed byte reads as "kept"
 	#      while missing id=7, and an empty log reads as "lost" for reasons that
 	#      have nothing to do with the barrier. False in both directions.
 	#   3. Nothing read a boot id, so P2.red.fires could call three live machines

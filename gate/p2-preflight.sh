@@ -177,7 +177,7 @@ frio() {
 	fi
 
 	paso "The TLS material, which is the point nobody looks at until the fleet is up"
-	dato "it lasts 24 h from the moment it is minted, engine/cluster/tlstest/tlstest.go:55 and :90"
+	dato "it lasts 24 h from the moment it is minted, in engine/cluster/tlstest/tlstest.go"
 	local id falta=0
 	for id in "${NODE_IDS[@]}" "${CLIENT_ID}"; do
 		[ -f "${CERT_DIR}/node-${id}.pem" ] || { mal "there is no certificate for id ${id}"; falta=1; continue; }

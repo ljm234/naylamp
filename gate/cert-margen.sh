@@ -27,7 +27,7 @@
 # fleet.
 #
 # THE NUMBER, and what it buys. gencerts issues material valid for 24 hours
-# forward (engine/cluster/tlstest/tlstest.go:55 and :90 mint with -1h and +24h;
+# forward (engine/cluster/tlstest/tlstest.go mints with -1h and +24h;
 # the extra hour is in the PAST, for clock skew, so the usable window is 24 and
 # not the 25 the notBefore..notAfter span suggests). Six hours of margin means
 # the preflight refuses to open a session that could run out of certificate

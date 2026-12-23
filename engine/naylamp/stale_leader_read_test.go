@@ -337,7 +337,7 @@ func TestClusterDST_IsolatedLeaderServesNoRead(t *testing.T) {
 		}
 	}
 	if demoteTick < 0 {
-		t.Fatalf("node %d still held office %d ticks after losing every peer, so its refusal is an unbounded hang rather than a demotion: CheckQuorum (node.go:183) is what should have ended the term", oldLeader, staleReadDemotionBound)
+		t.Fatalf("node %d still held office %d ticks after losing every peer, so its refusal is an unbounded hang rather than a demotion: CheckQuorum, which OpenNode turns on, is what should have ended the term", oldLeader, staleReadDemotionBound)
 	}
 	answer, answered := d.respFor(isolatedReqID)
 	if !answered {

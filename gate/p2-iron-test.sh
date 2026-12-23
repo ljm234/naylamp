@@ -1885,7 +1885,7 @@ roja 25 "$(( TESTIGO_SEMILLA + TESTIGO_COLA ))" "$(testigo_siembra 2 >/dev/null 
 # p2.sh, the ten stayed green. Now the decisions are functions named
 # IN p2.sh and these rows call those, so rewinding the object puts the row
 # red, which is the only thing that makes a bench useful.
-fila 26 "2" "$(mayoria_de 3)" "mayoria_de(3) in p2.sh gives 2, the same as cluster.Config.Quorum() in engine/cluster/config.go:87"
+fila 26 "2" "$(mayoria_de 3)" "mayoria_de(3) in p2.sh gives 2, the same as cluster.Config.Quorum() in engine/cluster/config.go"
 fila 27 "pasa" "$(faithful_suficiente 2 3 && echo pasa || echo cae)" "faithful_suficiente(2,3): two faithful cold copies PASS, the third may not have persisted"
 roja 28 "cae" "$(faithful_suficiente 0 3 && echo pasa || echo cae)" "faithful_suficiente(0,3) FAILS, which is where the mutant without a barrier ends up"
 roja 29 "cae" "$(faithful_suficiente 1 3 && echo pasa || echo cae)" "faithful_suficiente(1,3) FAILS too: the majority is not relaxed to the point of becoming decorative"
@@ -2009,7 +2009,7 @@ roja 45 "2" "$(cliente_estado "$(printf 'a medias\n')")" "the channel was cut an
 roja 46 "yes|no|yes" "$(committed $'ok index=7\nexit=0' && echo yes || echo no)|$(committed $'exit=0\nexit=1' && echo yes || echo no)|$( (ulimit -n 3 && committed $'ok index=7\nexit=0') </dev/null 2>/dev/null && echo yes || echo no)" "committed() of p2.sh takes exit=0 from the text after the last newline, where client_op prints the status, and not from a line before it, and a shell that can open no new file and no pipe still reads the answer it already holds"
 
 # ---- 40: the mutant does NOT land on the path the omnibus measures ------------
-fila 40 "0" "$(printf '%s' "${MUT_REMOTO}" | grep -c '^naylamp/bin/naylampd$')" "the mutant does NOT go to naylamp/bin/naylampd, which is what record_binary_digests reads in gate/omnibus.sh:589"
+fila 40 "0" "$(printf '%s' "${MUT_REMOTO}" | grep -c '^naylamp/bin/naylampd$')" "the mutant does NOT go to naylamp/bin/naylampd, which is what record_binary_digests reads in gate/omnibus.sh"
 fila 41 "1" "$(printf '%s' "${MUT_REMOTO}" | grep -c 'naylampd-mutante')" "it goes to its own name"
 
 echo
