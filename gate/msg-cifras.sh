@@ -20,7 +20,7 @@
 set -eu
 
 if [ "$#" -lt 1 ]; then
-	echo "msg-cifras: usage: $0 <message file> <raw> [raw...]" >&2
+	echo "msg-cifras: usage: $0 <message file> <run> [run...]" >&2
 	COMPLETO=1; exit 2
 fi
 
@@ -29,7 +29,7 @@ shift
 
 if [ ! -r "${MENSAJE}" ]; then
 	echo "msg-cifras: cannot read the message at ${MENSAJE}" >&2
-	echo "msg-cifras: that is not a pass, it is the step failing to run" >&2
+	echo "msg-cifras: nothing was checked" >&2
 	COMPLETO=1; exit 2
 fi
 
@@ -52,7 +52,6 @@ BEGIN {
 	for (i = 1; i <= 20; i++) PAL[E[i]] = i - 1
 	split("twenty thirty forty fifty sixty seventy eighty ninety", D, " ")
 	for (i = 1; i <= 8; i++) PAL[D[i]] = (i + 1) * 10
-	split("cero uno una dos tres cuatro cinco seis siete ocho nueve diez once doce trece catorce quince dieciseis diecisiete dieciocho diecinueve veinte", S, " ")
 	V["cero"]=0; V["uno"]=1; V["una"]=1; V["dos"]=2; V["tres"]=3; V["cuatro"]=4
 	V["cinco"]=5; V["seis"]=6; V["siete"]=7; V["ocho"]=8; V["nueve"]=9; V["diez"]=10
 	V["once"]=11; V["doce"]=12; V["trece"]=13; V["catorce"]=14; V["quince"]=15
@@ -63,11 +62,11 @@ BEGIN {
 	V["treinta"]=30; V["cuarenta"]=40; V["cincuenta"]=50; V["sesenta"]=60
 	V["setenta"]=70; V["ochenta"]=80; V["noventa"]=90
 	for (k in V) PAL[k] = V[k]
-	NOM["rows"]="filas"; NOM["row"]="filas"; NOM["filas"]="filas"; NOM["fila"]="filas"
-	NOM["red"]="rojas"; NOM["rojas"]="rojas"; NOM["rojos"]="rojas"
-	NOM["failing"]="falla"; NOM["falla"]="falla"; NOM["failures"]="falla"
-	NOM["verdicts"]="veredictos"; NOM["veredictos"]="veredictos"
-	NOM["findings"]="hallazgos"; NOM["hallazgos"]="hallazgos"
+	NOM["rows"]="rows"; NOM["row"]="rows"; NOM["filas"]="rows"; NOM["fila"]="rows"
+	NOM["red"]="red"; NOM["rojas"]="red"; NOM["rojos"]="red"
+	NOM["failing"]="failing"; NOM["falla"]="failing"; NOM["failures"]="failing"
+	NOM["verdicts"]="verdicts"; NOM["veredictos"]="verdicts"
+	NOM["findings"]="findings"; NOM["hallazgos"]="findings"
 }
 {
 	# A dot and an underscore are part of a word, so that phase_red and
@@ -136,7 +135,7 @@ CAJA="$(mktemp -d "${TMPDIR:-/tmp}/msg-cifras.XXXXXX")"
 COMPLETO=0
 limpia_y_cierra() {
 	if [ "${COMPLETO}" -ne 1 ]; then
-		echo "$(basename "$0"): ABORTED before deciding; this is NOT a pass" >&2
+		echo "$(basename "$0"): stopped before it decided, which is not a pass" >&2
 		rm -rf -- "${CAJA}" 2>/dev/null || true
 		COMPLETO=1; exit 2
 	fi
@@ -160,27 +159,27 @@ awk "${LECTOR}" "${CAJA}/cuerpo" | sort -u > "${CAJA}/del-mensaje"
 # not understand it, and it is refused.
 if [ ! -s "${CAJA}/del-mensaje" ]; then
 	if [ "$#" -eq 0 ]; then
-		echo "msg-cifras: OK, the message states no counted figure and no raw was named, so there is nothing to re-derive"
+		echo "msg-cifras: OK, the message has no counted figure and no run was named, so there is nothing to compare"
 		COMPLETO=1; exit 0
 	fi
-	echo "msg-cifras: REFUSED, a raw was named and this step read NO counted figure in the message" >&2
-	echo "msg-cifras:   either the message does not quote that raw, or its figures are written in a form this step cannot read" >&2
-	echo "msg-cifras:   hundreds are not read in either language; that limit is known and declared" >&2
+	echo "msg-cifras: REFUSED, a run was named and no counted figure was found in the message" >&2
+	echo "msg-cifras:   it does not give the total of that run, or gives it in a form that is not read" >&2
+	echo "msg-cifras:   in words, only the numbers up to ninety nine are read" >&2
 	COMPLETO=1; exit 1
 fi
 
 # A message with figures and no run named is refused.
 if [ "$#" -eq 0 ]; then
-	echo "msg-cifras: REFUSED, the message states counted figures and no raw was named" >&2
-	echo "msg-cifras: what the message claims:" >&2
+	echo "msg-cifras: REFUSED, the message has counted figures and no run was named" >&2
+	echo "msg-cifras: what the message says:" >&2
 	sed 's/^/msg-cifras:   /' "${CAJA}/del-mensaje" >&2
-	echo "msg-cifras: name the raw that sustains them: $0 ${MENSAJE} <raw>" >&2
+	echo "msg-cifras: name the run they come from: $0 ${MENSAJE} <run>" >&2
 	COMPLETO=1; exit 2
 fi
 
 # The three forms in which the scripts of this tree print their total. A run
 # that has none of them is refused.
-ANCLA='^[[:space:]]*(RESULTADO|RESUMEN|resumen|filas)[[:space:]]*:'
+ANCLA='^[[:space:]]*(RESULT|RESULTADO|RESUMEN|resumen|filas)[[:space:]]*:'
 
 fuera=0
 : > "${CAJA}/todos-los-totales"
@@ -190,27 +189,26 @@ for crudo in "$@"; do
 	# in the name.
 	case "${crudo}" in
 		*RETIRADA*|*retirada*|*Retirada*)
-			echo "msg-cifras: REFUSED, ${crudo} is a RETIRED run and a retired run is not evidence" >&2
-			echo "msg-cifras:   clause 27 puts RETIRADA in the name; name the run that stands" >&2
+			echo "msg-cifras: REFUSED, ${crudo} is a run that was withdrawn, as its name says" >&2
 			fuera=$((fuera + 1))
 			continue
 			;;
 	esac
 	if [ ! -r "${crudo}" ]; then
-		echo "msg-cifras: REFUSED, cannot read the raw at ${crudo}" >&2
+		echo "msg-cifras: REFUSED, cannot read the run at ${crudo}" >&2
 		fuera=$((fuera + 1))
 		continue
 	fi
 	grep -E "${ANCLA}" "${crudo}" > "${CAJA}/lineas" 2>/dev/null || true
 	if [ ! -s "${CAJA}/lineas" ]; then
-		echo "msg-cifras: REFUSED, ${crudo} carries no total line this step knows how to read" >&2
-		echo "msg-cifras:   expected a line starting with RESULTADO:, RESUMEN:, resumen: or filas:" >&2
+		echo "msg-cifras: REFUSED, ${crudo} has no line with a total" >&2
+		echo "msg-cifras:   it begins with RESULT:, or with RESULTADO:, RESUMEN:, resumen: or filas: in an older run" >&2
 		fuera=$((fuera + 1))
 		continue
 	fi
 	awk "${LECTOR}" "${CAJA}/lineas" | sort -u > "${CAJA}/del-crudo"
 	if [ ! -s "${CAJA}/del-crudo" ]; then
-		echo "msg-cifras: REFUSED, the total line of ${crudo} yielded no counted figure" >&2
+		echo "msg-cifras: REFUSED, the line with the total of ${crudo} has no counted figure" >&2
 		fuera=$((fuera + 1))
 		continue
 	fi
@@ -221,22 +219,22 @@ for crudo in "$@"; do
 		fi
 		nombre="${par%%=*}"
 		valor="${par#*=}"
-		echo "msg-cifras: REFUSED, ${crudo} totals ${nombre}=${valor} and the message never says it" >&2
+		echo "msg-cifras: REFUSED, ${crudo} has ${nombre}=${valor} and the message does not say it" >&2
 		dice="$(grep "^${nombre}=" "${CAJA}/del-mensaje" | sed "s/^${nombre}=//" | tr '\n' ' ' || true)"
 		if [ -n "${dice}" ]; then
 			echo "msg-cifras:   the message says ${nombre}: ${dice}" >&2
 		else
-			echo "msg-cifras:   the message states no ${nombre} at all" >&2
+			echo "msg-cifras:   the message says nothing of ${nombre}" >&2
 		fi
 		fuera=$((fuera + 1))
 	done < "${CAJA}/del-crudo"
 done
 
 if [ "${fuera}" -gt 0 ]; then
-	echo "msg-cifras: ${fuera} total(s) of the named raws are not in the message; re-derive before signing" >&2
+	echo "msg-cifras: ${fuera} total(s) of the runs are not in the message" >&2
 	COMPLETO=1; exit 1
 fi
 
 n_tot="$(sort -u "${CAJA}/todos-los-totales" | grep -c . || true)"
-echo "msg-cifras: OK, the ${n_tot} total(s) of the named raw(s) all appear in the message"
+echo "msg-cifras: OK, the ${n_tot} total(s) of the runs are in the message"
 COMPLETO=1; exit 0

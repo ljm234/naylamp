@@ -20,13 +20,13 @@ set -eu
 
 # The first line names the bench, which tells a saved run from a
 # text that quotes its rows.
-echo "BANCO: sello-test"
+echo "BENCH: sello-test"
 
 . "$(dirname "$0")/entorno.sh"
 
 RAIZ="$(cd "$(dirname "$0")/.." && pwd)"
 P1="${RAIZ}/gate/p1.sh"
-[ -r "${P1}" ] || { echo "test: no se puede leer ${P1}" >&2; exit 2; }
+[ -r "${P1}" ] || { echo "test: cannot read ${P1}" >&2; exit 2; }
 
 CAJON="${TMPDIR:-/tmp}/naylamp-sello-$$"
 mkdir -p "${CAJON}/out"
@@ -45,7 +45,7 @@ no_aplica() { echo "$1" >&2; omitidas=$((omitidas + 1)); }
 COMPLETO=0
 limpia_y_cierra() {
 	if [ "${COMPLETO}" -ne 1 ]; then
-		echo "test: ABORTADO antes del resumen; lo impreso arriba NO es un resultado" >&2
+		echo "test: stopped before its total, so the rows above are not a result" >&2
 		rm -rf -- "${TMPDIR:-/tmp}/naylamp-sello-$$" 2>/dev/null || true
 		exit 1
 	fi
@@ -58,15 +58,14 @@ FUENTE="${CAJON}/completa_el_sello.sh"
 awk '/^completa_el_sello\(\) \{$/,/^\}$/' "${P1}" > "${FUENTE}"
 n_ext=$(grep -c '' "${FUENTE}" || true)
 if [ "${n_ext}" -lt 20 ]; then
-	echo "test: la extraccion de completa_el_sello dio ${n_ext} lineas; o cambio de nombre o cambio de forma" >&2
-	echo "test: sin funcion que probar este banco no prueba nada, y eso NO es un pase" >&2
+	echo "test: completa_el_sello was not found in gate/p1.sh, or has only ${n_ext} lines" >&2
 	exit 1
 fi
 if ! grep -q 'SELLO_ESCRITO_AQUI' "${FUENTE}"; then
-	echo "test: la funcion extraida no menciona SELLO_ESCRITO_AQUI; la guarda que este banco vigila ya no esta" >&2
+	echo "test: completa_el_sello does not look at SELLO_ESCRITO_AQUI, which is what row 4 tests" >&2
 	exit 1
 fi
-echo "extraidas ${n_ext} lineas de completa_el_sello desde gate/p1.sh"
+echo "completa_el_sello, taken from gate/p1.sh: ${n_ext} lines"
 
 # ---- a seal with the form of the real ones ----
 ESPERADOS="P1.pre P1.provenance P1.exact P1.ledger P1.reach P1.recall.500 P1.recall.5k P1.recall.50k P1.point.ledger P1.point.exact P1.point.reach P1.point.shape P1.point.floor P1.red.reach P1.red.ledger P1.red.ghost P1.red.floor P1.red.shape P1.hygiene"
@@ -131,23 +130,23 @@ corre 20260908T100000Z-111 1 "${CAJON}/out/p1-20260908T100000Z-111"
 despues_v=$(cuenta "${S}" verdicts)
 despues_e=$(cuenta "${S}" expected)
 if [ "${antes_v}" -eq 18 ] && [ "${despues_v}" -eq 19 ] && [ "${despues_e}" -eq 19 ]; then
-	anota_fila OK; echo "1 completa: OK, el sello entraba con ${antes_v} veredictos contra ${despues_e} esperados y sale con ${despues_v}"
+	anota_fila OK; echo "1 complete:  OK, the seal had ${antes_v} verdicts of ${despues_e} and now has ${despues_v}"
 else
-	anota_fila FAILING; mal "1 completa: FALLA, antes ${antes_v}, despues ${despues_v}, esperados ${despues_e}"
+	anota_fila FAILING; mal "1 complete:  FAILING, ${antes_v} verdicts before and ${despues_v} after, of ${despues_e}"
 fi
 
 # ---- 2. the line `expected:` does not change ----
 if [ "$(grep -m1 '^expected:' "${S}")" = "expected:    ${ESPERADOS}" ]; then
-	anota_fila OK; echo "2 intacta: OK, la linea expected sale identica byte a byte"
+	anota_fila OK; echo "2 expected:  OK, the line expected: is the same, byte for byte"
 else
-	anota_fila FAILING; mal "2 intacta: FALLA, la linea expected cambio: $(grep -m1 '^expected:' "${S}" | cut -c1-70)"
+	anota_fila FAILING; mal "2 expected:  FAILING, the line expected: has changed: $(grep -m1 '^expected:' "${S}" | cut -c1-70)"
 fi
 
 # ---- 3. the seal is closed, with its time ----
 if grep -qE '^closed:      [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$' "${S}"; then
-	anota_fila OK; echo "3 cierre: OK, el sello dice a que hora se termino, que no es la hora en que se escribio"
+	anota_fila OK; echo "3 closed:    OK, the seal says when it was finished"
 else
-	anota_fila FAILING; mal "3 cierre: FALLA, no hay linea closed: con forma de instante UTC"
+	anota_fila FAILING; mal "3 closed:    FAILING, there is no line closed: with a time in UTC"
 fi
 
 # ---- 4. a seal that this run did not write ----
@@ -161,9 +160,9 @@ md5_antes=$(md5 -q "${S2}" 2>/dev/null || md5sum "${S2}" | cut -d' ' -f1)
 corre 20260908T100000Z-222 0 "${CAJON}/out/p1-20260908T100000Z-222"
 md5_despues=$(md5 -q "${S2}" 2>/dev/null || md5sum "${S2}" | cut -d' ' -f1)
 if [ "${md5_antes}" = "${md5_despues}" ]; then
-	anota_fila OK; echo "4 bandera: OK, sin la bandera de ESCRITURA el sello no se toca, que es lo que salva a una higiene suelta"
+	anota_fila OK; echo "4 flag:      OK, a seal that this run did not write is left as it was"
 else
-	anota_fila FAILING; mal "4 bandera: FALLA, el sello cambio con SELLO_ESCRITO_AQUI=0"
+	anota_fila FAILING; mal "4 flag:      FAILING, the seal has changed with SELLO_ESCRITO_AQUI=0"
 fi
 
 # ---- 5. a folder that is not of a run on real machines ----
@@ -177,9 +176,9 @@ md5_antes=$(md5 -q "${S3}" 2>/dev/null || md5sum "${S3}" | cut -d' ' -f1)
 corre 20260908T100000Z-333 1 "${CAJON}/out/p1-local-20260908T100000Z-333"
 md5_despues=$(md5 -q "${S3}" 2>/dev/null || md5sum "${S3}" | cut -d' ' -f1)
 if [ "${md5_antes}" = "${md5_despues}" ] && grep -q 'NOT completed' "${CAJON}/err"; then
-	anota_fila OK; echo "5 ajeno: OK, un OUT_LOCAL que no es p1-<run id> se rechaza en voz alta y no toca nada"
+	anota_fila OK; echo "5 name:      OK, a folder that is not p1-<run id> is refused with a message and left as it was"
 else
-	anota_fila FAILING; mal "5 ajeno: FALLA, md5 $([ "${md5_antes}" = "${md5_despues}" ] && echo igual || echo distinto), stderr [$(head -c 80 "${CAJON}/err")]"
+	anota_fila FAILING; mal "5 name:      FAILING, the seal $([ "${md5_antes}" = "${md5_despues}" ] && echo is the same || echo has changed), and it said [$(head -c 80 "${CAJON}/err")]"
 fi
 
 # ---- 6. a second call changes nothing ----
@@ -187,17 +186,17 @@ corre 20260908T100000Z-111 1 "${CAJON}/out/p1-20260908T100000Z-111"
 n_closed=$(grep -c '^closed:' "${S}" || true)
 n_ver=$(grep -c '^verdicts:' "${S}" || true)
 if [ "${n_closed}" -eq 1 ] && [ "${n_ver}" -eq 1 ]; then
-	anota_fila OK; echo "6 repite: OK, dos pasadas dejan una sola linea closed y una sola verdicts"
+	anota_fila OK; echo "6 twice:     OK, a second call leaves one line closed: and one line verdicts:"
 else
-	anota_fila FAILING; mal "6 repite: FALLA, ${n_closed} lineas closed y ${n_ver} verdicts tras la segunda pasada"
+	anota_fila FAILING; mal "6 twice:     FAILING, ${n_closed} lines closed: and ${n_ver} lines verdicts: after a second call"
 fi
 
 # ---- 7. no temporary file is left ----
 restos=$(find "${CAJON}/out" -name 'SEALED.a-medias' | wc -l | tr -d ' ')
 if [ "${restos}" -eq 0 ]; then
-	anota_fila OK; echo "7 basura: OK, no sobrevive ningun SEALED.a-medias"
+	anota_fila OK; echo "7 leftover:  OK, no temporary file is left"
 else
-	anota_fila FAILING; mal "7 basura: FALLA, quedan ${restos} ficheros SEALED.a-medias"
+	anota_fila FAILING; mal "7 leftover:  FAILING, ${restos} temporary files are left"
 fi
 
 # ---- 8. the seal of a real run ----
@@ -211,12 +210,12 @@ if [ -r "${REAL}" ]; then
 	corre 20260904T204300Z-48669 1 "${CAJON}/out/p1-20260904T204300Z-48669"
 	d_e=$(cuenta "${S4}" expected); d_v=$(cuenta "${S4}" verdicts)
 	if [ "${a_e}" -eq 19 ] && [ "${a_v}" -eq 18 ] && [ "${d_e}" -eq 19 ] && [ "${d_v}" -eq 19 ]; then
-		anota_fila OK; echo "8 archivo: OK, el sello de fierro del 4 de septiembre entra ${a_e}/${a_v} y sale ${d_e}/${d_v}"
+		anota_fila OK; echo "8 real:      OK, the seal of a real run had ${a_v} verdicts of ${a_e} and now has ${d_v} of ${d_e}"
 	else
-		anota_fila FAILING; mal "8 archivo: FALLA, entra ${a_e}/${a_v} y sale ${d_e}/${d_v}"
+		anota_fila FAILING; mal "8 real:      FAILING, the seal of a real run had ${a_v} verdicts of ${a_e} and now has ${d_v} of ${d_e}"
 	fi
 else
-	no_aplica "8 archivo: NO APLICA aqui, ${REAL} no existe porque gate/out/ esta en .gitignore"
+	no_aplica "8 real:      NOT APPLICABLE, ${REAL} is not in git"
 fi
 
 # ---- 9. a run that was cut short ----
@@ -244,9 +243,9 @@ con_cierre=$(grep -c '^closed:' "${S5b}" || true)
 d_e=$(cuenta "${S5b}" expected); d_v=$(cuenta "${S5b}" verdicts)
 if [ "${sin_cerrar}" -eq 0 ] && [ "${c_e}" -ne "${c_v}" ] \
 	&& [ "${con_cierre}" -eq 1 ] && [ "${d_e}" -ne "${d_v}" ]; then
-	anota_fila OK; echo "9 corta: OK, sin cerrar no hay closed y las cuentas no cuadran (${c_v}/${c_e}); cortada SI hay closed y siguen sin cuadrar (${d_v}/${d_e})"
+	anota_fila OK; echo "9 cut short: OK, a seal that was not closed has ${c_v} verdicts of ${c_e}, and one closed by a run that was cut short ${d_v} of ${d_e}"
 else
-	anota_fila FAILING; mal "9 corta: FALLA, closed sin cerrar=${sin_cerrar} cortada=${con_cierre}; cuentas ${c_v}/${c_e} y ${d_v}/${d_e}"
+	anota_fila FAILING; mal "9 cut short: FAILING, lines closed: ${sin_cerrar} and ${con_cierre}; verdicts ${c_v} of ${c_e} and ${d_v} of ${d_e}"
 fi
 
 # ---- 10. red: row 4 with the wrong flag ----
@@ -254,7 +253,7 @@ fi
 # and row 4 would have to fail.
 sed 's/SELLO_ESCRITO_AQUI/SEALED_THIS_RUN/g' "${FUENTE}" > "${CAJON}/mutante.sh"
 if cmp -s "${FUENTE}" "${CAJON}/mutante.sh"; then
-	anota_fila FAILING; mal "10 mutante: FALLA, la mutacion no cambio nada, asi que no prueba nada"
+	anota_fila FAILING; mal "10 red:      FAILING, the mutation changed nothing"
 else
 	siembra 20260908T100000Z-555 "${VER_PARCIAL}"
 	S6="${CAJON}/out/p1-20260908T100000Z-555/SEALED"
@@ -271,9 +270,9 @@ else
 	m_despues=$(md5 -q "${S6}" 2>/dev/null || md5sum "${S6}" | cut -d' ' -f1)
 	m_v=$(cuenta "${S6}" verdicts)
 	if [ "${m_antes}" != "${m_despues}" ] && [ "${m_v}" -eq 2 ]; then
-		anota_fila OK; echo "10 mutante: OK, MUERDE: con la bandera equivocada la higiene suelta deja ${m_v} veredictos donde habia 18"
+		anota_fila OK; echo "10 red:      OK, with the wrong flag the seal of the other run is left with ${m_v} verdicts of 18"
 	else
-		anota_fila FAILING; mal "10 mutante: FALLA, la bandera equivocada no destruyo el sello, asi que la fila 4 no prueba nada"
+		anota_fila FAILING; mal "10 red:      FAILING, the wrong flag changes nothing, so row 4 shows nothing"
 	fi
 fi
 
@@ -289,10 +288,10 @@ comprueba_rechazo() {
 	restos=$(find "${CAJON}/out/p1-${runid}" -name 'SEALED.a-medias' 2>/dev/null | wc -l | tr -d ' ')
 	if [ "${m_despues}" = "${MD5_ANTES}" ] && [ "${restos}" -eq 0 ] \
 		&& grep -q 'could not be completed' "${CAJON}/err"; then
-		anota_fila OK; echo "${eti}: OK, ${glosa}, y el sello sale intacto, sin restos y con su aviso"
+		anota_fila OK; echo "${eti} OK, ${glosa}: the seal is as it was, nothing is left beside it, and a message says so"
 	else
 		anota_fila FAILING
-		mal "${eti}: FALLA, sello $([ "${m_despues}" = "${MD5_ANTES}" ] && echo intacto || echo CAMBIADO), ${restos} resto(s), aviso [$(head -c 60 "${CAJON}/err")]"
+		mal "${eti} FAILING, the seal $([ "${m_despues}" = "${MD5_ANTES}" ] && echo is the same || echo has changed), ${restos} temporary files are left, and it said [$(head -c 60 "${CAJON}/err")]"
 	fi
 }
 
@@ -302,7 +301,7 @@ S11="${CAJON}/out/p1-20260908T100011Z-777/SEALED"
 MD5_ANTES=$(md5 -q "${S11}" 2>/dev/null || md5sum "${S11}" | cut -d' ' -f1)
 sed 's|{linea}" ;;|{linea}XX" ;;|' "${FUENTE}" > "${CAJON}/rota-11.sh"
 if cmp -s "${FUENTE}" "${CAJON}/rota-11.sh"; then
-	anota_fila FAILING; mal "11 rechaza: FALLA, la mutacion no cambio nada, asi que esta fila no prueba nada"
+	anota_fila FAILING; mal "11 damaged:  FAILING, the mutation changed nothing"
 else
 	(
 		set +e
@@ -314,7 +313,7 @@ else
 		VERDICTS=" ${VER_COMPLETO}"
 		completa_el_sello
 	) 2> "${CAJON}/err" || true
-	comprueba_rechazo "11 rechaza" 20260908T100011Z-777 "con la reescritura corrompida la guarda de expected la caza"
+	comprueba_rechazo "11 damaged: " 20260908T100011Z-777 "a new text with a damaged line is refused"
 fi
 
 # 12: nothing can be written beside the seal, which is how this
@@ -325,7 +324,7 @@ MD5_ANTES=$(md5 -q "${S12}" 2>/dev/null || md5sum "${S12}" | cut -d' ' -f1)
 chmod 500 "${CAJON}/out/p1-20260908T100012Z-777"
 corre 20260908T100012Z-777 1 "${CAJON}/out/p1-20260908T100012Z-777"
 chmod 700 "${CAJON}/out/p1-20260908T100012Z-777"
-comprueba_rechazo "12 sin-permiso" 20260908T100012Z-777 "sin permiso de escritura al lado del sello"
+comprueba_rechazo "12 no write: " 20260908T100012Z-777 "nothing can be written beside the seal"
 
 # ---- 13. a seal with no line `verdicts:` ----
 # There is nothing to finish in it, and the function has to say so.
@@ -336,9 +335,9 @@ sv_antes=$(md5 -q "${SV}" 2>/dev/null || md5sum "${SV}" | cut -d' ' -f1)
 corre 20260908T100014Z-777 1 "${CAJON}/out/p1-20260908T100014Z-777"
 sv_despues=$(md5 -q "${SV}" 2>/dev/null || md5sum "${SV}" | cut -d' ' -f1)
 if [ "${sv_antes}" = "${sv_despues}" ] && grep -q 'no verdicts line' "${CAJON}/err"; then
-	anota_fila OK; echo "13 sin-verdicts: OK, un sello sin linea de veredictos se deja como esta y se dice"
+	anota_fila OK; echo "13 no line:  OK, a seal with no line verdicts: is left as it was, and a message says so"
 else
-	anota_fila FAILING; mal "13 sin-verdicts: FALLA, md5 $([ "${sv_antes}" = "${sv_despues}" ] && echo igual || echo distinto), stderr [$(head -c 60 "${CAJON}/err")]"
+	anota_fila FAILING; mal "13 no line:  FAILING, the seal $([ "${sv_antes}" = "${sv_despues}" ] && echo is the same || echo has changed), and it said [$(head -c 60 "${CAJON}/err")]"
 fi
 
 # ---- 14. a seal whose last line has no line feed ----
@@ -346,12 +345,12 @@ fi
 # of lines would not show it, because the line `closed:` makes up for
 # the one that is missing.
 mkdir -p "${CAJON}/out/p1-20260908T100015Z-777"
-printf 'run id:      20260908T100015Z-777\nexpected:    A B C\nverdicts:    A=pass\nULTIMA SIN SALTO' > "${CAJON}/out/p1-20260908T100015Z-777/SEALED"
+printf 'run id:      20260908T100015Z-777\nexpected:    A B C\nverdicts:    A=pass\na last line with no line feed' > "${CAJON}/out/p1-20260908T100015Z-777/SEALED"
 corre 20260908T100015Z-777 1 "${CAJON}/out/p1-20260908T100015Z-777"
-if grep -q '^ULTIMA SIN SALTO$' "${CAJON}/out/p1-20260908T100015Z-777/SEALED"; then
-	anota_fila OK; echo "14 sin-salto: OK, la ultima linea sin salto de linea sobrevive a la reescritura"
+if grep -q '^a last line with no line feed$' "${CAJON}/out/p1-20260908T100015Z-777/SEALED"; then
+	anota_fila OK; echo "14 last:     OK, a last line with no line feed is kept"
 else
-	anota_fila FAILING; mal "14 sin-salto: FALLA, la ultima linea sin salto se perdio en la reescritura"
+	anota_fila FAILING; mal "14 last:     FAILING, a last line with no line feed is lost"
 fi
 
 # ---- 15. the count of lines ----
@@ -363,7 +362,7 @@ S15="${CAJON}/out/p1-20260908T100015Z-777/SEALED"
 MD5_ANTES=$(md5 -q "${S15}" 2>/dev/null || md5sum "${S15}" | cut -d' ' -f1)
 sed 's|closed:\*) ;;|closed:*\|"") ;;|' "${FUENTE}" > "${CAJON}/rota-15.sh"
 if cmp -s "${FUENTE}" "${CAJON}/rota-15.sh"; then
-	anota_fila FAILING; mal "15 rechaza-corta: FALLA, la mutacion no cambio nada, asi que esta fila no prueba nada"
+	anota_fila FAILING; mal "15 shorter:  FAILING, the mutation changed nothing"
 else
 	(
 		set +e
@@ -375,26 +374,26 @@ else
 		VERDICTS=" ${VER_COMPLETO}"
 		completa_el_sello
 	) 2> "${CAJON}/err" || true
-	comprueba_rechazo "15 rechaza-corta" 20260908T100015Z-777 "con la reescritura perdiendo lineas y expected intacta, el recuento la caza"
+	comprueba_rechazo "15 shorter: " 20260908T100015Z-777 "a new text with fewer lines is refused"
 fi
 
 # ---- the total ----
 n_filas=$(grep -c . "${ROW_LOG}" || true)
 n_falla=$(grep -c '^FAILING$' "${ROW_LOG}" || true)
 if [ "${omitidas}" -ne 0 ]; then
-	echo "${omitidas} fila(s) no aplican en esta maquina y no se cuentan como filas; el motivo va impreso arriba"
+	echo "${omitidas} row(s) do not apply here and are not counted"
 fi
-echo "RESULTADO: ${n_filas} rows, ${n_falla} failing"
+echo "RESULT: ${n_filas} rows, ${n_falla} failing"
 # The run is complete once its total is printed. What fails after this line is a
 # failure and not an interrupted run.
 COMPLETO=1
 if [ "${n_filas}" -eq 0 ]; then
-	echo "test: VACIO. El registro de filas salio a cero, asi que este banco no ha probado nada" >&2
+	echo "test: no row ran, so nothing was tested" >&2
 	exit 1
 fi
 if [ "${n_falla}" -ne "${fallos}" ]; then
-	echo "test: el registro cuenta ${n_falla} fallas y el acumulador ${fallos}; las dos cuentas tienen que casar" >&2
+	echo "test: the log has ${n_falla} failures and the counter ${fallos}" >&2
 	exit 1
 fi
-[ "${fallos}" -eq 0 ] || { echo "test: ${fallos} fallo(s)" >&2; exit 1; }
-echo "test: el sello se termina, la linea expected no se toca, y una corrida a medias ya no tiene la forma de una completa"
+[ "${fallos}" -eq 0 ] || { echo "test: ${fallos} failed" >&2; exit 1; }
+echo "test: gate/p1.sh finishes its own seal and no other, and a run that was cut short can be told from a complete one"

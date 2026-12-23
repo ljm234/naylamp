@@ -52,13 +52,13 @@ REPO="${2:-.}"
 
 if [ ! -r "${MENSAJE}" ]; then
 	echo "msg-shas: cannot read the message at ${MENSAJE}" >&2
-	echo "msg-shas: that is not a pass, it is the check failing to run" >&2
+	echo "msg-shas: nothing was checked" >&2
 	COMPLETO=1; exit 2
 fi
 
 if ! git -C "${REPO}" rev-parse --git-dir >/dev/null 2>&1; then
 	echo "msg-shas: ${REPO} is not a git repository, so no sha can be judged" >&2
-	echo "msg-shas: that is not a pass, it is the check failing to run" >&2
+	echo "msg-shas: nothing was checked" >&2
 	COMPLETO=1; exit 2
 fi
 
@@ -84,7 +84,7 @@ CUERPO="$(mktemp "${TMPDIR:-/tmp}/msg-shas.XXXXXX")"
 COMPLETO=0
 limpia_y_cierra() {
 	if [ "${COMPLETO}" -ne 1 ]; then
-		echo "$(basename "$0"): ABORTED before deciding; this is NOT a pass" >&2
+		echo "$(basename "$0"): stopped before it decided, which is not a pass" >&2
 		rm -f -- "${CUERPO}" 2>/dev/null || true
 		COMPLETO=1; exit 2
 	fi
@@ -122,14 +122,14 @@ for t in ${TOKENS}; do
 	# and not skipped.
 	lista="$(git -C "${REPO}" rev-parse --disambiguate="${t}" 2>/dev/null)" && rc_git=0 || rc_git=$?
 	if [ "${rc_git}" -ne 0 ] && [ -n "${lista}" ]; then
-		echo "msg-shas: REFUSED, git could not be asked about ${t} (rc ${rc_git}), so it cannot be cleared" >&2
+		echo "msg-shas: REFUSED, git failed with status ${rc_git} over ${t}" >&2
 		fuera=$((fuera + 1))
 		continue
 	fi
 	if [ "${rc_git}" -ne 0 ] && [ -z "${lista}" ]; then
 		# git failed and said nothing, which cannot be told from a token that
 		# names no object, so it is refused.
-		echo "msg-shas: REFUSED, git failed (rc ${rc_git}) while resolving ${t}, so it cannot be cleared" >&2
+		echo "msg-shas: REFUSED, git failed with status ${rc_git} and said nothing of ${t}" >&2
 		fuera=$((fuera + 1))
 		continue
 	fi
@@ -142,7 +142,7 @@ for t in ${TOKENS}; do
 	fi
 
 	if [ "${cuantos}" -gt 1 ]; then
-		echo "msg-shas: REFUSED, ${t} names ${cuantos} objects in this repository and identifies no single commit" >&2
+		echo "msg-shas: REFUSED, ${t} names ${cuantos} objects in this repository and not one commit" >&2
 		fuera=$((fuera + 1))
 		continue
 	fi
@@ -153,7 +153,7 @@ for t in ${TOKENS}; do
 	# The type of the object. A tree or a file whose id appears in the message
 	# is not a cited commit. A type that cannot be read is refused.
 	if [ -z "${tipo}" ]; then
-		echo "msg-shas: REFUSED, the type of ${t} could not be read, so it cannot be cleared" >&2
+		echo "msg-shas: REFUSED, the type of ${t} could not be read" >&2
 		fuera=$((fuera + 1))
 		continue
 	fi
@@ -178,15 +178,14 @@ for t in ${TOKENS}; do
 				continue
 				;;
 			reemplazada)
-				echo "msg-shas: REFUSED, the message cites the tip ${t} (${oid}) and this commit REPLACES the tip" >&2
-				echo "msg-shas:   an amend gives the tip a new sha, so that citation is orphaned the moment it lands" >&2
-				echo "msg-shas:   cite the parent, or say what the commit does without naming the sha" >&2
+				echo "msg-shas: REFUSED, the message cites ${t} (${oid}), the commit that this one replaces" >&2
+				echo "msg-shas:   an amend gives it a new id, and the message would cite the old one" >&2
+				echo "msg-shas:   cite the parent, or say what the commit does without its id" >&2
 				fuera=$((fuera + 1))
 				continue
 				;;
 			*)
-				echo "msg-shas: REFUSED, the message cites the tip ${t} (${oid}) and whether this commit replaces the tip could not be read" >&2
-				echo "msg-shas:   unreadable is not a pass: if this is an amend the citation is orphaned" >&2
+				echo "msg-shas: REFUSED, the message cites the tip ${t} (${oid}) and it could not be read whether this commit replaces it" >&2
 				fuera=$((fuera + 1))
 				continue
 				;;
@@ -197,14 +196,14 @@ for t in ${TOKENS}; do
 		continue
 	fi
 
-	echo "msg-shas: REFUSED, the message cites commit ${t} (${oid}) and it is NOT on this branch" >&2
+	echo "msg-shas: REFUSED, the message cites commit ${t} (${oid}), which is not on this branch" >&2
 	echo "msg-shas:   HEAD is ${PUNTA}" >&2
-	echo "msg-shas:   an amended or rewritten commit stays readable HERE and is on no branch" >&2
+	echo "msg-shas:   a commit that was amended can still be read here, and is on no branch" >&2
 	fuera=$((fuera + 1))
 done
 
 if [ "${fuera}" -gt 0 ]; then
-	echo "msg-shas: ${fuera} cited sha(s) are not on this branch; fix the message, not the check" >&2
+	echo "msg-shas: ${fuera} cited id(s) to correct in the message" >&2
 	COMPLETO=1; exit 1
 fi
 

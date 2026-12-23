@@ -64,12 +64,12 @@ set -eu
 
 # The first line names the bench, which tells a saved run from a
 # text that quotes its rows.
-echo "BANCO: order-guard-test"
+echo "BENCH: order-guard-test"
 
 . "$(dirname "$0")/entorno.sh"
 
 GO=${GO:-go}
-command -v "${GO}" >/dev/null 2>&1 || { echo "test: no encuentro el binario de Go (${GO})" >&2; exit 2; }
+command -v "${GO}" >/dev/null 2>&1 || { echo "test: cannot find the go command (${GO})" >&2; exit 2; }
 
 AQUI=$(cd "$(dirname "$0")" && pwd)
 RAIZ=$(cd "${AQUI}/.." && pwd)
@@ -77,7 +77,7 @@ NODE_GO="${RAIZ}/engine/naylamp/node.go"
 STORAGE_GO="${RAIZ}/engine/raft/storage.go"
 CHECKPOINT_GO="${RAIZ}/engine/persist/checkpoint.go"
 for f in "${NODE_GO}" "${STORAGE_GO}" "${CHECKPOINT_GO}"; do
-	[ -f "${f}" ] || { echo "test: no encuentro ${f}" >&2; exit 2; }
+	[ -f "${f}" ] || { echo "test: cannot find ${f}" >&2; exit 2; }
 done
 
 CAJON=$(mktemp -d "${TMPDIR:-/tmp}/order-guard-test.XXXXXX")
@@ -90,7 +90,7 @@ anota_fila() { printf '%s\n' "$1" >> "${ROW_LOG}"; }
 COMPLETO=0
 limpia_y_cierra() {
 	if [ "${COMPLETO}" -ne 1 ]; then
-		echo "test: ABORTADO antes del resumen; lo impreso arriba NO es un resultado" >&2
+		echo "test: stopped before its total, so the rows above are not a result" >&2
 		rm -rf -- "$CAJON" 2>/dev/null || true
 		exit 1
 	fi
@@ -116,7 +116,7 @@ sustituye() {
 			nn = 0
 			while ((getline linea < nuevo) > 0) { nn++; N[nn] = linea }
 			close(nuevo)
-			if (nv == 0) { print "test: el texto a buscar esta vacio" > "/dev/stderr"; exit 2 }
+			if (nv == 0) { print "test: the text to look for is empty" > "/dev/stderr"; exit 2 }
 		}
 		{ nl++; L[nl] = $0 }
 		END {
@@ -127,7 +127,7 @@ sustituye() {
 				if (ok) { casos++; donde = i }
 			}
 			if (casos != 1) {
-				printf "test: el ancla aparece %d veces y tiene que aparecer 1\n", casos > "/dev/stderr"
+				printf "test: the text of the mutation is there %d times and not once\n", casos > "/dev/stderr"
 				exit 3
 			}
 			for (i = 1; i < donde; i++) print L[i]
@@ -239,14 +239,14 @@ sustituye "${CHECKPOINT_GO}" "${CAJON}/c-viejo.txt" "${CAJON}/c-nuevo.txt" "${CA
 
 # One canary for each file that is mutated, because an overlay is declared by
 # file.
-printf 'package naylamp\n\nesto no es go y no compila\n' > "${CAJON}/node_canario.go"
-printf 'package raft\n\nesto no es go y no compila\n' > "${CAJON}/storage_canario.go"
-printf 'package persist\n\nesto no es go y no compila\n' > "${CAJON}/checkpoint_canario.go"
+printf 'package naylamp\n\nthis is not Go\n' > "${CAJON}/node_canario.go"
+printf 'package raft\n\nthis is not Go\n' > "${CAJON}/storage_canario.go"
+printf 'package persist\n\nthis is not Go\n' > "${CAJON}/checkpoint_canario.go"
 
 # Each mutant has to differ from its original.
-cmp -s "${NODE_GO}" "${CAJON}/node_a.go" && { echo "test: VACIO, el mutante A salio identico a node.go" >&2; exit 1; }
-cmp -s "${STORAGE_GO}" "${CAJON}/storage_b.go" && { echo "test: VACIO, el mutante B salio identico a storage.go" >&2; exit 1; }
-cmp -s "${CHECKPOINT_GO}" "${CAJON}/checkpoint_c.go" && { echo "test: VACIO, el mutante C salio identico a checkpoint.go" >&2; exit 1; }
+cmp -s "${NODE_GO}" "${CAJON}/node_a.go" && { echo "test: mutant A came out the same as node.go" >&2; exit 1; }
+cmp -s "${STORAGE_GO}" "${CAJON}/storage_b.go" && { echo "test: mutant B came out the same as storage.go" >&2; exit 1; }
+cmp -s "${CHECKPOINT_GO}" "${CAJON}/checkpoint_c.go" && { echo "test: mutant C came out the same as checkpoint.go" >&2; exit 1; }
 
 overlay() { printf '{"Replace":{"%s":"%s"}}\n' "$1" "$2" > "$3"; }
 overlay "${NODE_GO}"       "${CAJON}/node_a.go"             "${CAJON}/ov_a.json"
@@ -287,10 +287,10 @@ mal() { echo "$1" >&2; fallos=$((fallos + 1)); }
 # ---- 1. control: the tree as it is leaves the test green ----
 rc=$(corre "" "${CAJON}/control.txt")
 if [ "${rc}" -eq 0 ] && paso lockstep "${CAJON}/control.txt" && paso catching-up "${CAJON}/control.txt"; then
-	anota_fila OK; echo "1 control: OK, el arbol sin mutar deja los dos escenarios verdes"
+	anota_fila OK; echo "1 control: OK, both scenarios are green on the tree as it is"
 else
-	anota_fila FAILING; mal "1 control: FALLA, el defensor no esta verde sobre el arbol sano, asi que ningun rojo de abajo prueba nada"
-	echo "test: sin control no se sigue" >&2
+	anota_fila FAILING; mal "1 control: FAILING, the test is not green on the tree as it is"
+	echo "test: stopping here, because the red rows need this one" >&2
 	exit 1
 fi
 
@@ -298,10 +298,10 @@ fi
 for lado in a b; do
 	rc=$(corre "${CAJON}/ov_canario_${lado}.json" "${CAJON}/canario_${lado}.txt")
 	if [ "${rc}" -ne 0 ] && ! grep -q "^ok " "${CAJON}/canario_${lado}.txt"; then
-		anota_fila OK; echo "2 canario(${lado}): OK, el overlay entra: el fichero que no compila rompe la construccion"
+		anota_fila OK; echo "2 canary(${lado}): OK, the overlay is in use: a file that is not Go breaks the build"
 	else
-		anota_fila FAILING; mal "2 canario(${lado}): FALLA, el overlay NO esta entrando en ese paquete, asi que un verde de su fila roja no diria nada"
-		echo "test: sin canario no se sigue, porque las filas rojas serian ilegibles" >&2
+		anota_fila FAILING; mal "2 canary(${lado}): FAILING, the overlay is not in use in that package"
+		echo "test: stopping here, because without the overlay the red rows say nothing" >&2
 		exit 1
 	fi
 done
@@ -310,36 +310,36 @@ done
 rc=$(corre "${CAJON}/ov_a.json" "${CAJON}/rojo_a.txt")
 if [ "${rc}" -ne 0 ] && falla catching-up "${CAJON}/rojo_a.txt" && paso lockstep "${CAJON}/rojo_a.txt" \
 	&& grep -q "restored commit exceeds restored log" "${CAJON}/rojo_a.txt"; then
-	anota_fila OK; echo "3 rojo(A): OK, MUERDE: bajado AppendEntries por detras del ack, catching-up cae y lockstep se queda verde"
+	anota_fila OK; echo "3 red(A): OK, with the entries written last, catching-up fails and lockstep stays green"
 else
-	anota_fila FAILING; mal "3 rojo(A): FALLA, la mutacion del orden de processReady no dio el reparto que este brazo afirma"
+	anota_fila FAILING; mal "3 red(A): FAILING, with the entries written last, catching-up has to fail and lockstep has to stay green"
 fi
 
 # ---- 4. red B: the hard state is renamed before it is synced ----
 rc=$(corre "${CAJON}/ov_b.json" "${CAJON}/rojo_b.txt")
 if [ "${rc}" -ne 0 ] && falla lockstep "${CAJON}/rojo_b.txt" && falla catching-up "${CAJON}/rojo_b.txt" \
 	&& grep -q "corrupt hard state file" "${CAJON}/rojo_b.txt"; then
-	anota_fila OK; echo "4 rojo(B): OK, MUERDE: publicado el hard state antes de la barrera, los dos escenarios caen"
+	anota_fila OK; echo "4 red(B): OK, with the hard state renamed before it is synced, both scenarios fail"
 else
-	anota_fila FAILING; mal "4 rojo(B): FALLA, la mutacion del orden de SaveHardState no puso rojos los dos escenarios"
+	anota_fila FAILING; mal "4 red(B): FAILING, with the hard state renamed before it is synced, both scenarios have to fail"
 fi
 
 # ---- 5. control of the checkpoint, and 6. its canary ----
 rc=$(corre_en "" "${CAJON}/control_cp.txt" "${PAQUETE_CP}" "${SELECTOR_CP}")
 if [ "${rc}" -eq 0 ] && grep -q "^--- PASS: ${SELECTOR_CP} " "${CAJON}/control_cp.txt"; then
-	anota_fila OK; echo "5 control(cp): OK, el brazo del checkpoint esta verde sobre el arbol sin mutar"
+	anota_fila OK; echo "5 control(cp): OK, the test of the checkpoint is green on the tree as it is"
 else
-	anota_fila FAILING; mal "5 control(cp): FALLA, el brazo del checkpoint no esta verde sobre el arbol sano, asi que su rojo no probaria nada"
-	echo "test: sin control no se sigue" >&2
+	anota_fila FAILING; mal "5 control(cp): FAILING, the test of the checkpoint is not green on the tree as it is"
+	echo "test: stopping here, because the red rows need this one" >&2
 	exit 1
 fi
 
 rc=$(corre_en "${CAJON}/ov_canario_c.json" "${CAJON}/canario_c.txt" "${PAQUETE_CP}" "${SELECTOR_CP}")
 if [ "${rc}" -ne 0 ] && ! grep -q "^ok " "${CAJON}/canario_c.txt"; then
-	anota_fila OK; echo "6 canario(c): OK, el overlay entra en engine/persist"
+	anota_fila OK; echo "6 canary(c): OK, the overlay is in use in engine/persist"
 else
-	anota_fila FAILING; mal "6 canario(c): FALLA, el overlay NO esta entrando en engine/persist"
-	echo "test: sin canario no se sigue, porque la fila roja seria ilegible" >&2
+	anota_fila FAILING; mal "6 canary(c): FAILING, the overlay is not in use in engine/persist"
+	echo "test: stopping here, because without the overlay the red row says nothing" >&2
 	exit 1
 fi
 
@@ -350,24 +350,24 @@ fi
 rc=$(corre_en "${CAJON}/ov_c.json" "${CAJON}/rojo_c.txt" "${PAQUETE_CP}" "${SELECTOR_CP}")
 if [ "${rc}" -ne 0 ] && grep -q "^--- FAIL: ${SELECTOR_CP} " "${CAJON}/rojo_c.txt" \
 	&& grep -q "acknowledged writes came back intact after recovery" "${CAJON}/rojo_c.txt"; then
-	anota_fila OK; echo "7 rojo(C): OK, MUERDE: publicado el manifest antes que su snapshot, el brazo del checkpoint cae"
+	anota_fila OK; echo "7 red(C): OK, with the manifest written before its snapshot, the test of the checkpoint fails"
 else
-	anota_fila FAILING; mal "7 rojo(C): FALLA, la mutacion del orden de checkpointWith no puso rojo al brazo que existe para cazarla"
+	anota_fila FAILING; mal "7 red(C): FAILING, with the manifest written before its snapshot, the test of the checkpoint has to fail"
 fi
 
 n_filas=$(grep -c . "${ROW_LOG}" || true)
 n_falla=$(grep -c '^FAILING$' "${ROW_LOG}" || true)
-echo "RESULTADO: ${n_filas} rows, ${n_falla} failing"
+echo "RESULT: ${n_filas} rows, ${n_falla} failing"
 # The run is complete once its total is printed. What fails after this line is a
 # failure and not an interrupted run.
 COMPLETO=1
 if [ "${n_filas}" -eq 0 ]; then
-	echo "test: VACIO. El registro de filas salio a cero, asi que este banco no ha probado nada" >&2
+	echo "test: no row ran, so nothing was tested" >&2
 	exit 1
 fi
 if [ "${n_falla}" -ne "${fallos}" ]; then
-	echo "test: el registro cuenta ${n_falla} fallas y el acumulador ${fallos}; las dos cuentas tienen que casar" >&2
+	echo "test: the log has ${n_falla} failures and the counter ${fallos}" >&2
 	exit 1
 fi
-[ "${fallos}" -eq 0 ] || { echo "test: ${fallos} fallo(s)" >&2; exit 1; }
-echo "test: los dos defensores estan verdes sobre el arbol sano, el overlay entra en los tres paquetes, y las tres mutaciones muerden"
+[ "${fallos}" -eq 0 ] || { echo "test: ${fallos} failed" >&2; exit 1; }
+echo "test: both tests are green on the tree as it is and fail under their mutations"

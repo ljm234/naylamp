@@ -23,7 +23,7 @@ set -eu
 
 # The first line names the bench, which tells a saved run from a text that
 # quotes one.
-echo "BANCO: msg-guard-test"
+echo "BENCH: msg-guard-test"
 
 GATE=$(cd "$(dirname "$0")" && pwd)
 BOX=$(mktemp -d "${TMPDIR:-/tmp}/msg-guard-test.XXXXXX")
@@ -143,7 +143,7 @@ row shas-4 'two commits of the branch pass' \
 
 text other 'a title' '' "this closes what $(short "${SIDE}") left open."
 row shas-5 'a commit of another branch is refused, and named' \
-	1 "cites commit $(short "${SIDE}") (${SIDE}) and it is NOT on this branch" shas other
+	1 "cites commit $(short "${SIDE}") (${SIDE}), which is not on this branch" shas other
 
 row shas-6 'git has that commit, so the check asks for the branch and not for the object' \
 	0 'commit' git -C repo cat-file -t "${SIDE}"
@@ -151,7 +151,7 @@ row shas-6 'git has that commit, so the check asks for the branch and not for th
 UPPER=$(short "${SIDE}" | tr 'a-f' 'A-F')
 text upper 'a title' '' "this closes what ${UPPER} left open."
 row shas-7 'the same commit in capitals is refused too' \
-	1 "cites commit ${UPPER} (${SIDE}) and it is NOT on this branch" shas upper
+	1 "cites commit ${UPPER} (${SIDE}), which is not on this branch" shas upper
 
 text cut 'a title' '' 'a body.' "# a comment that cites ${SIDE}" "${SCISSORS}" 'diff --git a/x b/x' "+${SIDE}"
 row shas-8 'what git drops is not read: comments, and the diff under the scissors' \
@@ -162,7 +162,7 @@ text semicolon 'a title' '' 'a body.' "; a comment that cites ${SIDE}"
 row shas-9 'the comment character is the one git is set to' \
 	0 'cites no sha' shas semicolon
 row shas-10 'and only that one: a line with # is part of the message then' \
-	1 'NOT on this branch' shas cut
+	1 'which is not on this branch' shas cut
 git -C repo config core.commentChar auto
 row shas-11 'with the character left to git, # begins a comment' \
 	0 'cites no sha' shas cut
@@ -178,7 +178,7 @@ row shas-13 'the id of a file is not a commit' \
 
 text tip 'a title' '' "this replaces $(short "${TIP}")."
 row shas-14 'the tip is refused when the commit replaces it' \
-	1 'REPLACES the tip' env NAYLAMP_MSG_PUNTA=reemplazada sh "${GATE}/msg-shas.sh" tip repo
+	1 'the commit that this one replaces' env NAYLAMP_MSG_PUNTA=reemplazada sh "${GATE}/msg-shas.sh" tip repo
 row shas-15 'and passes when it stays' \
 	0 '1 cited commit sha(s) on this branch' env NAYLAMP_MSG_PUNTA=intacta sh "${GATE}/msg-shas.sh" tip repo
 row shas-16 'and is refused when that could not be read' \
@@ -215,7 +215,7 @@ row shas-18 'seven digits that name two objects are refused' \
 row shas-19 'and the same git lets a good message pass' \
 	0 '2 cited commit sha(s) on this branch' wrong two branch
 row shas-20 'a git that fails is not taken for one that finds nothing' \
-	1 "git failed (rc 3) while resolving $(short "${SIDE}")" wrong fail other
+	1 "git failed with status 3 and said nothing of $(short "${SIDE}")" wrong fail other
 row shas-21 'an object whose type cannot be read is refused' \
 	1 "the type of $(short "${FIRST}") could not be read" wrong type branch
 
@@ -251,16 +251,16 @@ text "${W}/mensajes/02-two-commit-msg.txt" 'a title'
 row sitio-3 'two files are refused' \
 	1 'matches 2 files' sitio "${ALL}"
 row sitio-4 'and refused as two when the shell expanded the pattern' \
-	1 'expanded by the caller into 2 files' sitio "${W}/mensajes/01-one-commit-msg.txt" "${W}/mensajes/02-two-commit-msg.txt"
+	1 'the shell expanded the pattern into 2 files' sitio "${W}/mensajes/01-one-commit-msg.txt" "${W}/mensajes/02-two-commit-msg.txt"
 rm "${W}/mensajes/02-two-commit-msg.txt"
 
 mkdir "${W}/repo/mensajes"
 row sitio-5 'a folder of messages inside the repository is refused' \
-	1 "${W}/repo/mensajes exists INSIDE the repository" sitio "${ALL}"
+	1 "${W}/repo/mensajes is inside the repository" sitio "${ALL}"
 rmdir "${W}/repo/mensajes"
 mkdir "${W}/repo/gate/mensajes"
 row sitio-6 'at any depth' \
-	1 "${W}/repo/gate/mensajes exists INSIDE the repository" sitio "${ALL}"
+	1 "${W}/repo/gate/mensajes is inside the repository" sitio "${ALL}"
 rmdir "${W}/repo/gate/mensajes"
 
 text "${W}/03-loose-commit-msg.txt" 'a title'
@@ -278,7 +278,7 @@ else
 	text "${W}/mensajes/05-closed-commit-msg.txt" 'a title'
 	chmod 000 "${W}/mensajes/05-closed-commit-msg.txt"
 	row sitio-9 'a file that cannot be read is refused' \
-		1 'exists but cannot be read' sitio "${W}/mensajes/05-closed-commit-msg.txt"
+		1 'cannot be read' sitio "${W}/mensajes/05-closed-commit-msg.txt"
 	rm -f "${W}/mensajes/05-closed-commit-msg.txt"
 fi
 
@@ -296,35 +296,35 @@ warning, the name does not follow NN-name-commit-msg.txt" sitio "${W}/mensajes/n
 
 rm -r "${W}/mensajes"
 row sitio-13 'without the folder it says that the folder is missing' \
-	1 "the convention directory ${W}/mensajes does not exist" sitio "${ALL}"
+	1 "there is no folder ${W}/mensajes" sitio "${ALL}"
 row sitio-14 'a call with no path is not a pass' \
 	2 'usage:' sitio
 
 # ---- gate/msg-cifras.sh ----
 #
-# The records have the forms the benches of this tree print their totals in.
+# The records have the forms that the benches of this tree print their totals in,
 
 cifras() {
 	sh "${GATE}/msg-cifras.sh" "$@"
 }
 
-text record-53 'BANCO: a bench' 'RESULTADO: 53 filas, 22 de ellas rojas, 0 en FALLA'
-text record-25 'BANCO: a bench' '  filas:  25'
-text record-22 'BANCO: a bench' 'filas: 22'
+text record-53 'BENCH: a bench' 'RESULT: 53 rows, 22 of them red, 0 failing'
+text record-25 'an older bench' '  filas:  25'
+text record-22 'an older bench' 'filas: 22'
 text old 'a title' '' 'Forty-one rows, fifteen of them red, zero failing.'
 text words 'a title' '' 'Fifty-three rows, twenty-two of them red, zero failing.'
 
 row cifras-1 'a message with no figure needs no record' \
-	0 'nothing to re-derive' cifras plain
+	0 'nothing to compare' cifras plain
 row cifras-2 'the totals of an older run are refused, with those of the record' \
-	1 'record-53 totals filas=53 and the message never says it
-the message says filas: 41
-record-53 totals rojas=22 and the message never says it
-the message says rojas: 15' cifras old record-53
+	1 'record-53 has rows=53 and the message does not say it
+the message says rows: 41
+record-53 has red=22 and the message does not say it
+the message says red: 15' cifras old record-53
 row cifras-3 'the totals of the record pass, written in words' \
 	0 'the 3 total(s)' cifras words record-53
 row cifras-4 'figures with no record behind them are not a pass' \
-	2 'no raw was named' cifras words
+	2 'no run was named' cifras words
 
 text stages 'a title' '' 'The bench goes to 23 rows and then to 25 rows, zero failing.'
 row cifras-5 'a total written name first is read, and the figure of an earlier stage does no harm' \
@@ -332,46 +332,47 @@ row cifras-5 'a total written name first is read, and the figure of an earlier s
 
 text names 'a title' '' 'P2.red.barrier and phase_red launch three mutant daemons.' 'Three phase_red daemons more, and 7 P2.red.barrier probes.' 'The red rows appeared 3 times.'
 row cifras-6 'a name that holds the word red is not a count, nor is a number that comes later' \
-	0 'nothing to re-derive' cifras names
+	0 'nothing to compare' cifras names
 
 text mute 'a file with no total'
 row cifras-7 'a record with no total line is refused' \
-	1 'mute carries no total line' cifras old mute
-text empty-total 'RESULTADO: none'
+	1 'mute has no line with a total' cifras old mute
+text empty-total 'RESULT: none'
 row cifras-8 'and so is one whose total line gives no figure' \
-	1 'the total line of empty-total yielded no counted figure' cifras old empty-total
+	1 'the line with the total of empty-total has no counted figure' cifras old empty-total
 row cifras-9 'and one that is not there' \
-	1 'cannot read the raw at missing' cifras old missing
+	1 'cannot read the run at missing' cifras old missing
 
 text fields 'filas: 24, veredictos rojos obtenidos: 15, filas que no cuadran: 0'
 text one-field 'a title' '' '24 rows, zero failing.'
 row cifras-10 'a comma ends a count, so a line of several fields gives only what it says' \
 	0 'the 1 total(s)' cifras one-field fields
 
-text run-RETIRADA 'RESULTADO: 41 filas, 15 de ellas rojas, 0 en FALLA'
-row cifras-11 'a retired run is refused even when its totals are in the message' \
-	1 'run-RETIRADA is a RETIRED run' cifras old run-RETIRADA
+text run-RETIRADA 'RESULT: 41 rows, 15 of them red, 0 failing'
+row cifras-11 'a run that was withdrawn is refused even when its totals are in the message' \
+	1 'run-RETIRADA is a run that was withdrawn' cifras old run-RETIRADA
 
 text english 'a title' '' 'Twenty two rows, zero failing.'
 text spanish 'a title' '' 'Cincuenta y tres filas, veintidos de ellas rojas, cero en FALLA.'
+text record-es 'BANCO: an older bench' 'RESULTADO: 53 filas, 22 de ellas rojas, 0 en FALLA'
 row cifras-12 'tens and units written apart are read in English' \
 	0 'the 1 total(s)' cifras english record-22
-row cifras-13 'and in Spanish' \
-	0 'the 3 total(s)' cifras spanish record-53
+row cifras-13 'and in Spanish, in the message and in the record' \
+	0 'the 3 total(s)' cifras spanish record-es
 row cifras-14 'and the same words are refused against another record' \
-	1 'totals filas=53 and the message never says it' cifras english record-53
+	1 'has rows=53 and the message does not say it' cifras english record-53
 
 row cifras-15 'a record behind a message with no figure is refused' \
-	1 'read NO counted figure' cifras plain record-53
+	1 'no counted figure was found' cifras plain record-53
 text hidden 'a title' '' 'a body.' '# 41 rows' "${SCISSORS}" '+41 rows'
 row cifras-16 'a figure in what git drops is not a claim' \
-	0 'nothing to re-derive' cifras hidden
+	0 'nothing to compare' cifras hidden
 row cifras-17 'a message that cannot be read is not a pass' \
 	2 'cannot read the message' cifras missing record-53
 row cifras-18 'nor is a call with no message' \
 	2 'usage:' cifras
 
 FINISHED=1
-echo "RESULTADO: ${ROWS} rows, ${FAILING} failing"
+echo "RESULT: ${ROWS} rows, ${FAILING} failing"
 [ "${FAILING}" -eq 0 ] || exit 1
 echo "msg-guard-test: the three checks accept and refuse what they should"

@@ -19,8 +19,8 @@
 
 entorno_lectura_de_tab() {
 	local n
-	n="$(printf 'x\ty\n' | grep -c '^x\ty$' 2>/dev/null || echo 0)"  # SONDA-DE-ENTORNO
-	[ "${n}" = "1" ] && echo tabulador || echo letra-t
+	n="$(printf 'x\ty\n' | grep -c '^x\ty$' 2>/dev/null || echo 0)"  # ENVIRONMENT-PROBE
+	[ "${n}" = "1" ] && echo 'a tab' || echo 'the letter t'
 }
 
 entorno_escapes_sin_definir() {
@@ -91,7 +91,7 @@ for f in sys.argv[1:]:
     except OSError:
         continue
     for numero, linea in enumerate(texto.splitlines(), 1):
-        if "SONDA-DE-ENTORNO" in linea:
+        if "ENVIRONMENT-PROBE" in linea:
             continue
         # A comment is not run.
         if linea.lstrip().startswith("#"):
@@ -118,7 +118,7 @@ RAIZ = subprocess.run(["git", "rev-parse", "--show-toplevel"],
                       capture_output=True, text=True,
                       cwd=os.path.dirname(os.path.abspath(sys.argv[1])) if len(sys.argv) > 1 else ".").stdout.strip()
 if not RAIZ:
-    print("censo: no se pudo localizar la raiz del repositorio, y sin raiz no hay contra que juzgar una ruta")
+    print("the root of the repository was not found, so no path can be looked up in git")
     sys.exit(0)
 REDIR = re.compile(r"\s*(?:[0-9]?>>?|[0-9]?<|2>&1|>&2)\s*\S+.*$")
 
@@ -175,14 +175,14 @@ for f in sys.argv[1:]:
             v = re.search(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?", ruta)
             if v and v.group(1) in taller:
                 continue
-            print("%s:%d: carga con variable sin resolver: %s" % (f, numero, ruta))
+            print("%s:%d: loads a path with a variable of unknown value: %s" % (f, numero, ruta))
             continue
         # The paths are relative to the root of the repository, and a bench
         # changes folder while it runs, so git is told where the root is.
         r = subprocess.run(["git", "-C", RAIZ, "ls-files", "--error-unmatch", ruta],
                            capture_output=True, text=True)
         if r.returncode != 0:
-            print("%s:%d: %s no esta trackeado, asi que en un clon no existe" % (f, numero, ruta))
+            print("%s:%d: loads %s, which is not in git" % (f, numero, ruta))
 CARGAS
 }
 
@@ -218,21 +218,18 @@ PORTABLE
 # The checks need python3. Without it they would find nothing and the bench
 # would go on as if all were well, so its absence stops the bench.
 if ! command -v python3 >/dev/null 2>&1; then
-	echo "ENTORNO: no hay python3 en esta maquina, y los dos censos de este fichero lo usan" >&2
-	echo "ENTORNO: sin el devolverian vacio y sus filas pasarian VERDES por ausencia" >&2
-	echo "ENTORNO: la ausencia es el resultado, no un salto" >&2
+	echo "environment: python3 is not here, and the checks of gate/entorno.sh need it" >&2
 	exit 2
 fi
 
-printf 'ENTORNO: %s | bash %s | %s | grep lee \\t como %s\n' \
-	"$(uname -s -r -m)" "${BASH_VERSION:-no-bash}" \
+printf 'environment: %s | %s | %s | in a pattern, grep reads \\t as %s\n' \
+	"$(uname -s -r -m)" "${BASH_VERSION:+bash }${BASH_VERSION:-sh, not bash}" \
 	"$(grep --version 2>/dev/null | sed -n 1p)" "$(entorno_lectura_de_tab)"
 
 ENTORNO_SOSPECHOSOS="$(entorno_escapes_sin_definir "$0")"
 if [ -n "${ENTORNO_SOSPECHOSOS}" ]; then
-	echo "ENTORNO: este banco pregunta con un escape que POSIX no define, asi que su" >&2
-	echo "ENTORNO: respuesta depende de la implementacion de grep y no del arbol:" >&2
+	echo "environment: this script has a grep pattern that POSIX leaves undefined:" >&2
 	echo "${ENTORNO_SOSPECHOSOS}" >&2
-	echo "ENTORNO: la forma portable es \$'\\t', que bash expande antes de llamar a grep" >&2
+	echo "environment: \$'\\t' works everywhere, because bash turns it into a tab before grep reads it" >&2
 	exit 2
 fi

@@ -45,14 +45,14 @@ set -eu
 
 # The first line names the bench, which tells a saved run from a
 # text that quotes its rows.
-echo "BANCO: clean-guard-test"
+echo "BENCH: clean-guard-test"
 
 . "$(dirname "$0")/entorno.sh"
 
 AQUI=$(cd "$(dirname "$0")" && pwd)
 RAIZ_REPO=$(cd "${AQUI}/.." && pwd)
 MAKEFILE_REAL="${RAIZ_REPO}/Makefile"
-[ -f "${MAKEFILE_REAL}" ] || { echo "test: no encuentro ${MAKEFILE_REAL}" >&2; exit 2; }
+[ -f "${MAKEFILE_REAL}" ] || { echo "test: cannot find ${MAKEFILE_REAL}" >&2; exit 2; }
 
 CAJON=$(mktemp -d "${TMPDIR:-/tmp}/clean-guard-test.XXXXXX")
 # Each row leaves a line in ROW_LOG, and the total at the end is counted from
@@ -66,7 +66,7 @@ anota_fila() { printf '%s\n' "$1" >> "${ROW_LOG}"; }
 COMPLETO=0
 limpia_y_cierra() {
 	if [ "${COMPLETO}" -ne 1 ]; then
-		echo "test: ABORTADO antes del resumen; lo impreso arriba NO es un resultado" >&2
+		echo "test: stopped before its total, so the rows above are not a result" >&2
 		rm -rf -- "$CAJON" 2>/dev/null || true
 		exit 1
 	fi
@@ -81,32 +81,32 @@ cp "${MAKEFILE_REAL}" "${CAJON}/Makefile"
 # pointing at the repository.
 cd "${CAJON}"
 if [ "$(pwd -P)" != "$(cd "${CAJON}" && pwd -P)" ] || [ "$(pwd -P)" = "${RAIZ_REPO}" ]; then
-	echo "test: ABORTA, el directorio de trabajo no es el cajon" >&2
+	echo "test: refusing to run: this is not the folder of the test" >&2
 	exit 1
 fi
-[ ! -d "${CAJON}/engine" ] || { echo "test: ABORTA, el cajon parece el arbol real" >&2; exit 1; }
+[ ! -d "${CAJON}/engine" ] || { echo "test: refusing to run: the folder of the test looks like the repository" >&2; exit 1; }
 
 monta() {
 	rm -rf gate scale_result.txt
 	mkdir -p gate/out/certs
-	printf 'no rotar esto\n' > gate/out/certs/ca.pem
-	printf 'consola de la corrida\n' > gate/out/consola.log
+	printf 'a certificate to keep\n' > gate/out/certs/ca.pem
+	printf 'the console of the run\n' > gate/out/consola.log
 	mkdir -p gate/out/p1-sellada
-	printf 'crudo de la corrida sellada\n' > gate/out/p1-sellada/dato.txt
-	printf 'lo cita la tabla de recall\n' > gate/out/p1-sellada/SEALED
+	printf 'what a sealed run wrote\n' > gate/out/p1-sellada/dato.txt
+	printf 'the table of the recall cites it\n' > gate/out/p1-sellada/SEALED
 	mkdir -p gate/out/p1-sin-sello
-	printf 'crudo sin sello\n' > gate/out/p1-sin-sello/dato.txt
+	printf 'what a run with no seal wrote\n' > gate/out/p1-sin-sello/dato.txt
 	mkdir -p gate/out/p1-local-ensayo
-	printf 'ensayo en local\n' > gate/out/p1-local-ensayo/dato.txt
+	printf 'a rehearsal\n' > gate/out/p1-local-ensayo/dato.txt
 	mkdir -p gate/out/p2-sin-sello
-	printf 'crudo de fierro de Phase 2 sin sello\n' > gate/out/p2-sin-sello/dato.txt
+	printf 'what a run of Phase 2 with no seal wrote\n' > gate/out/p2-sin-sello/dato.txt
 	mkdir -p gate/out/p2-local-ensayo
-	printf 'ensayo en local de Phase 2\n' > gate/out/p2-local-ensayo/dato.txt
+	printf 'a rehearsal of Phase 2\n' > gate/out/p2-local-ensayo/dato.txt
 	mkdir -p gate/out/p1-vacia
-	printf 'basura suelta\n' > gate/out/suelto.log.txt
+	printf 'a loose file\n' > gate/out/suelto.log.txt
 	printf 'x\n' > scale_result.txt
 }
-hay()   { [ -e "$1" ] && echo si || echo no; }
+hay()   { [ -e "$1" ] && echo yes || echo no; }
 n_en()  { ls "$1" 2>/dev/null | wc -l | tr -d ' '; }
 
 fallos=0
@@ -117,37 +117,37 @@ monta
 rc=0
 make clean >/dev/null 2>&1 || rc=$?
 if [ "${rc}" -eq 0 ]; then
-	anota_fila FAILING; mal "1 negativa: FALLA, make clean salio con 0 habiendo un artefacto de fierro sin sello"
+	anota_fila FAILING; mal "1 refuses:  FAILING, make clean exited 0 with an unsealed artifact there"
 elif [ "$(n_en gate/out/p1-sellada)" -eq 2 ] && [ "$(n_en gate/out/p1-sin-sello)" -eq 1 ] \
 	&& [ "$(n_en gate/out/p2-sin-sello)" -eq 1 ] \
-	&& [ "$(hay gate/out/suelto.log.txt)" = si ] && [ "$(hay scale_result.txt)" = si ]; then
-	anota_fila OK; echo "1 negativa: OK, se niega con rc=${rc} y no se lleva nada, ni lo que si limpiaria"
+	&& [ "$(hay gate/out/suelto.log.txt)" = yes ] && [ "$(hay scale_result.txt)" = yes ]; then
+	anota_fila OK; echo "1 refuses:  OK, it exits ${rc} and deletes nothing, not even what it would clean"
 else
-	anota_fila FAILING; mal "1 negativa: FALLA, se nego pero borro algo por el camino"
+	anota_fila FAILING; mal "1 refuses:  FAILING, it refused and still deleted something"
 fi
 
 # ---- 2. with UNSEALED_OK=1, the sealed artifact survives ----
 monta
-make clean UNSEALED_OK=1 >/dev/null 2>&1 || mal "2 preserva: FALLA, con la valvula make clean no completa"
+make clean UNSEALED_OK=1 >/dev/null 2>&1 || mal "2 keeps:    FAILING, make clean UNSEALED_OK=1 did not end well"
 if [ "$(n_en gate/out/p1-sellada)" -eq 2 ]; then
-	anota_fila OK; echo "2 preserva: OK, el artefacto sellado sobrevive con sus dos ficheros"
+	anota_fila OK; echo "2 keeps:    OK, the sealed artifact is still there with its two files"
 else
-	anota_fila FAILING; mal "2 preserva: FALLA, el sellado quedo con $(n_en gate/out/p1-sellada) ficheros y esperaba 2"
+	anota_fila FAILING; mal "2 keeps:    FAILING, the sealed artifact has $(n_en gate/out/p1-sellada) files and not 2"
 fi
 
 # ---- 3. what has to go, goes ----
 if [ "$(hay gate/out/p1-sin-sello)" = no ] && [ "$(hay gate/out/p2-sin-sello)" = no ] \
 	&& [ "$(hay scale_result.txt)" = no ]; then
-	anota_fila OK; echo "3 barre:   OK, lo que no lleva sello si se va, asi que la fila 2 no pasa por no borrar nada"
+	anota_fila OK; echo "3 deletes:  OK, what has no seal is gone, so row 2 does not pass because nothing is deleted"
 else
-	anota_fila FAILING; mal "3 barre:   FALLA, con la valvula puesta no se llevo lo que tenia que llevarse"
+	anota_fila FAILING; mal "3 deletes:  FAILING, with UNSEALED_OK=1 something with no seal is still there"
 fi
 
 # ---- 3b. the two exceptions that need no seal ----
-if [ "$(hay gate/out/certs/ca.pem)" = si ] && [ "$(hay gate/out/consola.log)" = si ]; then
-	anota_fila OK; echo "3b excep:  OK, certs y los *.log de primer nivel sobreviven sin llevar sello"
+if [ "$(hay gate/out/certs/ca.pem)" = yes ] && [ "$(hay gate/out/consola.log)" = yes ]; then
+	anota_fila OK; echo "3b exempt:  OK, the certificates and the *.log files of the first level stay with no seal"
 else
-	anota_fila FAILING; mal "3b excep:  FALLA, la limpieza se llevo certs o un *.log, que la receta promete conservar"
+	anota_fila FAILING; mal "3b exempt:  FAILING, the certificates or a *.log file are gone"
 fi
 
 # ---- 4. an empty artifact folder does not stop it ----
@@ -157,9 +157,9 @@ rm -rf gate/out/p2-sin-sello gate/out/p2-local-ensayo
 rc=0
 make clean >/dev/null 2>&1 || rc=$?
 if [ "${rc}" -eq 0 ]; then
-	anota_fila OK; echo "4 vacio:   OK, un artefacto de fierro vacio y sin sello no para la limpieza"
+	anota_fila OK; echo "4 empty:    OK, an empty artifact folder does not stop it"
 else
-	anota_fila FAILING; mal "4 vacio:   FALLA, la negativa salto con rc=${rc} por un directorio vacio"
+	anota_fila FAILING; mal "4 empty:    FAILING, it refused with ${rc} over an empty folder"
 fi
 
 # ---- 5. a rehearsal does not stop it, and is deleted ----
@@ -168,12 +168,12 @@ rm -rf gate/out/p1-sin-sello gate/out/p2-sin-sello
 rc=0
 make clean >/dev/null 2>&1 || rc=$?
 if [ "${rc}" -ne 0 ]; then
-	anota_fila FAILING; mal "5 local:   FALLA, un local-* sin sello disparo la negativa, y la exclusion es deliberada"
+	anota_fila FAILING; mal "5 local:    FAILING, it refused over a rehearsal"
 elif [ "$(hay gate/out/p1-local-ensayo)" = no ] && [ "$(hay gate/out/p2-local-ensayo)" = no ] \
 	&& [ "$(n_en gate/out/p1-sellada)" -eq 2 ]; then
-	anota_fila OK; echo "5 local:   OK, ni p1-local-* ni p2-local-* paran la limpieza y los dos se van"
+	anota_fila OK; echo "5 local:    OK, neither p1-local-* nor p2-local-* stops it, and both are gone"
 else
-	anota_fila FAILING; mal "5 local:   FALLA, un local-* sobrevivio o se llevo por delante al sellado"
+	anota_fila FAILING; mal "5 local:    FAILING, a rehearsal is still there, or the sealed artifact is not"
 fi
 
 # ---- 5b. a p2-<run id> stops it by itself ----
@@ -184,9 +184,9 @@ rm -rf gate/out/p1-sin-sello
 rc=0
 make clean >/dev/null 2>&1 || rc=$?
 if [ "${rc}" -ne 0 ] && [ "$(n_en gate/out/p2-sin-sello)" -eq 1 ]; then
-	anota_fila OK; echo "5b p2:     OK, un p2-<run id> sin sello para la limpieza el solo y sigue entero"
+	anota_fila OK; echo "5b p2:      OK, a p2-<run id> with no seal stops it by itself"
 else
-	anota_fila FAILING; mal "5b p2:     FALLA, con rc=${rc} el artefacto de fierro de Phase 2 sin sello no paro la limpieza"
+	anota_fila FAILING; mal "5b p2:      FAILING, a p2-<run id> with no seal did not stop it; status ${rc}"
 fi
 
 # ---- 5c. a phase that does not exist, to tell a shape from a list ----
@@ -195,13 +195,13 @@ fi
 monta
 rm -rf gate/out/p1-sin-sello gate/out/p2-sin-sello
 mkdir -p gate/out/p3-20260906T0000Z-1
-printf 'crudo de una phase que aun no existe\n' > gate/out/p3-20260906T0000Z-1/dato.txt
+printf 'what a run of a later phase would write\n' > gate/out/p3-20260906T0000Z-1/dato.txt
 rc=0
 make clean >/dev/null 2>&1 || rc=$?
 if [ "${rc}" -ne 0 ] && [ "$(n_en gate/out/p3-20260906T0000Z-1)" -eq 1 ]; then
-	anota_fila OK; echo "5c forma:  OK, un p3-<run id> de una phase inexistente para la limpieza y sigue entero"
+	anota_fila OK; echo "5c shape:   OK, a p3-<run id> stops it too, and no phase here writes one"
 else
-	anota_fila FAILING; mal "5c forma:  FALLA, con rc=${rc} la guarda no miro a p3-; el predicado es una lista y no una forma"
+	anota_fila FAILING; mal "5c shape:   FAILING, a p3-<run id> did not stop it; status ${rc}"
 fi
 
 # ---- 9. a live run stops the cleaning ----
@@ -210,17 +210,17 @@ fi
 monta
 rm -rf gate/out/p1-sin-sello gate/out/p2-sin-sello
 mkdir -p gate/out/p2-local-encurso
-printf 'crudo a medio escribir\n' > gate/out/p2-local-encurso/dato.txt
+printf 'half written\n' > gate/out/p2-local-encurso/dato.txt
 sleep 120 &
 pid_vivo=$!
-printf 'pid: %s\nrun: p2-local-encurso\nstarted: prueba\n' "${pid_vivo}" > gate/out/p2-local-encurso/RUNNING
+printf 'pid: %s\nrun: p2-local-encurso\nstarted: test\n' "${pid_vivo}" > gate/out/p2-local-encurso/RUNNING
 rc=0
 salida=$(make clean 2>&1) || rc=$?
-if [ "${rc}" -ne 0 ] && [ "$(hay gate/out/p2-local-encurso/dato.txt)" = si ] \
+if [ "${rc}" -ne 0 ] && [ "$(hay gate/out/p2-local-encurso/dato.txt)" = yes ] \
 	&& printf '%s' "${salida}" | grep -q 'still writing'; then
-	anota_fila OK; echo "9 vivo:    OK, una corrida viva para la limpieza entera y su directorio sigue ahi"
+	anota_fila OK; echo "9 alive:    OK, a live run stops it, and its folder is still there"
 else
-	anota_fila FAILING; mal "9 vivo:    FALLA, con rc=${rc} la limpieza no respeto un RUNNING con el pid vivo"
+	anota_fila FAILING; mal "9 alive:    FAILING, a RUNNING with a live pid did not stop it; status ${rc}"
 fi
 kill "${pid_vivo}" 2>/dev/null || true
 wait "${pid_vivo}" 2>/dev/null || true
@@ -235,20 +235,20 @@ monta
 rm -rf gate/out/p1-sin-sello gate/out/p2-sin-sello
 sleep 120 &
 pid_p1=$!
-printf 'pid: %s\nrun: p1-local-ensayo\nstarted: prueba\n' "${pid_p1}" > gate/out/p1-local-ensayo/RUNNING
+printf 'pid: %s\nrun: p1-local-ensayo\nstarted: test\n' "${pid_p1}" > gate/out/p1-local-ensayo/RUNNING
 rc=0
 make clean >/dev/null 2>&1 || rc=$?
-if [ "${rc}" -ne 0 ] && [ "$(hay gate/out/p1-local-ensayo/dato.txt)" = si ]; then
-	anota_fila OK; echo "9b p1:     OK, un p1-local-* con marcador vivo para la limpieza, que es el incidente del 28 de agosto"
+if [ "${rc}" -ne 0 ] && [ "$(hay gate/out/p1-local-ensayo/dato.txt)" = yes ]; then
+	anota_fila OK; echo "9b p1:      OK, a live p1-local-* stops it too"
 else
-	anota_fila FAILING; mal "9b p1:     FALLA, con rc=${rc} un ensayo de p1 en vuelo se perdio igual que entonces"
+	anota_fila FAILING; mal "9b p1:      FAILING, a live p1-local-* did not stop it; status ${rc}"
 fi
 kill "${pid_p1}" 2>/dev/null || true
 wait "${pid_p1}" 2>/dev/null || true
 
 P1SH="${RAIZ_REPO}/gate/p1.sh"
 if [ ! -f "${P1SH}" ]; then
-	anota_fila FAILING; mal "9c escribe: FALLA, no encuentro ${P1SH}"
+	anota_fila FAILING; mal "9c writes:  FAILING, cannot find ${P1SH}"
 else
 	# ---- 9c. gate/p1.sh writes RUNNING and removes it ----
 	# The definition and the calls of each function are counted apart, because a
@@ -268,9 +268,9 @@ else
 		&& [ "${lla_esc}" -ge 1 ] && [ "${lla_ret}" -ge 1 ] && [ "${tras_mkdir}" -ge 1 ] \
 		&& ! printf '%s' "${cuerpo_esc}" | grep -qE '^[[:space:]]*return 0[[:space:]]*$' \
 		&& ! printf '%s' "${cuerpo_ret}" | grep -qE '^[[:space:]]*return 0[[:space:]]*$'; then
-		anota_fila OK; echo "9c escribe: OK, gate/p1.sh define y LLAMA a las dos, la escritura va tras el mkdir, y ninguna esta vaciada"
+		anota_fila OK; echo "9c writes:  OK, gate/p1.sh writes RUNNING after it makes the folder, and removes it"
 	else
-		anota_fila FAILING; mal "9c escribe: FALLA, def=${def_esc}/${def_ret} llamadas=${lla_esc}/${lla_ret} tras_mkdir=${tras_mkdir}; la fila 9b se quedaria fabricando el marcador sola"
+		anota_fila FAILING; mal "9c writes:  FAILING, defined ${def_esc}/${def_ret}, called ${lla_esc}/${lla_ret}, after the mkdir ${tras_mkdir}"
 	fi
 fi
 
@@ -289,9 +289,9 @@ printf 'pid: %s\n' "${pid_ido}" > gate/out/p1-20260907T0000Z-1/RUNNING
 rc=0
 make clean >/dev/null 2>&1 || rc=$?
 if [ "${rc}" -eq 0 ] && [ "$(hay gate/out/p1-20260907T0000Z-1)" = no ]; then
-	anota_fila OK; echo "9d vacio:  OK, un artefacto cuyo unico fichero es un RUNNING muerto se barre y no queda atrapado"
+	anota_fila OK; echo "9d only:    OK, a folder that holds only the RUNNING of a dead process is deleted"
 else
-	anota_fila FAILING; mal "9d vacio:  FALLA, con rc=${rc} ese directorio quedo ni sellable ni barrible"
+	anota_fila FAILING; mal "9d only:    FAILING, a folder that holds only a dead RUNNING is still there; status ${rc}"
 fi
 
 # ---- 10. a dead run does not stop the cleaning, and is named ----
@@ -302,15 +302,15 @@ sleep 0 &
 pid_muerto=$!
 wait "${pid_muerto}" 2>/dev/null || true
 mkdir -p gate/out/p2-local-resto
-printf 'crudo de una corrida que murio\n' > gate/out/p2-local-resto/dato.txt
-printf 'pid: %s\nrun: p2-local-resto\nstarted: prueba\n' "${pid_muerto}" > gate/out/p2-local-resto/RUNNING
+printf 'what a dead run wrote\n' > gate/out/p2-local-resto/dato.txt
+printf 'pid: %s\nrun: p2-local-resto\nstarted: test\n' "${pid_muerto}" > gate/out/p2-local-resto/RUNNING
 rc=0
 salida=$(make clean 2>&1) || rc=$?
 if [ "${rc}" -eq 0 ] && [ "$(hay gate/out/p2-local-resto)" = no ] \
 	&& printf '%s' "${salida}" | grep -q 'did not finish'; then
-	anota_fila OK; echo "10 resto:  OK, un RUNNING de proceso muerto no para la limpieza, se anuncia y se barre"
+	anota_fila OK; echo "10 dead:    OK, a dead run does not stop it, and is named and deleted"
 else
-	anota_fila FAILING; mal "10 resto:  FALLA, con rc=${rc} el resto de una corrida muerta no se barrio o no se anuncio"
+	anota_fila FAILING; mal "10 dead:    FAILING, what a dead run left was not deleted, or not named; status ${rc}"
 fi
 
 # ---- 12. UNSEALED_OK=1 does not reach a live run ----
@@ -319,23 +319,23 @@ fi
 monta
 rm -rf gate/out/p1-sin-sello gate/out/p2-sin-sello
 mkdir -p gate/out/p2-local-encurso
-printf 'crudo a medio escribir\n' > gate/out/p2-local-encurso/dato.txt
+printf 'half written\n' > gate/out/p2-local-encurso/dato.txt
 sleep 120 &
 pid_valvula=$!
-printf 'pid: %s\nrun: p2-local-encurso\nstarted: prueba\n' "${pid_valvula}" > gate/out/p2-local-encurso/RUNNING
+printf 'pid: %s\nrun: p2-local-encurso\nstarted: test\n' "${pid_valvula}" > gate/out/p2-local-encurso/RUNNING
 rc=0
 make clean UNSEALED_OK=1 >/dev/null 2>&1 || rc=$?
-if [ "${rc}" -ne 0 ] && [ "$(hay gate/out/p2-local-encurso/dato.txt)" = si ]; then
-	anota_fila OK; echo "12 valvula: OK, UNSEALED_OK=1 no se lleva una corrida viva, que es otra decision y otro precio"
+if [ "${rc}" -ne 0 ] && [ "$(hay gate/out/p2-local-encurso/dato.txt)" = yes ]; then
+	anota_fila OK; echo "12 permit:  OK, UNSEALED_OK=1 does not reach a live run"
 else
-	anota_fila FAILING; mal "12 valvula: FALLA, con rc=${rc} la valvula de los sellos se llevo la corrida viva"
+	anota_fila FAILING; mal "12 permit:  FAILING, UNSEALED_OK=1 deleted a live run; status ${rc}"
 fi
 rc=0
 make clean KILL_RUNNING_OK=1 >/dev/null 2>&1 || rc=$?
 if [ "${rc}" -eq 0 ] && [ "$(hay gate/out/p2-local-encurso)" = no ]; then
-	anota_fila OK; echo "12b propia: OK, KILL_RUNNING_OK=1 si se la lleva, que es lo que esa valvula dice"
+	anota_fila OK; echo "12b own:    OK, KILL_RUNNING_OK=1 does"
 else
-	anota_fila FAILING; mal "12b propia: FALLA, con rc=${rc} la valvula propia no se llevo la corrida viva"
+	anota_fila FAILING; mal "12b own:    FAILING, KILL_RUNNING_OK=1 left the live run there; status ${rc}"
 fi
 kill "${pid_valvula}" 2>/dev/null || true
 wait "${pid_valvula}" 2>/dev/null || true
@@ -371,8 +371,8 @@ awk -f rebobina-a-p1.awk Makefile > Makefile-solo-p1
 
 for m in Makefile-sin-negativa Makefile-sin-preservar Makefile-solo-p1 Makefile-sin-running; do
 	if cmp -s Makefile "${m}"; then
-		echo "test: VACIO. ${m} salio identico al Makefile, asi que su fila roja no muta nada" >&2
-		echo "test: alguien cambio la forma de la receta clean y este brazo dejo de probar" >&2
+		echo "test: ${m} came out the same as the Makefile, so its red row would test nothing" >&2
+		echo "test: the recipe of make clean has changed and the edit no longer matches it" >&2
 		exit 1
 	fi
 done
@@ -382,18 +382,18 @@ monta
 rc=0
 make -f Makefile-sin-negativa clean >/dev/null 2>&1 || rc=$?
 if [ "${rc}" -eq 0 ] && [ "$(hay gate/out/p1-sin-sello)" = no ]; then
-	anota_fila OK; echo "6 rojo(a): OK, MUERDE: sin la negativa, el artefacto sin sello se va y make clean sale con 0"
+	anota_fila OK; echo "6 red:      OK, without the refusal the unsealed artifact goes and make clean exits 0"
 else
-	anota_fila FAILING; mal "6 rojo(a): FALLA, sin la negativa la limpieza no se llevo el artefacto sin sello; la fila 1 no prueba nada"
+	anota_fila FAILING; mal "6 red:      FAILING, the unsealed artifact stays without the refusal, so row 1 shows nothing"
 fi
 
 # ---- 7. red: without the condition that keeps the sealed ones ----
 monta
 make -f Makefile-sin-preservar clean UNSEALED_OK=1 >/dev/null 2>&1 || true
 if [ "$(hay gate/out/p1-sellada)" = no ]; then
-	anota_fila OK; echo "7 rojo(b): OK, MUERDE: sin la condicion de preservacion, el artefacto SELLADO se destruye"
+	anota_fila OK; echo "7 red:      OK, without the condition for the seal the sealed artifact goes"
 else
-	anota_fila FAILING; mal "7 rojo(b): FALLA, el sellado sobrevivio sin su condicion, asi que la fila 2 no prueba nada"
+	anota_fila FAILING; mal "7 red:      FAILING, the sealed artifact stays without its condition, so row 2 shows nothing"
 fi
 
 # ---- 8. red: with the guard that looks at p1-* alone ----
@@ -403,25 +403,25 @@ rm -rf gate/out/p1-sin-sello
 rc=0
 make -f Makefile-solo-p1 clean >/dev/null 2>&1 || rc=$?
 if [ "${rc}" -eq 0 ] && [ "$(hay gate/out/p2-sin-sello)" = no ]; then
-	anota_fila OK; echo "8 rojo(c): OK, MUERDE: con el predicado viejo el artefacto de Phase 2 sin sello se va y make clean sale con 0"
+	anota_fila OK; echo "8 red:      OK, with a guard for p1-* alone the unsealed p2-<run id> goes"
 else
-	anota_fila FAILING; mal "8 rojo(c): FALLA, con rc=${rc} el predicado viejo no perdio el artefacto de Phase 2; la fila 5b no prueba nada"
+	anota_fila FAILING; mal "8 red:      FAILING, the p2-<run id> stays with a guard for p1-* alone, so row 5b shows nothing; status ${rc}"
 fi
 
 # ---- 11. red: without the refusal for RUNNING ----
 monta
 rm -rf gate/out/p1-sin-sello gate/out/p2-sin-sello
 mkdir -p gate/out/p2-local-encurso
-printf 'crudo a medio escribir\n' > gate/out/p2-local-encurso/dato.txt
+printf 'half written\n' > gate/out/p2-local-encurso/dato.txt
 sleep 120 &
 pid_vivo2=$!
-printf 'pid: %s\nrun: p2-local-encurso\nstarted: prueba\n' "${pid_vivo2}" > gate/out/p2-local-encurso/RUNNING
+printf 'pid: %s\nrun: p2-local-encurso\nstarted: test\n' "${pid_vivo2}" > gate/out/p2-local-encurso/RUNNING
 rc=0
 make -f Makefile-sin-running clean >/dev/null 2>&1 || rc=$?
 if [ "${rc}" -eq 0 ] && [ "$(hay gate/out/p2-local-encurso)" = no ]; then
-	anota_fila OK; echo "11 rojo(d): OK, MUERDE: sin la negativa, el directorio de una corrida VIVA se va y make clean sale con 0"
+	anota_fila OK; echo "11 red:     OK, without the refusal for RUNNING the folder of a live run goes"
 else
-	anota_fila FAILING; mal "11 rojo(d): FALLA, con rc=${rc} el mutante no perdio la corrida viva; la fila 9 no prueba nada"
+	anota_fila FAILING; mal "11 red:     FAILING, the live run stays without that refusal, so row 9 shows nothing; status ${rc}"
 fi
 kill "${pid_vivo2}" 2>/dev/null || true
 wait "${pid_vivo2}" 2>/dev/null || true
@@ -441,16 +441,16 @@ BANCO="${AQUI}/p2-guard-test.sh"
 BANCO_OK=1
 if [ ! -x "${BANCO}" ]; then
 	BANCO_OK=0
-	anota_fila FAILING; mal "13 banco:    FALLA, no encuentro ${BANCO}"
-	anota_fila FAILING; mal "13a respeta: FALLA, sin banco no se puede medir"
-	anota_fila FAILING; mal "13b rancio:  FALLA, sin banco no se puede medir"
-	anota_fila FAILING; mal "13c rojo:    FALLA, sin banco no se puede medir"
-	anota_fila FAILING; mal "13d retira:  FALLA, sin banco no se puede medir"
-	anota_fila FAILING; mal "13e rojo(f): FALLA, sin banco no se puede medir"
-	anota_fila FAILING; mal "13f ajeno:   FALLA, sin banco no se puede medir"
-	anota_fila FAILING; mal "13g a-la-vez: FALLA, sin banco no se puede medir"
-	anota_fila FAILING; mal "13h window:  FAILING, there is no bench to measure"
-	anota_fila FAILING; mal "13i red:     FAILING, there is no bench to measure"
+	anota_fila FAILING; mal "13 bench:   FAILING, cannot find ${BANCO}"
+	anota_fila FAILING; mal "13a marker: FAILING, there is no bench to measure"
+	anota_fila FAILING; mal "13b stale:  FAILING, there is no bench to measure"
+	anota_fila FAILING; mal "13c red:    FAILING, there is no bench to measure"
+	anota_fila FAILING; mal "13d leaves: FAILING, there is no bench to measure"
+	anota_fila FAILING; mal "13e red:    FAILING, there is no bench to measure"
+	anota_fila FAILING; mal "13f other:  FAILING, there is no bench to measure"
+	anota_fila FAILING; mal "13g both:   FAILING, there is no bench to measure"
+	anota_fila FAILING; mal "13h window: FAILING, there is no bench to measure"
+	anota_fila FAILING; mal "13i red:    FAILING, there is no bench to measure"
 fi
 
 if [ "${BANCO_OK}" -eq 1 ]; then
@@ -485,10 +485,10 @@ if [ "${BANCO_OK}" -eq 1 ]; then
 	sed -n "1,${fin_prologo}p" "${BANCO}" \
 		| sed "s|\${TMPDIR:-/tmp}/naylamp-p2-bench-EN-CURSO|${MARCA_A}|" \
 		| sed "s|^GATE_DIR=.*|GATE_DIR=\"${AQUI}\"|" > "${ARNES}"
-	printf '\necho "ARNES: pase el prologo con pid $$"\nretira_marca_banco\necho "ARNES: retire"\n' >> "${ARNES}"
+	printf '\necho "COPY: got past the start, pid $$"\nretira_marca_banco\necho "COPY: marker removed"\n' >> "${ARNES}"
 	chmod +x "${ARNES}"
 	# The same, which stays alive: it is the live bench of row 13.
-	sed "s|^retira_marca_banco\$|echo \"ARNES: pase el prologo con pid \$\$\"; sleep 90|" "${ARNES}" > "${ARNES_LARGO}"
+	sed "s|^retira_marca_banco\$|echo \"COPY: got past the start, pid \$\$\"; sleep 90|" "${ARNES}" > "${ARNES_LARGO}"
 	chmod +x "${ARNES_LARGO}"
 	# A third one, which waits a moment before it removes its marker.
 	# Without the wait, the two of row 13g could run one after the other
@@ -503,23 +503,23 @@ if [ "${BANCO_OK}" -eq 1 ]; then
 	limpia_arnes
 	bash "${ARNES_LARGO}" > "${CAJON}/a13-cebo.txt" 2>&1 &
 	pid_cebo=$!
-	espera_linea "${CAJON}/a13-cebo.txt" "pase el prologo" 15 || true
+	espera_linea "${CAJON}/a13-cebo.txt" "got past the start" 15 || true
 	antes_dirs=$(ls -d "${TMPDIR:-/tmp}"/naylamp-p2-guard-2* 2>/dev/null | wc -l | tr -d ' ')
 	rc=0
 	salida_b="$(bash "${ARNES}" 2>&1)" || rc=$?
 	despues_dirs=$(ls -d "${TMPDIR:-/tmp}"/naylamp-p2-guard-2* 2>/dev/null | wc -l | tr -d ' ')
 	if [ "${rc}" -eq 2 ] && [ "${antes_dirs}" = "${despues_dirs}" ] \
 	   && echo "${salida_b}" | grep -q "another bench is already running" \
-	   && ! echo "${salida_b}" | grep -q "pase el prologo"; then
-		anota_fila OK; echo "13 banco:   OK, se niega con rc=2 ante otro banco vivo, PARA antes del prologo y no crea directorio"
+	   && ! echo "${salida_b}" | grep -q "got past the start"; then
+		anota_fila OK; echo "13 bench:   OK, with another bench alive it exits 2, stops at the start and makes no folder"
 	else
-		anota_fila FAILING; mal "13 banco:   FALLA, rc=${rc}, directorios ${antes_dirs}->${despues_dirs}"
+		anota_fila FAILING; mal "13 bench:   FAILING, status ${rc}, folders ${antes_dirs} before and ${despues_dirs} after"
 	fi
 	# 13a: and the marker of the live bench is still there
 	if grep -q "^pid: ${pid_cebo}\$" "${MARCA_A}" 2>/dev/null; then
-		anota_fila OK; echo "13a respeta: OK, la negativa no toco el marcador del banco vivo"
+		anota_fila OK; echo "13a marker: OK, and the marker of the live one is still there"
 	else
-		anota_fila FAILING; mal "13a respeta: FALLA, el marcador del cebo (pid ${pid_cebo}) ya no esta"
+		anota_fila FAILING; mal "13a marker: FAILING, the marker of the live one, pid ${pid_cebo}, is gone"
 	fi
 	kill -9 "${pid_cebo}" 2>/dev/null || true
 	wait "${pid_cebo}" 2>/dev/null || true
@@ -527,19 +527,19 @@ if [ "${BANCO_OK}" -eq 1 ]; then
 
 	# 13b: with a dead pid in the marker, it takes the marker out, goes
 	# on, and writes its own
-	printf 'pid: 999999\nrun: prueba\nstarted: prueba\n' > "${MARCA_A}"
+	printf 'pid: 999999\nrun: test\nstarted: test\n' > "${MARCA_A}"
 	mkdir -p "${MARCA_A}.lock"
 	salida_b="$(bash "${ARNES}" 2>&1)" || true
-	if ! echo "${salida_b}" | grep -q "ya no existe; se retira"; then
-		anota_fila FAILING; mal "13b rancio: FALLA, el marcador con pid muerto no se retiro"
-	elif ! echo "${salida_b}" | grep -q "pase el prologo"; then
-		anota_fila FAILING; mal "13b rancio: FALLA, retiro el marcador y NO siguio; la pregunta del flujo dice que tiene que seguir"
+	if ! echo "${salida_b}" | grep -q "which is gone; removing it"; then
+		anota_fila FAILING; mal "13b stale:  FAILING, a marker with a dead pid was not removed"
+	elif ! echo "${salida_b}" | grep -q "got past the start"; then
+		anota_fila FAILING; mal "13b stale:  FAILING, it removed the marker and did not go on"
 	elif echo "${salida_b}" | grep -q "another bench is already running"; then
-		anota_fila FAILING; mal "13b rancio: FALLA, se nego pese a que el marcador estaba rancio"
-	elif ! echo "${salida_b}" | grep -q "ARNES: retire"; then
-		anota_fila FAILING; mal "13b rancio: FALLA, no llego a su retirada"
+		anota_fila FAILING; mal "13b stale:  FAILING, it refused over a marker with a dead pid"
+	elif ! echo "${salida_b}" | grep -q "COPY: marker removed"; then
+		anota_fila FAILING; mal "13b stale:  FAILING, it did not get to remove its own marker"
 	else
-		anota_fila OK; echo "13b rancio: OK, retira el rancio, SIGUE hasta el final y retira el suyo"
+		anota_fila OK; echo "13b stale:  OK, it removes a marker with a dead pid, goes on, and removes its own at the end"
 	fi
 	limpia_arnes
 
@@ -549,17 +549,17 @@ if [ "${BANCO_OK}" -eq 1 ]; then
 	sed 's|^if \[ -n "${OTRO}" \]; then|if false; then|' "${ARNES}" > "${ARNES_SIN_GUARDA}"
 	chmod +x "${ARNES_SIN_GUARDA}"
 	if cmp -s "${ARNES}" "${ARNES_SIN_GUARDA}"; then
-		anota_fila FAILING; mal "13c rojo:   FALLA, la mutacion no cambio nada, asi que no muta la negativa"
+		anota_fila FAILING; mal "13c red:    FAILING, the edit changed nothing"
 	else
 		limpia_arnes
 		bash "${ARNES_LARGO}" > "${CAJON}/a13c-cebo.txt" 2>&1 &
 		pid_cebo3=$!
-		espera_linea "${CAJON}/a13c-cebo.txt" "pase el prologo" 15 || true
+		espera_linea "${CAJON}/a13c-cebo.txt" "got past the start" 15 || true
 		salida_c="$(bash "${ARNES_SIN_GUARDA}" 2>&1)" || true
-		if echo "${salida_c}" | grep -q "pase el prologo"; then
-			anota_fila OK; echo "13c rojo:   OK, MUERDE: sin la negativa el segundo banco pasa el prologo con el primero vivo"
+		if echo "${salida_c}" | grep -q "got past the start"; then
+			anota_fila OK; echo "13c red:    OK, without the refusal the second bench goes on with the first one alive"
 		else
-			anota_fila FAILING; mal "13c rojo:   FALLA, el mutante no paso; la fila 13 no prueba la negativa"
+			anota_fila FAILING; mal "13c red:    FAILING, it stops without the refusal, so row 13 shows nothing"
 		fi
 		kill -9 "${pid_cebo3}" 2>/dev/null || true
 		wait "${pid_cebo3}" 2>/dev/null || true
@@ -569,28 +569,28 @@ if [ "${BANCO_OK}" -eq 1 ]; then
 	# 13d: a bench that ends well takes its marker away
 	limpia_arnes
 	salida_d="$(bash "${ARNES}" 2>&1)" || true
-	if echo "${salida_d}" | grep -q "ARNES: retire" && [ ! -e "${MARCA_A}" ] && [ ! -d "${MARCA_A}.lock" ]; then
-		anota_fila OK; echo "13d retira: OK, al terminar bien no deja marcador ni cerrojo"
+	if echo "${salida_d}" | grep -q "COPY: marker removed" && [ ! -e "${MARCA_A}" ] && [ ! -d "${MARCA_A}.lock" ]; then
+		anota_fila OK; echo "13d leaves: OK, a bench that ends well leaves neither marker nor lock"
 	else
-		anota_fila FAILING; mal "13d retira: FALLA, quedan marcador=$([ -e "${MARCA_A}" ] && echo si || echo no) cerrojo=$([ -d "${MARCA_A}.lock" ] && echo si || echo no)"
+		anota_fila FAILING; mal "13d leaves: FAILING, marker there: $(hay "${MARCA_A}"), lock there: $(hay "${MARCA_A}.lock")"
 	fi
 
 	# 13e, red: without that step, the marker outlives the bench
 	ARNES_SIN_RET="${CAJON}/sinretirada-p2-guard-test.sh"
-	sed 's|^retira_marca_banco$|: # retirada quitada a proposito|' "${ARNES}" > "${ARNES_SIN_RET}"
+	sed 's|^retira_marca_banco$|: # taken out on purpose|' "${ARNES}" > "${ARNES_SIN_RET}"
 	chmod +x "${ARNES_SIN_RET}"
 	limpia_arnes
 	bash "${ARNES_SIN_RET}" > "${CAJON}/a13e.txt" 2>&1 || true
 	if [ -e "${MARCA_A}" ]; then
-		anota_fila OK; echo "13e rojo(f): OK, MUERDE: sin la retirada el marcador sobrevive al banco"
+		anota_fila OK; echo "13e red:    OK, without that step the marker outlives the bench"
 	else
-		anota_fila FAILING; mal "13e rojo(f): FALLA, el marcador se fue igual, asi que 13d no prueba la retirada"
+		anota_fila FAILING; mal "13e red:    FAILING, the marker goes without that step, so row 13d shows nothing"
 	fi
 	limpia_arnes
 
 	# 13f: a bench does not take away the marker of another. The function is taken
 	# from the bench, and the row fails if it is not there.
-	printf 'pid: 999998\nrun: de-otro\nstarted: prueba\n' > "${MARCA_A}"
+	printf 'pid: 999998\nrun: another\nstarted: test\n' > "${MARCA_A}"
 	mkdir -p "${MARCA_A}.lock"
 	RETIRA="${CAJON}/retira-p2-guard-test.sh"
 	{
@@ -601,9 +601,9 @@ if [ "${BANCO_OK}" -eq 1 ]; then
 	bash "${RETIRA}" 2>/dev/null || true
 	if grep -q 'rm -f -- "${MARCA_BANCO}"$' "${RETIRA}" \
 		&& [ -e "${MARCA_A}" ] && grep -q "^pid: 999998\$" "${MARCA_A}"; then
-		anota_fila OK; echo "13f ajeno:  OK, la retirada respeta el marcador de otro banco"
+		anota_fila OK; echo "13f other:  OK, a bench leaves alone the marker of another"
 	else
-		anota_fila FAILING; mal "13f ajeno:  FALLA, borro un marcador que no era suyo"
+		anota_fila FAILING; mal "13f other:  FAILING, it removed the marker of another"
 	fi
 	limpia_arnes
 
@@ -615,11 +615,11 @@ if [ "${BANCO_OK}" -eq 1 ]; then
 	pb=$!
 	wait "${pa}" 2>/dev/null || true
 	wait "${pb}" 2>/dev/null || true
-	llegaron=$(cat "${CAJON}/a13g-1.txt" "${CAJON}/a13g-2.txt" 2>/dev/null | grep -c "pase el prologo")
+	llegaron=$(cat "${CAJON}/a13g-1.txt" "${CAJON}/a13g-2.txt" 2>/dev/null | grep -c "got past the start")
 	if [ "${llegaron}" -le 1 ]; then
-		anota_fila OK; echo "13g a-la-vez: OK, con los dos entrando juntos solo ${llegaron} paso el prologo"
+		anota_fila OK; echo "13g both:   OK, of two that start at once ${llegaron} got past"
 	else
-		anota_fila FAILING; mal "13g a-la-vez: FALLA, pasaron ${llegaron}; el cerrojo no excluye"
+		anota_fila FAILING; mal "13g both:   FAILING, of two that start at once ${llegaron} got past"
 	fi
 	limpia_arnes
 
@@ -643,24 +643,24 @@ if [ "${BANCO_OK}" -eq 1 ]; then
 		wait "${pa}" 2>/dev/null || true
 		wait "${pb}" 2>/dev/null || true
 		limpia_arnes
-		cat "$2-1.txt" "$2-2.txt" | grep -c "pase el prologo" || true
+		cat "$2-1.txt" "$2-2.txt" | grep -c "got past the start" || true
 	}
 	largo() { wc -l < "$1"; }
 	if [ $(($(largo "${ARNES_VENTANA}") - $(largo "${ARNES_SOLAPA}"))) -ne 2 ] || [ $(($(largo "${ARNES_VIEJO}") - $(largo "${ARNES_VENTANA}"))) -ne 1 ]; then
-		anota_fila FAILING; mal "13h window:  FAILING, the copies do not hold the window open"
-		anota_fila FAILING; mal "13i red:     FAILING, the copies do not hold the window open"
+		anota_fila FAILING; mal "13h window: FAILING, the copies do not hold the window open"
+		anota_fila FAILING; mal "13i red:    FAILING, the copies do not hold the window open"
 	else
 		llegaron=$(a_la_vez "${ARNES_VENTANA}" "${CAJON}/a13h")
 		if [ "${llegaron}" -eq 1 ]; then
-			anota_fila OK; echo "13h window:  OK, with the window held open only one got past"
+			anota_fila OK; echo "13h window: OK, with the window held open only one got past"
 		else
-			anota_fila FAILING; mal "13h window:  FAILING, with the window held open ${llegaron} got past"
+			anota_fila FAILING; mal "13h window: FAILING, with the window held open ${llegaron} got past"
 		fi
 		llegaron=$(a_la_vez "${ARNES_VIEJO}" "${CAJON}/a13i")
 		if [ "${llegaron}" -eq 2 ]; then
-			anota_fila OK; echo "13i red:     OK, with the old wait both got past"
+			anota_fila OK; echo "13i red:    OK, with a wait that ends at any marker both got past"
 		else
-			anota_fila FAILING; mal "13i red:     FAILING, with the old wait ${llegaron} got past, so row 13h does not test the wait"
+			anota_fila FAILING; mal "13i red:    FAILING, with a wait that ends at any marker ${llegaron} got past, so row 13h shows nothing"
 		fi
 	fi
 	rm -f "${ARNES}" "${ARNES_LARGO}" "${ARNES_SOLAPA}" "${ARNES_SIN_GUARDA}" "${ARNES_SIN_RET}" "${ARNES_VENTANA}" "${ARNES_VIEJO}"
@@ -668,17 +668,17 @@ fi
 
 n_filas=$(grep -c . "${ROW_LOG}" || true)
 n_falla=$(grep -c '^FAILING$' "${ROW_LOG}" || true)
-echo "RESULTADO: ${n_filas} rows, ${n_falla} failing"
+echo "RESULT: ${n_filas} rows, ${n_falla} failing"
 # The run is complete once its total is printed. What fails after this line is a
 # failure and not an interrupted run.
 COMPLETO=1
 if [ "${n_filas}" -eq 0 ]; then
-	echo "test: VACIO. El registro de filas salio a cero, asi que este banco no ha probado nada" >&2
+	echo "test: no row ran, so nothing was tested" >&2
 	exit 1
 fi
 if [ "${n_falla}" -ne "${fallos}" ]; then
-	echo "test: el registro cuenta ${n_falla} fallas y el acumulador ${fallos}; las dos cuentas tienen que casar" >&2
+	echo "test: the log has ${n_falla} failures and the counter ${fallos}" >&2
 	exit 1
 fi
-[ "${fallos}" -eq 0 ] || { echo "test: ${fallos} fallo(s)" >&2; exit 1; }
-echo "test: la guarda se niega por forma y no por lista, respeta una corrida viva, barre el resto de una muerta, preserva, y las mitades rojas muerden"
+[ "${fallos}" -eq 0 ] || { echo "test: ${fallos} failed" >&2; exit 1; }
+echo "test: make clean keeps what is sealed and what is running, and two benches never run at once"

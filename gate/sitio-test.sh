@@ -17,18 +17,18 @@
 # neither covered nor declared makes this script fail.
 set -uo pipefail
 
-echo "BANCO: sitio-test"
+echo "BENCH: sitio-test"
 
 . "$(dirname "$0")/entorno.sh"
 
 GATE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 GUION="${GATE_DIR}/p2.sh"
 BANCO="${GATE_DIR}/p2-iron-test.sh"
-[ -r "${GUION}" ] || { echo "sitio-test: no encuentro ${GUION}" >&2; exit 2; }
-[ -r "${BANCO}" ] || { echo "sitio-test: no encuentro ${BANCO}" >&2; exit 2; }
+[ -r "${GUION}" ] || { echo "sitio-test: cannot find ${GUION}" >&2; exit 2; }
+[ -r "${BANCO}" ] || { echo "sitio-test: cannot find ${BANCO}" >&2; exit 2; }
 
 COMPLETO=0
-trap 'if [ "${COMPLETO}" -ne 1 ]; then echo "test: ABORTADO antes del resumen; lo impreso arriba NO es un resultado" >&2; exit 1; fi' EXIT
+trap 'if [ "${COMPLETO}" -ne 1 ]; then echo "test: stopped before its total, so what is printed above is not a result" >&2; exit 1; fi' EXIT
 
 /usr/bin/python3 - "${GUION}" "${BANCO}" <<'FINDELPYTHON'
 import re, sys, collections, io
@@ -39,15 +39,15 @@ guion, banco = sys.argv[1], sys.argv[2]
 # why no row runs that place.
 DECLARADO = {
     ('escribe_running', 'phase_build'):
-        'phase_build cruza-compila y despliega, o sea que ejercerla aqui seria construir binarios dentro de un banco que existe para no encender nada. El sitio es UNA linea sin condicion.',
+        'phase_build compiles and deploys, and the bench starts nothing. The call is one line with no condition.',
     ('emit_final_verdict', 'main'):
-        'main es el punto de entrada entero: ejercerlo es correr el gate, que es lo que este banco existe para no hacer. Su sitio es la ultima sentencia de main, sin condicion.',
+        'main runs the whole gate and the bench does not. The call is its last line, with no condition.',
     ('banner', 'main'):
-        'mismo caso que el anterior. El DESPACHO de banner, que es lo que mordio, si esta cubierto por las filas que llaman a banner y no a sus mitades.',
+        'main runs the whole gate and the bench does not. The rows call banner itself, so the choice of its text is covered.',
     ('phase_hygiene', 'main'):
-        'main es el punto de entrada entero, como en los dos casos de arriba: ejercerlo es correr el gate. Lo que el sitio decide, que es el ORDEN de las ocho fases, no lo mira este banco y va dicho aqui en vez de darse por cubierto.',
+        'main runs the whole gate and the bench does not. No row covers the order of the phases.',
     ('phase_cut', 'main'):
-        'mismo caso, y aparecio al enrutar la 17ia por el despacho: la fase del corte ya se ejerce entera, pero el ORDEN en que main la llama respecto de las otras siete no lo mira nadie, y eso se dice en vez de darse por cubierto.',
+        'main runs the whole gate and the bench does not. Row 17ia runs the phase itself.',
 }
 
 # The functions that keep the account of the gate are left out. Rows use them to
@@ -69,8 +69,7 @@ while i < len(src):
     i += 1
 
 if len(defs) < 20:
-    print('test: VACIO. Solo %d funciones extraidas de %s, o sea que la extraccion' % (len(defs), guion))
-    print('test: se rompio y este guion no ha comprobado nada, que NO es un pase', file=sys.stderr)
+    print('test: only %d functions were found in %s, so nothing was checked' % (len(defs), guion), file=sys.stderr)
     raise SystemExit(1)
 
 def dentro_de(k):
@@ -156,7 +155,7 @@ for n in defs:
             continue
         s = l.strip()
         desnuda = bool(re.match(r'^' + re.escape(n) + r'(\s|$)', s))
-        sitios[n].append((k + 1, dentro_de(k), 'DESNUDO' if desnuda else 'VALOR'))
+        sitios[n].append((k + 1, dentro_de(k), 'STATEMENT' if desnuda else 'VALUE'))
 
 b = io.open(banco, encoding='utf-8').read().split('\n')
 filas, ini = [], 0
@@ -172,7 +171,7 @@ for k, l in enumerate(b):
         ini = k + 1
 
 if len(filas) < 50:
-    print('test: VACIO. Solo %d filas extraidas de %s' % (len(filas), banco), file=sys.stderr)
+    print('test: only %d rows were found in %s, so nothing was checked' % (len(filas), banco), file=sys.stderr)
     raise SystemExit(1)
 
 # What a row prints does not count as a call. The substitutions are set aside,
@@ -222,52 +221,51 @@ for f in filas:
         if n in CONTABILIDAD:
             continue
         for (_, c, t) in sitios[n]:
-            if t != 'DESNUDO' or not c or c in alcanzadas:
+            if t != 'STATEMENT' or not c or c in alcanzadas:
                 continue
             sin_cubrir.append((f['id'], n, c))
 
 pares = sorted({(n, c) for (_, n, c) in sin_cubrir})
 declarados = [p for p in pares if p in DECLARADO]
-huerfanos = [p for p in pares if p not in DECLARADO]
+sin_declarar = [p for p in pares if p not in DECLARADO]
 
-print('guion: %s, %d funciones' % (guion.split('/')[-1], len(defs)))
+print('script: %s, %d functions' % (guion.split('/')[-1], len(defs)))
 # These are the blocks of the bench, one for each `fila`, `roja` or
 # `no_aplica` with a literal id. They are not the rows it runs: some blocks
 # are the two sides of one `if`.
-print('banco: %s, %d bloques de fila, %d ids distintos'
+print('bench: %s, %d rows in its text, %d ids'
       % (banco.split('/')[-1], len(filas), len({f['id'] for f in filas})))
 print()
-print('DECLARADOS, con su razon leida y no contada:')
+print('not covered, and declared with its reason:')
 for (n, c) in declarados:
-    print('  %-24s en %-22s %s' % (n, c, DECLARADO[(n, c)]))
+    print('  %-20s called in %-12s %s' % (n, c, DECLARADO[(n, c)]))
 print()
-if huerfanos:
-    print('SIN CUBRIR Y SIN DECLARAR, que es lo que este guion existe para parar:')
-    for (n, c) in huerfanos:
+if sin_declarar:
+    print('not covered and not declared:')
+    for (n, c) in sin_declarar:
         quien = sorted({f for (f, nn, cc) in sin_cubrir if (nn, cc) == (n, c)})
-        print('  %-24s su sitio DESNUDO esta en %-20s y lo invocan por su nombre: %s'
+        print('  %-20s called in %-12s and tested by itself in %s'
               % (n, c, ', '.join(quien)))
 print()
 
 # A declaration that is no longer needed has to be removed. If it stayed, it
 # would hide the loss of the row that covers the call today.
-cadaveres = sorted(p for p in DECLARADO if p not in pares)
-if cadaveres:
-    print('DECLARACIONES MUERTAS, que exoneran un sitio que ya nadie descubre:')
-    for (n, c) in cadaveres:
-        print('  %-24s en %-22s ya no aparece como par: o el sitio esta cubierto y '
-              'la linea sobra, o la funcion se renombro y la linea miente' % (n, c))
+sobran = sorted(p for p in DECLARADO if p not in pares)
+if sobran:
+    print('declared and no longer needed:')
+    for (n, c) in sobran:
+        print('  %-20s called in %-12s is covered now, or one of the two has another name' % (n, c))
     print()
 # The total counts pairs and not rows.
-print('RESULTADO: %d pares, %d en FALLA' % (len(pares), len(huerfanos) + len(cadaveres)))
-if huerfanos:
-    print('test: %d par(es) prueban la PIEZA y no el SITIO, y no estan declarados.' % len(huerfanos), file=sys.stderr)
-    print('test: o una fila corre la funcion que los llama, o se declaran aqui con su razon.', file=sys.stderr)
-if cadaveres:
-    print('test: %d declaracion(es) muertas: exoneran un sitio que el guion ya no descubre.' % len(cadaveres), file=sys.stderr)
-if huerfanos or cadaveres:
+print('RESULT: %d pairs, %d failing' % (len(pares), len(sin_declarar) + len(sobran)))
+if sin_declarar:
+    print('test: %d pair(s) are neither covered nor declared' % len(sin_declarar), file=sys.stderr)
+    print('test: add a row that runs the function with the call, or declare the pair here with its reason', file=sys.stderr)
+if sobran:
+    print('test: %d declaration(s) are no longer needed' % len(sobran), file=sys.stderr)
+if sin_declarar or sobran:
     raise SystemExit(1)
-print('test: toda funcion con sitio DESNUDO sin ejercer esta declarada con su razon, y ninguna se cuela')
+print('test: every call that no row covers is declared, with its reason')
 FINDELPYTHON
 rc=$?
 COMPLETO=1

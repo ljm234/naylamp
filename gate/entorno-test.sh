@@ -18,7 +18,7 @@ set -euo pipefail
 
 # The first line names the bench, which tells a saved run from a text that
 # quotes its rows.
-echo "BANCO: entorno-test"
+echo "BENCH: entorno-test"
 
 . "$(dirname "$0")/entorno.sh"
 
@@ -101,7 +101,7 @@ LINES = [
  ("boundary", "bash-dollar.sh", G + " $" + "'\\t' /tmp/f", 0),
  ("boundary", "long-option-bre.sh", G + " --extended-regexp --basic-regexp 'a$b' /tmp/f", 0),
  ("boundary", "comment.sh", "# " + G + " -E 'a$b' /tmp/f", 0),
- ("boundary", "marker.sh", "n=$(" + G + " -qE 'a$b' /tmp/f)  # SONDA-DE-ENTORNO", 0),
+ ("boundary", "marker.sh", "n=$(" + G + " -qE 'a$b' /tmp/f)  # ENVIRONMENT-PROBE", 0),
  ("blind", "no-quotes.sh", G + " -E a$b /tmp/f", 0),
 ]
 
@@ -202,6 +202,6 @@ done
 row sh-6 'each of them passes under dash and under bash' "" "${wrong}"
 
 FINISHED=1
-echo "RESULTADO: ${ROWS} rows, ${FAILING} failing"
+echo "RESULT: ${ROWS} rows, ${FAILING} failing"
 [ "${FAILING}" -eq 0 ] || exit 1
 echo "entorno-test: the scripts of gate/ read the same everywhere, and the three checks find what they should"

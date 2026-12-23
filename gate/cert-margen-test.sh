@@ -19,7 +19,7 @@ set -eu
 
 # The first line names the bench, which tells a saved run from a
 # text that quotes its rows.
-echo "BANCO: cert-margen-test"
+echo "BENCH: cert-margen-test"
 
 . "$(dirname "$0")/entorno.sh"
 
@@ -29,15 +29,14 @@ RAIZ_REPO=$(cd "${AQUI}/.." && pwd)
 # The rows run from the root of the repository, wherever the
 # script was called from.
 cd "${RAIZ_REPO}" || {
-	echo "test: no se pudo entrar en ${RAIZ_REPO}" >&2
+	echo "test: cannot enter ${RAIZ_REPO}" >&2
 	exit 1
 }
 
 MARGEN_FICH="${AQUI}/cert-margen.sh"
 if [ ! -r "${MARGEN_FICH}" ]; then
-	echo "test: NO HAY ${MARGEN_FICH}" >&2
-	echo "test: sin el, los tres guiones que lo sourcean se niegan a correr" >&2
-	echo "test: eso no es un fallo de esta prueba, es su resultado" >&2
+	echo "test: there is no ${MARGEN_FICH}" >&2
+	echo "test: the three scripts that load it refuse to run without it" >&2
 	exit 1
 fi
 . "${MARGEN_FICH}"
@@ -48,7 +47,7 @@ CAJON=$(mktemp -d "${TMPDIR:-/tmp}/cert-margen-test.XXXXXX")
 COMPLETO=0
 limpia_y_cierra() {
 	if [ "${COMPLETO}" -ne 1 ]; then
-		echo "test: ABORTADO antes del resumen; lo impreso arriba NO es un resultado" >&2
+		echo "test: stopped before its total, so the rows above are not a result" >&2
 		rm -rf -- "$CAJON" 2>/dev/null || true
 		exit 1
 	fi
@@ -69,10 +68,10 @@ USUARIOS="build.sh p2-preflight.sh p2.sh"
 # ---- the margin is there, and it is a number ----
 case "${CERT_MARGEN_SEG:-}" in
 	''|*[!0-9]*)
-		mal "valor:  FALLA, CERT_MARGEN_SEG no es un numero de segundos: '${CERT_MARGEN_SEG:-}'"
+		mal "value:    FAILING, CERT_MARGEN_SEG is not a number of seconds: '${CERT_MARGEN_SEG:-}'"
 		;;
 	*)
-		ok "valor:  OK, CERT_MARGEN_SEG=${CERT_MARGEN_SEG} segundos, $((CERT_MARGEN_SEG / 3600)) horas"
+		ok "value:    OK, CERT_MARGEN_SEG=${CERT_MARGEN_SEG} seconds, $((CERT_MARGEN_SEG / 3600)) hours"
 		;;
 esac
 
@@ -88,9 +87,9 @@ for g in ${USUARIOS}; do
 	if [ "${n}" -gt 0 ]; then literales=$((literales + n)); sueltos="${sueltos} ${g}(${n})"; fi
 done
 if [ "${literales}" -eq 0 ]; then
-	ok "literal: OK, ninguno de los guiones lleva el margen escrito a mano; el numero vive en un solo sitio"
+	ok "literal:  OK, no script has the number written in it"
 else
-	mal "literal: FALLA, ${literales} literal(es) de checkend sueltos:${sueltos}; con dos numeros hay ventana muerta"
+	mal "literal:  FAILING, ${literales} written by hand:${sueltos}"
 fi
 
 # ---- all of them load gate/cert-margen.sh ----
@@ -102,23 +101,23 @@ for g in ${USUARIOS}; do
 		|| faltan="${faltan} ${g}"
 done
 if [ -z "${faltan}" ]; then
-	ok "source: OK, los tres guiones que miran el material sourcean el mismo fichero"
+	ok "source:   OK, the three scripts load gate/cert-margen.sh"
 else
-	mal "source: FALLA, no lo sourcean:${faltan}; ese guion decide con otro margen o con ninguno"
+	mal "source:   FAILING, these do not load it:${faltan}"
 fi
 
 # ---- no message says the duration by hand ----
 # A number in an `echo` does not follow the margin when the margin changes.
 prosa=""
 for g in ${USUARIOS}; do
-	c=$(grep -cEi '(valid for at least|expir(es|ing) within|caduca|quedan menos de)[^"]*[0-9]+[[:space:]]*(hours?|horas|h\b)' "${RAIZ_REPO}/gate/${g}" 2>/dev/null || true)
+	c=$(grep -cEi '(valid for at least|expir(es|ing) within)[^"]*[0-9]+[[:space:]]*(hours?|h\b)' "${RAIZ_REPO}/gate/${g}" 2>/dev/null || true)
 	case "${c}" in ''|*[!0-9]*) c=0 ;; esac
 	[ "${c}" -gt 0 ] && prosa="${prosa} ${g}(${c})"
 done
 if [ -z "${prosa}" ]; then
-	ok "prosa:  OK, ningun texto de los tres guiones cita la duracion a mano; los mensajes se derivan del numero"
+	ok "message:  OK, no message of the three scripts has the duration written by hand"
 else
-	mal "prosa:  FALLA, textos con la duracion escrita:${prosa}; un mensaje que miente sobre el margen es peor que ninguno"
+	mal "message:  FAILING, messages with the duration written by hand:${prosa}"
 fi
 
 # ---- no script changes the value after it loads it ----
@@ -129,9 +128,9 @@ for g in ${USUARIOS}; do
 	[ "${a}" -gt 0 ] && pisan="${pisan} ${g}(${a})"
 done
 if [ -z "${pisan}" ]; then
-	ok "pisa:   OK, ningun guion asigna CERT_MARGEN_SEG por su cuenta; el valor con que deciden es el del fichero"
+	ok "override: OK, no script sets CERT_MARGEN_SEG"
 else
-	mal "pisa:   FALLA, asignan el margen despues de sourcearlo:${pisan}; sourcear y pisar reabre la ventana muerta"
+	mal "override: FAILING, these set it after they load it:${pisan}"
 fi
 
 # ---- the list was not empty ----
@@ -142,9 +141,9 @@ for g in ${USUARIOS}; do
 	[ -f "${RAIZ_REPO}/gate/${g}" ] && vistos=$((vistos + 1))
 done
 if [ "${vistos}" -eq 3 ]; then
-	ok "censo:  OK, los tres guiones existen y se visitaron los tres"
+	ok "list:     OK, the three scripts are there"
 else
-	mal "censo:  FALLA, de los tres guiones solo existen ${vistos}; las filas de arriba certifican sobre un conjunto que no recorrieron"
+	mal "list:     FAILING, only ${vistos} of the three scripts are there, so the rows above read too few"
 fi
 
 # ---- the check itself, from both sides ----
@@ -157,16 +156,15 @@ MARGEN_LARGO=$(( CERT_MARGEN_SEG + 86400 ))
 openssl req -x509 -newkey rsa:2048 -keyout "${CAJON}/k.pem" -out "${CAJON}/un-dia.pem" \
 	-nodes -subj "/CN=margen" -days 1 >/dev/null 2>&1 || true
 if [ ! -s "${CAJON}/un-dia.pem" ]; then
-	echo "test: VACIO. No se pudo acunar el certificado de prueba con openssl req -x509 -days 1" >&2
-	echo "test: sin fixture, la fila del limite no mediria nada y saldria verde por vacuidad" >&2
+	echo "test: openssl req -x509 -days 1 made no certificate, so the row of the limit cannot run" >&2
 	exit 1
 fi
 corto_rc=0; openssl x509 -in "${CAJON}/un-dia.pem" -noout -checkend "${MARGEN_LARGO}" >/dev/null 2>&1 || corto_rc=$?
 largo_rc=0; openssl x509 -in "${CAJON}/un-dia.pem" -noout -checkend "${CERT_MARGEN_SEG}" >/dev/null 2>&1 || largo_rc=$?
 if [ "${corto_rc}" -ne 0 ] && [ "${largo_rc}" -eq 0 ]; then
-	ok "limite: OK, un certificado de un dia PASA el margen de ${CERT_MARGEN_SEG}s y NO pasa el de ${MARGEN_LARGO}s: el predicado discrimina"
+	ok "limit:    OK, a certificate of one day passes a margin of ${CERT_MARGEN_SEG}s and fails one of ${MARGEN_LARGO}s"
 else
-	mal "limite: FALLA, con margen ${MARGEN_LARGO}s rc=${corto_rc} y con ${CERT_MARGEN_SEG}s rc=${largo_rc}; el margen no separa los dos lados"
+	mal "limit:    FAILING, status ${largo_rc} with a margin of ${CERT_MARGEN_SEG}s and ${corto_rc} with one of ${MARGEN_LARGO}s"
 fi
 
 # ---- without gate/cert-margen.sh, each of the three refuses to run ----
@@ -185,22 +183,22 @@ for g in ${USUARIOS}; do
 	fi
 done
 if [ -z "${faltan_cerrados}" ]; then
-	ok "ausente: OK, sin el fichero del margen los TRES guiones salen con 2 nombrandolo, en vez de seguir con un valor supuesto"
+	ok "absent:   OK, without gate/cert-margen.sh the three scripts exit 2 and name it"
 else
-	mal "ausente: FALLA, no se niegan bien:${faltan_cerrados}; sin margen no hay comprobacion y suponer uno seria inventarlo"
+	mal "absent:   FAILING, these do not refuse as they should:${faltan_cerrados}"
 fi
 
 n_filas=$(grep -c . "${ROW_LOG}" || true)
 n_falla=$(grep -c '^FAILING$' "${ROW_LOG}" || true)
 COMPLETO=1
-echo "RESULTADO: ${n_filas} rows, ${n_falla} failing"
+echo "RESULT: ${n_filas} rows, ${n_falla} failing"
 if [ "${n_filas}" -eq 0 ]; then
-	echo "test: VACIO. El registro de filas salio a cero, asi que este banco no ha probado nada" >&2
+	echo "test: no row ran, so nothing was tested" >&2
 	exit 1
 fi
 if [ "${n_falla}" -ne "${fallos}" ]; then
-	echo "test: el registro cuenta ${n_falla} fallas y el acumulador ${fallos}; las dos cuentas tienen que casar" >&2
+	echo "test: the log has ${n_falla} failures and the counter ${fallos}" >&2
 	exit 1
 fi
-[ "${fallos}" -eq 0 ] || { echo "test: ${fallos} fallo(s)" >&2; exit 1; }
-echo "test: el margen vive en un solo sitio, los tres guiones que lo miran lo sourcean, discrimina por los dos lados, y sin el fichero se niegan en vez de suponerlo"
+[ "${fallos}" -eq 0 ] || { echo "test: ${fallos} failed" >&2; exit 1; }
+echo "test: the margin is written in one place and the three scripts use it"

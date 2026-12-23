@@ -24,15 +24,15 @@
 set -eu
 
 if [ "$#" -eq 0 ]; then
-	echo "msg-sitio: usage: $0 '<path or glob>'" >&2
+	echo "msg-sitio: usage: $0 '<path or pattern>'" >&2
 	COMPLETO=1; exit 2
 fi
 if [ "$#" -gt 1 ]; then
 	# More than one argument means that the pattern was not quoted and the shell
 	# expanded it. That is the case of several files, and it is refused as such.
-	echo "msg-sitio: REFUSED, the pattern was expanded by the caller into $# files and the signing takes one" >&2
+	echo "msg-sitio: REFUSED, the shell expanded the pattern into $# files, and one is needed" >&2
 	for a in "$@"; do echo "msg-sitio:     ${a}" >&2; done
-	echo "msg-sitio:   quote the pattern so the expansion is counted here" >&2
+	echo "msg-sitio:   quote the pattern, so that it is expanded here" >&2
 	COMPLETO=1; exit 1
 fi
 
@@ -43,16 +43,14 @@ CONVENCION="$(cd "${RAIZ}/.." && pwd)/mensajes"
 # The folder inside the repository goes first, at any depth.
 TRAMPA="$(find "${RAIZ}" -name mensajes -not -path '*/.git/*' 2>/dev/null | head -n 1)"
 if [ -n "${TRAMPA}" ]; then
-	echo "msg-sitio: REFUSED, ${TRAMPA} exists INSIDE the repository" >&2
-	echo "msg-sitio:   the convention is ${CONVENCION}/NN-name-commit-msg.txt, OUTSIDE" >&2
-	echo "msg-sitio:   a mensajes/ in here is a trap: .gitignore keeps it out of a commit," >&2
-	echo "msg-sitio:   but the signing glob still looks outside and finds nothing" >&2
+	echo "msg-sitio: REFUSED, ${TRAMPA} is inside the repository" >&2
+	echo "msg-sitio:   messages go in ${CONVENCION}/NN-name-commit-msg.txt, outside of it" >&2
 	COMPLETO=1; exit 1
 fi
 
 if [ ! -d "${CONVENCION}" ]; then
-	echo "msg-sitio: REFUSED, the convention directory ${CONVENCION} does not exist" >&2
-	echo "msg-sitio:   mkdir it, and write the message inside" >&2
+	echo "msg-sitio: REFUSED, there is no folder ${CONVENCION}" >&2
+	echo "msg-sitio:   make it, and write the message there" >&2
 	COMPLETO=1; exit 1
 fi
 
@@ -65,7 +63,7 @@ CAJA="$(mktemp -d "${TMPDIR:-/tmp}/msg-sitio.XXXXXX")"
 COMPLETO=0
 limpia_y_cierra() {
 	if [ "${COMPLETO}" -ne 1 ]; then
-		echo "$(basename "$0"): ABORTED before deciding; this is NOT a pass" >&2
+		echo "$(basename "$0"): stopped before it decided, which is not a pass" >&2
 		rm -rf -- "${CAJA}" 2>/dev/null || true
 		COMPLETO=1; exit 2
 	fi
@@ -93,7 +91,6 @@ IFS="${IFS_ANTES}"
 
 if [ "${n}" -eq 0 ]; then
 	echo "msg-sitio: REFUSED, '${PATRON}' matches no file" >&2
-	echo "msg-sitio:   this is exactly what broke the signing: the -F is left empty" >&2
 	echo "msg-sitio:   what ${CONVENCION} holds:" >&2
 	ls -1 "${CONVENCION}" 2>/dev/null | sed 's/^/msg-sitio:     /' >&2 || true
 	[ -z "$(ls -A "${CONVENCION}" 2>/dev/null || true)" ] && echo "msg-sitio:     (empty)" >&2
@@ -101,7 +98,7 @@ if [ "${n}" -eq 0 ]; then
 fi
 
 if [ "${n}" -gt 1 ]; then
-	echo "msg-sitio: REFUSED, '${PATRON}' matches ${n} files and the signing takes one" >&2
+	echo "msg-sitio: REFUSED, '${PATRON}' matches ${n} files, and one is needed" >&2
 	printf '%s' "${VARIOS}" | sed 's/^/msg-sitio:     /' >&2
 	COMPLETO=1; exit 1
 fi
@@ -110,13 +107,13 @@ fi
 # read what it points to.
 if [ -h "${UNICO}" ]; then
 	echo "msg-sitio: REFUSED, ${UNICO} is a symbolic link, pointing at $(readlink "${UNICO}" 2>/dev/null || echo '?')" >&2
-	echo "msg-sitio:   the checks here judge the path and the signing reads the target; put the file itself here" >&2
+	echo "msg-sitio:   put the file itself there" >&2
 	COMPLETO=1; exit 1
 fi
 
 # The file has to be readable, and not only to exist.
 if [ ! -r "${UNICO}" ]; then
-	echo "msg-sitio: REFUSED, ${UNICO} exists but cannot be read" >&2
+	echo "msg-sitio: REFUSED, ${UNICO} cannot be read" >&2
 	COMPLETO=1; exit 1
 fi
 
@@ -127,7 +124,7 @@ case "${ABS}" in
 	"${CONVENCION}"/*) ;;
 	*)
 		echo "msg-sitio: REFUSED, ${ABS} is not in ${CONVENCION}" >&2
-		echo "msg-sitio:   the convention puts the message OUTSIDE the repository, which is where the glob looks" >&2
+		echo "msg-sitio:   which is where the messages go, outside the repository" >&2
 		COMPLETO=1; exit 1
 		;;
 esac
