@@ -605,9 +605,9 @@ row "G3" "1" "${rc}" "wait_converged: no leader with every host readable is stil
 # G1 to G3 run wait_converged. These run what f1_red does with its answer: three
 # branches that write a note and give no verdict, with a row for each.
 #
-# The block is taken from the script by its text, from the comment of the `if`
-# to its `fi`, and runs with wait_converged set to each of its three values.
-h_src="$(awk '/# AND THE ELSE OF THIS IF WAS THE WIDE PATH/{f=1} f{print} f&&/^\tfi$/{exit}' "${GATE_DIR}/checkquorum.sh")"
+# The block is taken from the script by its text, from the line that declares wc
+# to the `fi`, and runs with wait_converged set to each of its three values.
+h_src="$(awk '/^\tlocal wc=0$/{f=1} f{print} f&&/^\tfi$/{exit}' "${GATE_DIR}/checkquorum.sh")"
 if [ "$(printf '%s\n' "${h_src}" | grep -c . || true)" -lt 12 ] || ! [[ ${h_src} == *'wc}" -eq 2'* ]]; then
 	echo "common_red: el bloque de las tres ramas no salio entero de checkquorum.sh; las filas H no medirian nada" >&2
 	exit 1
