@@ -19,8 +19,9 @@ for n in "${NODE_IDS[@]}"; do
 	run_on "$n" 'mkdir -p naylamp/bin naylamp/certs naylamp/data naylamp/logs'
 	copy_to "$n" "${OUT_DIR}/naylampd" 'naylamp/bin/naylampd'
 	run_on "$n" 'chmod +x naylamp/bin/naylampd'
-	# The faultlog injector for the log-fidelity gate, in the demo binary, not the
-	# production daemon. Present on every host so the gate can run the red on any one.
+	# The demo binary carries the faultlog injector that the log-fidelity
+	# gate uses. It goes to every host, so that the gate can inject a fault
+	# on any of them.
 	copy_to "$n" "${OUT_DIR}/naylamp-linux" 'naylamp/bin/naylamp'
 	run_on "$n" 'chmod +x naylamp/bin/naylamp'
 	copy_to "$n" "${CERT_DIR}/ca.pem" 'naylamp/certs/ca.pem'

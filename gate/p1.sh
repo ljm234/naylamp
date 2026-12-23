@@ -1,35 +1,26 @@
 #!/usr/bin/env bash
-# p1.sh: the iron gate for the central property of Phase 1.
+# p1.sh: checks the central property of the index on the three hosts.
 #
-# The property is stated outside this repository, in NAYLAMP_PHASE_1.md, and its
-# three clauses are: (i) the index's live id set is exactly the ids upserted and
-# not deleted, in both directions; (ii) every live id is reachable, meaning a
-# query with its own vector returns it first; and (iii) a k-NN query returns
-# min(k, live) live ids and the returned set agrees with brute force above a
-# recall floor, at the point declared there.
+# The property has three clauses: (i) the ids in the index are exactly the ones
+# upserted and not deleted, in both directions; (ii) every live id can be
+# reached, which means that a query with its own vector returns it first; and
+# (iii) a k-NN query returns min(k, live) live ids, and they agree with a
+# brute-force search above a recall floor.
 #
-# WHAT CARRIES THE PROPERTY IS THE TREE'S OWN TEST BINARIES, cross compiled to
-# linux/arm64 and static, and not a program written for this gate. The assertions
-# are the ones CI runs on every push, so the hardware corroborates the local
-# defender instead of replacing it. That choice and its price are argued in
-# NAYLAMP_PROPUESTA_GATE_PHASE1_2026-08-10.md, which is this script's design and
-# lives in the workspace, never in this repository.
+# What runs on the hosts are the test binaries of this repository, cross
+# compiled for linux/arm64 as static files, and not a program written for
+# this gate. They make the same checks as CI. CGO_ENABLED=0 rules out the
+# race detector, so for concurrency these runs show less than CI, and the
+# output says so.
 #
-# What it costs, said here because it is the one thing the carrier gives up:
-# CGO_ENABLED=0 means no -race on iron, measured. Concurrency is outside the
-# property, so nothing claimed is lost, but on that axis the iron is WEAKER than
-# CI and the artifact says so rather than letting a green read as more.
+# There is no daemon, no cluster and no TLS. The engine runs as a library,
+# so gate/build.sh and its certificates are not needed. The script needs
+# ssh and scp.
 #
-# No daemon, no cluster, no TLS. This gate runs the engine as a library: there is
-# no network, no client, no naylampd and no quorum to form, so it needs neither
-# gate/build.sh nor the certificates the other gates mint. It needs ssh and scp,
-# and nothing else off this machine.
-#
-# NAYLAMP_P1_LOCAL=1 runs the REHEARSAL instead: the hosts must be loopback,
-# three directories on this machine play the fleet, the binaries are native, and
-# the run banners both streams and names its artifact p1-local-<run id>, so its
-# output can never read as gate evidence. Its job is to debug this script before
-# the script costs VM time; the iron run is what seals, and this is never it.
+# NAYLAMP_P1_LOCAL=1 makes a rehearsal instead: three folders on this machine
+# play the hosts, the binaries are native, both streams say that it is a
+# rehearsal, and its output goes to p1-local-<run id>. It is for testing this
+# script before machines are rented.
 set -euo pipefail
 
 GATE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -38,20 +29,16 @@ source "${GATE_DIR}/common.sh"
 
 REPO_DIR="$(cd "${GATE_DIR}/.." && pwd)"
 
-# NAYLAMP_GATE_PRIVATE IS REQUIRED AND UNUSED HERE, and that is worth one line
-# rather than a workaround. common.sh demands it because the Phase 3 and Phase 4
-# gates wire a cluster over the private addresses; this gate never opens a socket.
-# Sourcing common.sh anyway is the right trade: the host table, the ssh options
-# and the two transfer helpers are shared, and duplicating them here would drift
-# the day one of them changes.
+# NAYLAMP_GATE_PRIVATE is not used here, because this gate opens no socket.
+# common.sh asks for it all the same, and sharing its table of hosts, ssh
+# options and copy helpers is worth that.
 
-# ---- the working directory on each host, and the deletion rule ---------------
+# ---- the folder on each host ----
 #
-# One directory per run, named from the run id, and nothing this gate writes ever
-# lands anywhere else. The removal in P1.hygiene is written against a literal
-# prefix with the run id appended inline, never against a bare variable, because
-# that pattern admits a day when the variable arrives empty and the deletion
-# lands on the home directory. RUN_ID is validated the moment it is built.
+# There is one folder per run, named after the run id, and nothing is written
+# anywhere else. Whatever removes it writes the prefix out and adds the run id,
+# and never uses a variable alone, because an empty one would leave the home
+# folder as the path.
 RUN_ID="$(date -u '+%Y%m%dT%H%M%SZ')-$$"
 case "${RUN_ID}" in
 	[0-9]*Z-[0-9]*) ;;
@@ -60,39 +47,32 @@ esac
 REMOTE_DIR="naylamp-p1-${RUN_ID}"
 
 OUT_LOCAL="${OUT_DIR}/p1-${RUN_ID}"
-# The red arm's copies live OUTSIDE the repository, under the system temp
-# directory, and the run id keeps two runs from colliding.
+# The mutated copies live outside the repository, in the temporary folder of the
+# system. The run id keeps two runs apart.
 MUT_ROOT="${TMPDIR:-/tmp}/naylamp-p1-mut-${RUN_ID}"
 DST_BIN="${OUT_DIR}/p1-dst.test"
 HNSW_BIN="${OUT_DIR}/p1-hnsw.test"
-# The native pair exists only so P1.pre can ask -test.list a question the
-# cross compiled pair cannot answer on this machine. Same source, same phase.
+# The native pair answers -test.list in P1.pre. The cross compiled one cannot
+# run on this machine.
 DST_NATIVE="${OUT_DIR}/p1-dst.native.test"
 HNSW_NATIVE="${OUT_DIR}/p1-hnsw.native.test"
 
-# ---- the localhost rehearsal, NAYLAMP_P1_LOCAL=1 -------------------------------
+# ---- the rehearsal, NAYLAMP_P1_LOCAL=1 ----
 #
-# THE REHEARSAL IS NOT THE GATE, and it is built so its output can never read as
-# the gate's evidence, the same question the red arm of common.sh answers for a
-# stub ssh. Three layers, and none of them asks anyone to remember anything:
+# The output of a rehearsal must not be taken for the one of the hosts:
 #
-#   1. The artifact's hosts line can never name the fleet: local mode refuses to
-#      run unless all three addresses are loopback.
-#   2. A banner on BOTH streams says what the run is, because stdout is the
-#      artifact stream and stderr is the console.
-#   3. The artifact directory names itself: p1-local-<run id>, never p1-<run id>.
+#   - it refuses to run unless the three addresses are loopback, so its list of
+#     hosts never names a real one
+#   - it says what it is on both streams
+#   - its folder is p1-local-<run id> and never p1-<run id>
 #
-# And a fourth by construction: the transport below never execs an ssh, so the
-# real fleet cannot be touched by this run at all.
+# It also never runs ssh, so it cannot touch a real host.
 #
-# What plays the host is three per-node directories under gate/out, each used as
-# HOME for its node, so the three-host structure (the upload, the sha256
-# comparison, the per-node outputs, hygiene's probes) runs the same code path as
-# iron. The binaries are the NATIVE build, because the cross pair cannot exec on
-# this machine. And the tree may be dirty: the rehearsal exists to debug the
-# script BEFORE it costs VM time, uncommitted work included, so P1.provenance
-# notes the dirty tree instead of failing it. The banner is what keeps that
-# relaxation from ever reading as a seal.
+# The hosts are three folders under gate/out, each one the HOME of its node, so
+# the uploads, the comparison of sha256, the outputs of each node and the
+# hygiene run the same code. The binaries are the native ones. The tree may have
+# changes that are not committed: P1.provenance notes them and does not fail,
+# because the rehearsal is for testing the script.
 if [ "${NAYLAMP_P1_LOCAL:-}" = 1 ]; then
 	for _n in "${NODE_IDS[@]}"; do
 		case "${HOSTS[$_n]}" in
@@ -117,8 +97,9 @@ SHIM
 			chmod +x "${LOCAL_FLEET}/bin/sha256sum"
 		fi
 	}
-	# The transport. Each node's HOME is its directory, so "~" lands inside the
-	# fleet; the shim dir rides on PATH because sha256sum does not exist here.
+	# The transport. The HOME of each node is its folder, so "~" lands inside
+	# it. The folder of the stand-ins goes first in PATH, because sha256sum may
+	# not exist here.
 	run_on() {
 		local n="$1"
 		shift
@@ -134,101 +115,70 @@ SHIM
 	echo "gate: rehearsal note, written BEFORE any figure and not after: this machine has 64 GB and 10 cores, and the fleet is Standard_B2pls_v2, 2 vCPU and 4 GiB, burstable. No wall-clock or memory figure of this run predicts the iron session, and the campaign's 226.3 MB of process, invisible here, is within budget there. Do not size the iron session from this artifact"
 fi
 
-# ---- budgets, and every one of them is a CEILING and not an estimate ---------
+# ---- time limits ----
 #
-# A loose test binary runs with its timeout DISABLED, so this gate writes every
-# one of them explicitly. A row that dies on the clock is not a red of its
-# clause, and TIMEOUT is a distinct outcome of the red arm for that reason.
+# Each one is a limit and not an estimate. A test binary run by hand has no
+# timeout, so every limit is given. A test that ends on its limit is a TIMEOUT,
+# which is not the same as a failed check.
 #
-# THE NUMBERS ARE CHOSEN MARGINS AND THE ARITHMETIC IS WRITTEN OUT, because a
-# budget that only shows its result cannot be argued with. All three start from a
-# laptop measurement scaled by the 3 to 5 the proposal fixes for these VMs, which
-# is a house rule and not a measurement, and then take a margin over the top of
-# that range. The full-length probe this gate demands before a sealing run is
-# what replaces the rule with a measurement.
-#
-#   sweep    328.3s on the laptop, archived on a43070b. Times 5 is 1642s.
-#            3600s is 2.19 times that. See the NOTE ON THE SWEEP FIGURE below.
-#   recall   the three points together, of which only the 50k one carries a
-#            figure: 162.603s on a quiet laptop. Times 5 is 813s, and the other
-#            two are cheap. 1800s is 2.21 times that.
-#   point    598.41s, the worst of five campaign runs. Times 5 is 2992s, which
-#            is the 50 min the proposal budgets per VM. 5400s is 1.81 times that.
-#
-# THE MARGINS ARE WIDE ON PURPOSE AND THE REASON IS THE SKU. B2pls_v2 is a burst
-# VM: a sweep that saturates a core for half an hour exhausts its credits and
-# drops to baseline, and the three hosts do not hold the same balance. Time enters
-# no verdict here, so a slow host costs wall clock and not a red.
+# They start from times on a laptop, 328 s for the sweep, 163 s for the recall
+# at 50,000 and 598 s for the point test, times five for a small virtual
+# machine, and leave about as much again. The machines work on burst credit and
+# slow down when it runs out, and no verdict depends on time.
 SWEEP_TIMEOUT=3600s
 RECALL_TIMEOUT=1800s
 POINT_TIMEOUT=5400s
 
-# Note on the sweep figure, and it is a defect of the design document that this
-# script found by having to pick a number. The 328.3s above is archived on
-# a43070b, and the same document carries a LATER measurement of the same work,
-# 186.87s to 188.08s with D1 in and 183.96s without, on 0e7066f. The two do not
-# share tree or toolchain, so neither supersedes the other by arithmetic, and the
-# ceiling is taken from the SLOWER of the two on purpose. It is noted in the
-# artifact so that nobody derives a per-VM estimate from a figure this gate is
-# only using as a ceiling.
+# The sweep has also been measured at 184 to 188 s. The slower figure is used,
+# because this is a limit.
 
-# Which host carries the red arm, and it is named because the design says it must
-# be and does not say which. Node 1 by default; the artifact records whichever
-# ran. The red arm attests ONE host, not three, and that is an exclusion.
+# The host that runs the mutations, node 1 by default. The output says which one
+# it was. The mutations run on one host and not on three.
 RED_NODE="${NAYLAMP_P1_RED_NODE:-1}"
 case " ${NODE_IDS[*]} " in
 	*" ${RED_NODE} "*) ;;
 	*) echo "gate: NAYLAMP_P1_RED_NODE=${RED_NODE} is not one of the node ids ${NODE_IDS[*]}" >&2; exit 2 ;;
 esac
 
-# ---- the anchored test selectors --------------------------------------------
+# ---- the tests that run, by exact name ----
 #
-# ANCHORED, and for two reasons and not one. The cost: unanchored, Recall matches
-# four tests and Scale matches five, among them cases that run for hours. And the
-# hygiene: this gate's whole claim that nothing writes a file on the hosts rests
-# on the three file-writing tests staying out of the selection, and they only
-# stay out while these are anchored. P1.pre proves each of them selects exactly
-# one test before any of them runs.
+# The names are closed on both ends. Without that, Recall matches four tests
+# and Scale five, and some of them take hours. Three others write files, and
+# hygiene relies on those not being selected. P1.pre checks that each pattern
+# selects one test.
 RUN_SWEEP='^TestDST_ManySeeds$'
 RUN_POINT='^TestPoint_TheThreeClausesTogetherByTheAPI$'
 RUN_R500='^TestHNSW_RecallVsBruteForce$'
 RUN_R5K='^TestHNSW_RecallAtScale$'
 RUN_R50K='^TestHNSW_RecallLargeScale$'
 
-# ---- the variables this gate refuses ----------------------------------------
+# ---- variables that are refused ----
 #
-# NAYLAMP_DST_SEEDS REPLACES THE COMPILED BUDGET OUTRIGHT and nothing in the tree
-# catches it: TestDST_ManySeeds accepts any integer above zero, so
-# NAYLAMP_DST_SEEDS=1 runs one seed and passes. Refusing it in the shell is the
-# ONLY defense, which is why it carries a negative arm of its own in P1.pre.
+# NAYLAMP_DST_SEEDS sets the number of seeds of TestDST_ManySeeds, which takes
+# any number above zero, so with 1 it would run one seed and pass. Only this
+# script refuses it, and P1.pre checks that the refusal works.
 #
-# It is refused on the host as well, and that is not belt and braces. GOFLAGS
-# cannot reach an already compiled binary, but this variable travels through the
-# environment exactly the same on the far side of an ssh, and a login profile on
-# a host is a place nobody looks.
-#
-# GOFLAGS stays on the list for the local side, where the binaries are built.
+# It is refused on the hosts too, because a login profile there could set it.
+# GOFLAGS cannot reach a binary that is already built. It is on the list for
+# this machine, where they are built.
 REFUSED_VARS="NAYLAMP_DST_SEEDS NAYLAMP_CLUSTER_SEED NAYLAMP_CLUSTER_SEEDS GOFLAGS"
 
-# ---- verdict registry, the shape omnibus.sh and servicehealth.sh use ---------
+# ---- registry of verdicts, as in omnibus.sh and servicehealth.sh ----
 VERDICTS=" "
 EXPECTED=""
 COMPLETED=0
-# WHAT THE SEAL NEEDS AND MUST NOT FETCH FOR ITSELF. phase_provenance already
-# reads the anchor and the uploaded pair. It kept them in locals, which would have
-# made the seal run git a second time and ask the hosts again, and a seal that
-# re-derives its own facts can disagree with the artifact it sits in. The globals
-# below hold them where the seal can read them.
+# What the seal needs is kept here by phase_provenance, so that the seal
+# does not ask git and the hosts again and cannot disagree with the output
+# it belongs to.
 PROV_HEAD=""
 PROV_DIRTY=""
 PROV_SHAS=""
 RUN_STARTED_AT="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
 SEALED_THIS_RUN=0
-# Written here is not the same as found here. SEALED_THIS_RUN is 1 when this run
-# writes the seal and also when there was one already. To finish a seal it has
-# to be known that this run wrote it: `p1.sh hygiene <run id>` points OUT_LOCAL
-# at the artifact of another run, and closing that one would replace its
-# nineteen verdicts with two.
+# SEALED_THIS_RUN is 1 when this run writes the seal and also when there was
+# one already. This one is 1 only when this run wrote it. `p1.sh hygiene <run
+# id>` works in the folder of another run, and finishing that seal would
+# replace its verdicts.
 SELLO_ESCRITO_AQUI=0
 CHECK_FAILED=0
 RUN_STARTED=0
@@ -241,11 +191,10 @@ fail() { echo "gate: FAIL $*" >&2; CHECK_FAILED=1; }
 stop() { echo "gate: STOP $*" >&2; exit 1; }
 
 record_verdict() { VERDICTS="${VERDICTS}$1=$2 "; }
-# PRECEDENCE IS fail, THEN none, THEN pass, and the middle one is not the shape
-# the other gates use. They have no way to record "did not run"; this one does,
-# because the seeded sweep aborts on the first violation and leaves its two
-# siblings unrun. An unrun check that a later line marks pass has to keep saying
-# unrun, so none wins over pass here and nowhere else.
+# A fail wins over a none, and a none over a pass. The other gates cannot
+# record that a check did not run. Here the sweep stops at the first
+# violation and leaves two checks without running, and a pass written later
+# must not hide that.
 verdict_of() {
 	case "${VERDICTS}" in
 		*" $1=fail "*) printf fail ;;
@@ -263,26 +212,10 @@ end_check() {
 	fi
 }
 
-# THE EMPTY LIST RETURNS FAILURE ONCE THE RUN HAS BEGUN, and the polarity is
-# the whole point. This guard used to return 0 for an empty EXPECTED, which is
-# right for a usage error and for the seals subcommand (neither has verdicts,
-# and neither must print NOT A SUCCESS) and wrong for everything else: EXPECTED
-# stays empty from the registry block above until the dispatch assigns it, and
-# mkdir, the exclusion banner and require_hosts_reachable all run in between. A
-# trapped signal landing in that window enters cleanup with an empty list, this
-# line returned 0, and the gate exited 0 having run no phase and sealed nothing.
-#
-# Measured on the twin in gate/omnibus.sh, whose registry block is the same
-# shape, with a stub ssh and a TERM to the script's own pid: rc=0, not one
-# "verdict" line, neither "all checks passed" nor "NOT A SUCCESS". A signal to
-# the process GROUP came out non-zero because ssh dies with it, which is why the
-# hole stayed invisible; a supervisor that signals the pid alone does not.
-#
-# RUN_STARTED is the distinction this needs and it already existed for it: the
-# seal and the teardown notice both consult it to tell a usage error from a run
-# that began. It is set after the seals subcommand has exited, so seals keeps
-# its silent zero. What this adds is a count against a length like any other,
-# only here the length is zero and the loop below is the one that never runs.
+# An empty EXPECTED passes only before the run begins: a wrong subcommand, or
+# `seals`, which gives no verdicts. After that it is a failure. EXPECTED is
+# empty until the dispatch at the end of this file, so a signal that arrived
+# before it would otherwise end the script with status 0 and no phase run.
 emit_final_verdict() {
 	if [ -z "${EXPECTED}" ]; then
 		[ "${RUN_STARTED}" -eq 0 ] && return 0
@@ -309,11 +242,9 @@ emit_final_verdict() {
 	return 1
 }
 
-# A CHECK THAT DID NOT RUN IS NOT GREEN, and this gate has a case the others do
-# not: the campaign aborts on four t.Fatalf that belong to no clause, so its five
-# verdicts can end up unrun while the process merely exits non zero. not_run
-# records them as such instead of as failures, so the artifact says which of the
-# two happened.
+# not_run records a check that did not run, which is neither a pass nor a fail.
+# The point test can stop on four errors that belong to no clause of the
+# property, and then its five verdicts did not run.
 not_run() {
 	local id
 	for id in "$@"; do
@@ -322,27 +253,17 @@ not_run() {
 	done
 }
 
-# ---- the seal, DEFER-074 -----------------------------------------------------
+# ---- the seal ----
 #
-# WHY THIS EXISTS. make clean keeps a directory under gate/out that carries a
-# file named SEALED, and until this change the only two seals in the tree were
-# written by hand. A defence that depends on somebody remembering is the same
-# shape as the alarm DEFER-073 has open: it holds until the first time nobody
-# remembers, and the loss is silent until someone goes to cite the artifact.
-# An iron artifact is the one material here that money cannot rebuild, because a
-# second run measures a different tree and answers a different question.
+# `make clean` keeps a folder under gate/out that holds a file named SEALED. The
+# output of a run on rented hosts cannot be made again without renting them, so
+# the script writes the seal by itself.
 #
-# THE PREDICATE IS NOT NEW. This script already separates an iron artifact,
-# p1-<run id>, from a rehearsal's, p1-local-<run id>, and the rehearsal guard
-# above swears never to create the first name. Everything below rests on that
-# and invents nothing.
+# Only p1-<run id> can get one. A rehearsal is p1-local-<run id>.
 is_iron_artifact() {
-	# $1 is a basename. Iron is p1-<stamp>-<pid>; the rehearsal's p1-local- prefix
-	# is excluded FIRST and on purpose. A seal must never be able to appear inside
-	# a rehearsal's output: the three layers above exist so a rehearsal can never
-	# read as gate evidence, and a seal is exactly the mark that says "keep this,
-	# it is evidence". Giving one to p1-local- would undo those layers from the
-	# inside, which is why the exclusion is a case arm and not a note.
+	# $1 is the name of the folder. The name of a rehearsal is ruled out
+	# first: a seal says that the output is worth keeping, and a rehearsal
+	# must not have one.
 	case "$1" in
 		p1-local-*) return 1 ;;
 		p1-[0-9]*Z-[0-9]*) return 0 ;;
@@ -350,36 +271,17 @@ is_iron_artifact() {
 	esac
 }
 
-# Idempotent by design. A standalone hygiene re-enters the directory of another
-# run with that run's id, and overwriting there would swap a full seal for a thin
-# one written by an invocation that never saw the phases.
-# THE RUNNING MARKER, piece five of DEFER-074, and this script is the one that
-# needed it FIRST. The incident of 2026-08-28 was a rehearsal of THIS file, killed
-# halfway through a 50k recall by a make clean that took gate/out out from under it;
-# the log of that death is still in the tree as
-# gate/out/ensayo-local-20260829T002319Z-21017-MATADO.log. The marker went into
-# gate/p2.sh on 2026-09-07 and left this one uncovered, which a reader measured with
-# grep -c RUNNING gate/p1.sh giving zero. That asymmetry is the wrong way round:
-# p1.sh is the script that runs the Phase 1 iron session, an hour and a half with
-# three machines billing, which is where a clean in flight costs most.
-#
-# THE PREDICATE IS THE PROCESS AND NOT THE FILE, and the Makefile is what asks. What
-# this pair owes it is a marker that carries the pid and disappears on the way out.
+# A file RUNNING in the folder of the output keeps `make clean` from removing it
+# while the run is alive. It holds the pid, because the Makefile looks at the
+# process and not only at the file, and it is removed at the end.
 escribe_running() {
-	# NOT INTO ANOTHER RUN'S ARTIFACT. A standalone hygiene rewrites RUN_ID from its
-	# argument and re-enters somebody else's directory, which seal_artifact's comment
-	# already states. Leaving a marker there is worse than leaving none: if that
-	# invocation dies on a -9, a dead pid sits inside a directory the guard NEVER
-	# sweeps, because its seal protects it, and make clean announces remains over
-	# something it does not touch, on every future run. A reader brought this on
-	# 2026-09-07.
+	# Not in the folder of another run. `p1.sh hygiene <run id>` works in it,
+	# and if that call were killed, its marker would stay in a sealed folder
+	# that `make clean` never removes, and would be reported from then on.
 	#
-	# THIS CLOSES ONE DOOR OF TWO, and saying otherwise would be the kind of claim
-	# this file exists to avoid. phase_hygiene seals while the run is alive, with the
-	# marker still in place, and retira_running does not fire until cleanup: a -9 in
-	# that window leaves seal and marker together just the same. The removal now runs
-	# AFTER the seal, which trades one face of that window for the other, and the
-	# trade is written down in cleanup rather than presented as a fix.
+	# A kill -9 between the seal and the end of this run still leaves both
+	# files. The marker is removed after the seal, so that there is no moment
+	# without either of them.
 	if [ -e "${OUT_LOCAL}/SEALED" ]; then
 		echo "gate: no RUNNING marker written: ${OUT_LOCAL} is a sealed artifact of another run" >&2
 		return 0
@@ -390,12 +292,8 @@ escribe_running() {
 }
 
 retira_running() {
-	# THIS SCRIPT NAMES ITS ARTIFACT TWO WAYS and the removal knows both, each
-	# written as a literal with the run id appended inline, never a bare root.
-	# Clause 23. Deriving the write from a variable and the removal from one literal
-	# is exactly the latent defect a reader measured in gate/p2.sh on 2026-09-07:
-	# the day the two names diverge the marker outlives the run. Here they cannot
-	# diverge silently, because anything that is neither name says so out loud.
+	# The folder has two forms of name, and each one is written out here with
+	# the run id added. Any other name is reported and nothing is removed.
 	case "${OUT_LOCAL}" in
 		"${OUT_DIR}/p1-${RUN_ID}")
 			[ -f "${OUT_DIR}/p1-${RUN_ID}/RUNNING" ] || return 0
@@ -415,29 +313,14 @@ seal_artifact() {
 	[ "${RUN_STARTED}" -eq 1 ] || return 0
 	is_iron_artifact "$(basename "${OUT_LOCAL}")" || return 0
 	[ -d "${OUT_LOCAL}" ] || return 0
-	# EMPTY MEANS NO SEAL, and this line is why. The nine directories the
-	# cleanup of 2026-08-27 swept by hand were empty: phases that write no raw
-	# output still mkdir their artifact. Sealing an empty directory would keep it
-	# forever and rebuild that pile with a marker on top.
+	# An empty folder gets no seal, because `make clean` would then keep it for
+	# good. Some phases make their folder and write nothing in it.
 	#
-	# AND THE RUNNING MARKER DOES NOT COUNT AS CONTENT. phase_hygiene seals while the
-	# run is still alive, so the marker is still there; counting it would let a run
-	# that wrote nothing else seal a directory whose only file then disappears at
-	# cleanup, leaving a SEALED EMPTY directory that no sweep can ever take.
-	#
-	# AND THE SAME DISCOUNT GOES IN EVERY OTHER PLACE THAT ASKS ABOUT EMPTINESS, and
-	# the count of those places was wrong twice. The first version of this change
-	# discounted the marker here alone; a reader measured what that costs, and the
-	# second version said THREE and fixed unsealed_iron_artifacts below and the seal
-	# guard in the Makefile. A second reader counted FOUR: phase_hygiene has its own
-	# emptiness test, and it was the one that mattered most, because it is the one
-	# that turns the mismatch into a RED verdict. With any of them out of step, a
-	# directory whose sole file is RUNNING is empty to one and full to another, so
-	# P1.hygiene goes red over a directory the very same invocation created and the
-	# make clean its message names refuses to take it. Neither sealable nor
-	# cleanable, which is the state the empty exception exists to prevent. The FOUR
-	# ask the same question now, and the way to keep it that way is to grep for
-	# `ls -A` before adding a fifth.
+	# RUNNING does not count as content. phase_hygiene writes the seal while the
+	# run is alive, so the marker is there, and it goes away at the end. Every
+	# place that asks whether a folder is empty has to leave it out: here,
+	# unsealed_iron_artifacts, phase_hygiene and the Makefile. If they did not
+	# agree, a folder with only that file could be neither sealed nor removed.
 	[ -n "$(ls -A "${OUT_LOCAL}" 2>/dev/null | grep -vx RUNNING)" ] || return 0
 	[ -e "${OUT_LOCAL}/SEALED" ] && { SEALED_THIS_RUN=1; return 0; }
 	{
@@ -468,18 +351,13 @@ seal_artifact() {
 	note "sealed the artifact: ${OUT_LOCAL}/SEALED"
 }
 
-# The seal is finished in cleanup. phase_hygiene writes it while the run is
-# alive, before P1.hygiene gives its own verdict, and seal_artifact does not
-# write it again. Left like that, a complete run would show 19 expected verdicts
-# and 18 given, the same as one that was killed there. Finished here, both
-# counts agree in a complete run and a killed one is short.
-#
-# The window is still there: a `kill -9` between the seal and the exit trap
-# leaves the seal unfinished, with the RUNNING marker beside it. What changes is
-# that the artifact shows it.
+# The seal is finished in cleanup. phase_hygiene writes it before P1.hygiene has
+# its own verdict, so a complete run would show one verdict less than it
+# expected, the same as one that was killed there. Finished here, a complete run
+# has both counts equal and a killed one is short.
 completa_el_sello() {
-	# The flag that says this run wrote the seal, not SEALED_THIS_RUN, for the
-	# reason given where both are set.
+	# Only when this run wrote it. SEALED_THIS_RUN is also 1 for a seal that was
+	# already there.
 	[ "${SELLO_ESCRITO_AQUI}" -eq 1 ] || return 0
 	[ -f "${OUT_LOCAL}/SEALED" ] || return 0
 	# One form of name only. A rehearsal never gets here, because seal_artifact
@@ -521,26 +399,22 @@ completa_el_sello() {
 			esac
 		done < "${OUT_DIR}/p1-${RUN_ID}/SEALED"
 	} > "${OUT_DIR}/p1-${RUN_ID}/SEALED.a-medias"
-	# A seal with no line `verdicts:` is not finished in silence: it is left as
-	# it was, and a message says so.
+	# A seal with no line `verdicts:` is left as it was, and a message says so.
 	#
-	# The order of these questions matters. First, whether the new file was
-	# written at all: with a folder that cannot be written the loop does not
-	# run, and to ask for the verdicts first would blame the seal. Then,
-	# what it holds, and last, whether it agrees. The line `expected:` has
-	# to come out byte for byte the same, because the subcommand seals
-	# compares it between two seals.
+	# The order matters. First, whether the new file was written at all: with a
+	# folder that cannot be written the loop does not run, and asking for the
+	# verdicts first would blame the seal. Then what it holds, and last whether
+	# it agrees. The line `expected:` has to stay byte for byte the same,
+	# because `seals` compares it between two seals.
 	if [ ! -s "${OUT_DIR}/p1-${RUN_ID}/SEALED.a-medias" ]; then
-		# This branch leaves a seal that looks like one of an older version,
-		# which did not close its seals. It cannot be noted in the seal, because
-		# what fails here is writing beside it. The seal stays as it was and no
-		# SEALED.a-medias is left; row 12 of gate/sello-test.sh checks both.
+		# The seal stays as it was, with no line `closed:`, and no
+		# SEALED.a-medias is left. Row 12 of gate/sello-test.sh checks both.
 		rm -f -- "${OUT_DIR}/p1-${RUN_ID}/SEALED.a-medias"
 		echo "gate: the seal could not be completed; it keeps the verdicts phase_hygiene wrote" >&2
 		echo "gate: nothing could be written beside it, so that seal now looks like one from a version that did not finish its seals, and there is no way to say otherwise from inside a directory that cannot be written" >&2
 	elif [ "${vistas}" -eq 0 ]; then
-		# No line `verdicts:`, so there is nothing to finish. Row 13
-		# of gate/sello-test.sh.
+		# No line `verdicts:`, so there is nothing to finish. Row 13 of
+		# gate/sello-test.sh.
 		rm -f -- "${OUT_DIR}/p1-${RUN_ID}/SEALED.a-medias"
 		echo "gate: the seal has no verdicts line, so it was left exactly as it was and carries no closed line" >&2
 	elif [ "$(grep -m1 '^expected:' "${OUT_DIR}/p1-${RUN_ID}/SEALED.a-medias" 2>/dev/null)" = "${esperada}" ] \
@@ -553,28 +427,15 @@ completa_el_sello() {
 	fi
 }
 
-# The half of the hygiene claim that faces THIS machine. phase_hygiene already
-# asserts that nothing was left on the hosts; without this, nothing asserts that
-# what the run produced here survives the next make clean. It runs after the
-# seal, so a run checks its OWN seal: break seal_artifact and the run goes red
-# here, in the same invocation, instead of the evidence going missing months
-# later when somebody reaches for it.
+# unsealed_iron_artifacts looks for outputs that the next `make clean` would
+# remove. phase_hygiene checks the hosts, and this checks this machine. It runs
+# after the seal, so a run checks its own.
 #
-# IT PRINTS THE COUNT OF IRON ARTIFACTS IT VISITED, then the unsealed ones, and
-# the count is not decoration. Without it both callers said "every iron artifact
-# under gate/out carries its seal" after visiting NONE, which is an exhaustive
-# claim over the empty set that reads exactly like the real one. Seen live: this
-# gate's own seals subcommand over an empty gate/out printed that line. It comes
-# back through the output and not through a global because both callers read it
-# in a command substitution, which runs in a subshell where a global assignment
-# would not survive.
-#
-# The callers turn the count into a sentence, because zero means a different
-# thing to each: for the seals subcommand it is a clean tree with nothing to
-# say, and inside P1.hygiene it is a phase that must not claim what it did not
-# look at. Neither treats it as a failure. A local rehearsal writes p1-local-*
-# directories, which is_iron_artifact excludes on purpose, so zero is the normal
-# and correct answer there.
+# It prints how many outputs it looked at and then the ones without a seal. The
+# number lets the caller say something true when there were none: "all of them
+# are sealed" over an empty folder would read as the real thing. It comes
+# through the output because the callers use a command substitution, where a
+# variable would be lost. A rehearsal is not counted.
 unsealed_iron_artifacts() {
 	local d b out="" seen=0
 	if [ -d "${OUT_DIR}" ]; then
@@ -582,15 +443,7 @@ unsealed_iron_artifacts() {
 			[ -d "${d}" ] || continue
 			b="$(basename "${d}")"
 			is_iron_artifact "${b}" || continue
-			# THE SAME PREDICATE seal_artifact USES, and discounting the marker here
-			# too is what keeps the trap shut. Change one of the places that ask
-			# about emptiness and not the rest, which is what the first version of
-			# this change did on 2026-09-07, and a directory whose only file is
-			# RUNNING lands in an impossible state: seal_artifact calls it empty and
-			# will not seal it, this function calls it full and reports it unsealed,
-			# and the make clean its message names will not take it either, because
-			# that guard reads the same way. Neither sealable nor cleanable, which is
-			# exactly what the empty exception exists to prevent.
+			# RUNNING is left out, as in seal_artifact.
 			[ -n "$(ls -A "${d}" 2>/dev/null | grep -vx RUNNING)" ] || continue
 			seen=$((seen + 1))
 			[ -e "${d}/SEALED" ] && continue
@@ -603,20 +456,12 @@ unsealed_iron_artifacts() {
 cleanup() {
 	local rc=$?
 	set +e
-	# THE MARKER GOES LAST AND NOT FIRST, and the reason the first version gave did
-	# not discriminate: "a sealed artifact must not carry a RUNNING file" is satisfied
-	# either way, because cleanup is the last thing that runs. What does discriminate
-	# is the window. Between the removal and seal_artifact the artifact carries
-	# neither guard, no live marker and no seal yet, and a sweep landing there takes
-	# it. Today that window is three echoes wide, which a reader measured; the day
-	# cleanup grows, and on iron it will, it stops being free. So the removal waits
-	# until the seal is written.
+	# The marker goes last. Between removing it and writing the seal the folder
+	# would have neither, and a `make clean` could remove it.
 	if [ "${HOSTS_REACHABLE}" -eq 1 ] && [ "${UPLOADED}" -eq 1 ]; then
 		echo "gate: the run is ending with material still on the hosts; P1.hygiene is what removes it and it did not complete" >&2
-		# The printed command carries the prefix LITERAL and the run id appended,
-		# never a bare variable, for the same reason the real removal does: this
-		# line is meant to be pasted, and a pasted rm whose variable arrives empty
-		# lands on the home directory.
+		# The command that is printed has the prefix written out and the run id
+		# added, as the real one does, because it is meant to be pasted.
 		echo "gate: remove it by hand with: for h in \$(echo \${NAYLAMP_GATE_HOSTS} | tr , ' '); do ssh -i \${NAYLAMP_GATE_KEY} \${NAYLAMP_GATE_USER:-ubuntu}@\$h 'rm -rf ~/naylamp-p1-${RUN_ID}'; done" >&2
 		echo "gate: and on this machine: rm -rf ${TMPDIR:-/tmp}/naylamp-p1-mut-${RUN_ID}" >&2
 		if [ "${NAYLAMP_P1_LOCAL:-}" = 1 ]; then
@@ -625,11 +470,9 @@ cleanup() {
 	elif [ "${RUN_STARTED}" -eq 1 ] && [ "${HOSTS_REACHABLE}" -eq 0 ]; then
 		echo "gate: no host was ever confirmed reachable, so nothing was uploaded and there is nothing to remove" >&2
 	fi
-	# THE FALLBACK SEAL, and it is a fallback and not the place the seal belongs.
-	# phase_hygiene seals first, so that the run can check its own seal while it
-	# is still alive and can go red. This catches the runs that never reach
-	# hygiene: every subcommand other than all and hygiene, plus any abort. Sealing
-	# here too is why a run that dies mid-phase keeps what it managed to write.
+	# phase_hygiene writes the seal first, so that the run can check it.
+	# This one is for the runs that do not get that far, so that they keep
+	# what they wrote.
 	seal_artifact
 	completa_el_sello
 	retira_running
@@ -640,7 +483,7 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-# ---- host helpers ------------------------------------------------------------
+# ---- the hosts ----
 
 require_hosts_reachable() {
 	local n rc=0 unreachable=""
@@ -666,11 +509,9 @@ require_hosts_reachable() {
 
 # run_test <node> <remote binary name> <selector> <timeout> <extra args...>
 #
-# Both streams are captured, and that is not tidiness. PASS goes to stdout while
-# "testing: warning: no tests to run" and "panic: test timed out" go to stderr,
-# so an artifact built from stdout alone makes the two silent failure modes
-# invisible. The remote side refuses the sweep variables before it execs
-# anything, which is the second half of the defense P1.pre proves locally.
+# Both streams are kept. PASS goes to stdout, while "testing: warning: no tests
+# to run" and "panic: test timed out" go to stderr. The variables of the sweep
+# are refused on the host before the binary runs.
 run_test() {
 	local n="$1" bin="$2" sel="$3" tmo="$4"
 	shift 4
@@ -679,50 +520,23 @@ run_test() {
 	done && ./${bin} -test.run '${sel}' -test.v -test.timeout ${tmo} $*" 2>&1
 }
 
-# refused_on_host <file>: true when the far side refused because one of the sweep
-# variables is set in that host's own environment. It is this gate's own guard
-# firing, not a red of any clause, and reading it as one would put a false red in
-# a sealing artifact. The first version recognised it in one of the four places
-# that call run_test.
+# refused_on_host <file>: whether the host refused to run because one of those
+# variables is set there. That is this gate working, and not a failed check.
 refused_on_host() {
 	grep -q 'is set on this host and can decide the size of the sweep' "$1"
 }
 
-# ---- the failure patterns, defined ONCE and read by both paths --------------
+# ---- the texts of the failures, in one table ----
 #
-# THE GATE'S OWN DETECTOR AND THE RED ARM'S EXPECTATION READ THE SAME TABLE, and
-# that is the whole reason this function exists rather than the patterns sitting
-# where each is used. On 25 August 2026 they were two: the detector in the
-# campaign phase anchored its alternatives directly behind the label and could
-# not match a single shape failure, while row 5 of the red arm used a different
-# expression that could. Two regexes in one file, one output, opposite verdicts.
+# The checks and the mutations read the same table. If each had its own
+# patterns, a wrong one in the checks would not show, because the mutation would
+# still be found with the other.
 #
-# AND THE REASON IT WAS INVISIBLE IS THE ONE WORTH WRITING DOWN: the red arm was
-# scoring with a pattern the gate did not use, so it went green over a detector
-# that was broken. A red arm that does not exercise EXACTLY the path it defends
-# proves nothing about that path, and when it shares the fault it confirms it.
-# Unifying is what makes the arm exercise the same object as the gate.
-#
-# UNIFYING ALONE WOULD NOT BE ENOUGH, so P1.pre carries a control that runs this
-# table against a fixture of eighteen lines. Without it a wrong entry here would
-# be wrong in both paths at once and the arm would go green again, which is the
-# same defect one level up.
-#
-# THIS COMMENT USED TO SAY "real failure lines taken from measured mutant
-# output", flatly and of the whole fixture, and that said more than the object
-# sustains. Measured on 3 September 2026 against every raw file archived under
-# gate/out, 134 files and 3797444 lines, with two predicates, exact string and
-# then shape with every number free to vary: four rows match exactly, three
-# match only in shape because they carry a clock, and eleven match nothing. One
-# of those eleven is synthetic on purpose, the no-pattern verdict, which leaves
-# TEN rows that are not re-derivable from anything this repository or its
-# archive contains. The structural reason is plain: this gate carries five
-# mutations and none of them turns P1.point.reach, P1.point.exact,
-# P1.point.ledger or P1.point.query red, so their rows cannot be the output of
-# anything runnable here. That is DEFER-086. It does not weaken the control,
-# which is green and whose patterns match: what the control proves is that a
-# pattern matches a SHAPE, and a composed shape serves for that, as long as it
-# is not sold as a measurement.
+# A wrong entry would then be wrong for both, so P1.pre runs the table over
+# eighteen lines with a known verdict. Some of them come from the output of real
+# mutations and most are written after the messages of the tests, because no
+# mutation here turns every check red. What this shows is that each pattern
+# matches the form of its message.
 failure_re() {
 	case "$1" in
 		P1.exact|P1.point.exact)   printf 'index set mismatch' ;;
@@ -731,35 +545,28 @@ failure_re() {
 		P1.point.shape)            printf '(returned [0-9]+ ids, want|id [0-9]+ returned more than once|id [0-9]+ was returned but is not live|queries failed the shape check|degenerate query at k=[0-9]+ (failed|over))' ;;
 		P1.point.floor)            printf 'recall@[0-9]+ = [0-9.]+ at [0-9]+ live, want' ;;
 		P1.point.query)            printf 'query [0-9]+ failed' ;;
-		# A name with no entry must never quietly match nothing, because that is
-		# a silent green. It gets a pattern that cannot occur, and the control in
-		# P1.pre is what turns that into a loud failure.
+		# A name without an entry must not match nothing in silence. It gets a
+		# pattern that cannot occur, and the control in P1.pre fails on it.
 		*)                         printf '__no_pattern_for_this_verdict__' ;;
 	esac
 }
 
-# ---- output guards -----------------------------------------------------------
+# ---- reading the output ----
 #
-# Three different things, and the design document treats them as one rule, which
-# is a defect this script found by having to implement them.
+# The sweep: its line with the number of seeds comes from t.Logf, which is
+# printed for a passing test only with -test.v. The line has to be there, and
+# the number has to be the one in the source.
 #
-# Counting the sweep. The budget line is a t.Logf, and a loose binary keeps a
-# passing test's t.Logf output to itself, so -test.v is not optional. The gate
-# demands the line and demands the number in it match what the source declares.
+# The recall: a -test.run that matches nothing exits 0, like a test that passed.
+# So the line with the recall has to be there and be above the floor.
 #
-# Counting the recall. A -test.run that matches nothing exits zero, so a test
-# that never ran and a test that passed produce the same status. The gate demands
-# the recall line exist and parse above the floor.
-#
-# AND THE FOUR RECALL LINES ARE FOUR DIFFERENT FORMATS, which the design calls
-# one rule. They are, in the tree as it stands:
+# There are four forms of that line:
 #   recall@%d over %d queries = %.3f
 #   recall@%d at scale (n=%d, dim=%d, %d queries) = %.3f
 #   recall@%d at LARGE scale (n=%d, dim=%d, %d queries) = %.3f
 #   P1.point.floor: recall@%d = %.4f over %d queries at %d live, floor %.2f
-# recall_value below takes the LAST number on the matched line for the first
-# three and the number after the equals for the fourth, rather than pretending
-# one pattern covers all four.
+# recall_value takes the last number of the first three, and the one after the
+# equals sign of the fourth.
 
 sweep_seeds_in_output() {
 	sed -n 's/.*all \([0-9][0-9]*\) seeds passed .*/\1/p' "$1" | tail -1
@@ -772,11 +579,9 @@ recall_value() {
 			sed -n 's/.*P1\.point\.floor: recall@[0-9]* = \([0-9.][0-9.]*\) over .*/\1/p' "$1" 2>/dev/null | tail -1
 			;;
 		*)
-			# THE || true IS LOAD BEARING. Without it grep exits 1 when the anchor
-			# is absent, pipefail carries that out of the function, and the caller
-			# assigns it inside an if BODY where errexit is still armed, so the
-			# gate DIES on the one case the guard exists to report: a recall line
-			# that never printed.
+			# Without `|| true`, a line that is missing would make grep exit 1,
+			# and with pipefail and set -e the script would end here, in the
+			# very case this has to report.
 			{ grep -F "$2" "$1" 2>/dev/null || true; } | sed -n 's/.*= \([0-9.][0-9.]*\)[[:space:]]*$/\1/p' | tail -1
 			;;
 	esac
@@ -788,16 +593,11 @@ above_floor() {
 	awk -v v="$1" -v f="$2" 'BEGIN { exit !(v + 0 >= f + 0) }'
 }
 
-# ---- source anchors ----------------------------------------------------------
+# ---- numbers read from the source ----
 #
-# The declared budget is read out of the source, never restated here, so the two
-# cannot drift. The sweep is anchored BY FUNCTION, which is the rule this house
-# fixed after line anchors rotted twice.
-#
-# The campaign's constants cannot be, and that is a small mismatch with the
-# design, which says "anchoring by function" for both. They are package level
-# consts in engine/dst/point_test.go, outside any function, so they are anchored
-# by NAME inside a bounded const block instead. Written down rather than glossed.
+# They are read and not repeated here. The number of seeds is looked for inside
+# its function. The constants of the point test are outside any function, so
+# they are looked for by name inside their const block.
 declared_seeds() {
 	awk '/^func /{f=0} /^func TestDST_ManySeeds\(/{f=1} f && /^[[:space:]]*numSeeds := [0-9]+$/{print $3; exit}' \
 		"${REPO_DIR}/engine/dst/dst_test.go" 2>/dev/null || true
@@ -839,8 +639,8 @@ phase_pre() {
 		fail "P1.pre: the campaign constants could not be read out of engine/dst/point_test.go, so this run cannot state the size of the point it seals"
 	fi
 
-	# -test.list over each selector, on the LOCAL binaries, before anything is
-	# uploaded. Each must select exactly one.
+	# Each selector has to select one test. This asks the local binaries, before
+	# anything is uploaded.
 	local sel bin n
 	for sel in "${RUN_SWEEP}:${DST_NATIVE}" "${RUN_POINT}:${DST_NATIVE}" \
 		"${RUN_R500}:${HNSW_NATIVE}" "${RUN_R5K}:${HNSW_NATIVE}" "${RUN_R50K}:${HNSW_NATIVE}"; do
@@ -854,20 +654,12 @@ phase_pre() {
 		fi
 	done
 
-	# ---- control of the instrument, before anything is asked of it -----------
+	# ---- the list itself ----
 	#
-	# A COUNT OF ZERO IS AMBIGUOUS AND THAT AMBIGUITY WAS A REAL DEFECT. The five
-	# checks below read a count out of list_local, and negative arm 2 expects that
-	# count to be zero. When the binary could not execute at all, every call
-	# returned zero: the five checks failed and the arm PASSED, so the arm written
-	# to prove the check is not vacuous was certifying a dead instrument. The arm
-	# cannot catch that on its own, because it runs the same function through the
-	# same path and shares its fault by construction.
-	#
-	# What separates the two is a demand for a NONZERO answer through that same
-	# path. A selector matching everything must select many; a dead binary returns
-	# zero here as well, and then this line names the instrument instead of
-	# leaving five selector failures and one green arm to be read the wrong way.
+	# The checks above count tests, and the second negative check below expects
+	# a count of zero. A binary that cannot run also gives zero. So here a
+	# selector that matches everything has to give more than one, and if it does
+	# not, the binary is what is wrong.
 	local alive
 	alive="$(list_local "${DST_NATIVE}" '.')"
 	if [ "${alive}" -gt 1 ]; then
@@ -876,29 +668,17 @@ phase_pre() {
 		fail "P1.pre: the listing instrument returned ${alive} for a selector that matches everything, so it is DEAD and every count below is meaningless, including the zero that negative arm 2 expects"
 	fi
 
-	# ---- control of the failure table, row by row against its expected verdict ----
+	# ---- the table of failures, line by line ----
 	#
-	# UNIFYING THE PATTERNS CLOSES ONE HOLE AND OPENS A SMALLER ONE, so this is
-	# what closes that. With the gate and the red arm reading one table, a wrong
-	# entry is wrong in BOTH at once and the arm goes green over it again, which is
-	# the same defect one level up. The fixture below is PART measured and PART
-	# composed, and this sentence says which because it used to open with "the
-	# fixture below is real output" and then qualify, which reads as a warrant for
-	# all eighteen rows. Of the first three, two are in the archive verbatim and
-	# P1.exact is not, all three from mutants run on 168a4b9 on 25 August 2026,
-	# older than anything sealed here. The rest are the forms point_test.go emits,
-	# COMPOSED from those forms and not captured from a run: ten of the eighteen
-	# rows match nothing archived, in shape or in text, and no mutation this gate
-	# carries can produce them. See the note on failure_re and DEFER-086. The last
-	# three are GREEN lines that must NOT match. The floor pair is the one that
-	# matters, since its passing line and its failing line differ only in
-	# "over ... floor" against "at ... want".
+	# The checks and the mutations share the table, so a wrong entry would be
+	# wrong in both. Each line below has the verdict it must get. A few come
+	# from the output of mutations and the rest are written after the
+	# messages of point_test.go. The last three are lines of a passing run
+	# and must not match. The two of the floor differ only in "over ...
+	# floor" and "at ... want".
 	#
-	# THE file:line PREFIX IS DELIBERATELY ABSENT FROM THESE LINES. The patterns
-	# never look at it, so carrying it would pin this control to line numbers that
-	# rot the next time anyone edits the test, which is the anchoring this house
-	# gave up after line anchors rotted twice. What the fixture holds is what the
-	# patterns actually see: the label and the message.
+	# The lines carry no file name or line number. The patterns do not look at
+	# them, and they change with every edit of the test.
 	local line lbl want got bad=0
 	while IFS='|' read -r lbl want line; do
 		[ -z "${lbl}" ] && continue
@@ -928,18 +708,13 @@ P1.point.reach|no|    P1.point.reach: swept 50000 live ids, 20.95s
 P1.nosuchverdict|no|    anything at all
 FIXTURE
 	if [ "${bad}" -eq 0 ]; then
-		# The wording carries DEFER-086 and is deliberate: this line goes INSIDE a
-		# sealed artifact, and "every real failure line" claimed the fixture rows
-		# were captured output when ten of the eighteen are composed shapes that no
-		# mutation here can produce. What the control proves is the verdict per row,
-		# so that is what it now says. A gate that exists to keep false statements
-		# out of sealed artifacts does not get to make one in its own pass line.
+		# Not every line of the table is captured output, so the message speaks
+		# of lines and not of real failures.
 		pass "P1.pre: the failure table gives the expected verdict on every fixture row, matching each failing shape and none of the green lines"
 	fi
 
-	# ---- negative arm 1: the refusal bites ----------------------------------
-	# A guard that is never seen to fire is a guard nobody has tested. This runs
-	# the same refusal in a subshell with the variable set and demands it stop.
+	# ---- negative check 1: the refusal works ----
+	# The same loop runs in a subshell with the variable set, and has to stop.
 	if ( NAYLAMP_DST_SEEDS=1 bash -c '
 		for v in '"${REFUSED_VARS}"'; do
 			if [ -n "${!v:-}" ]; then exit 1; fi
@@ -950,22 +725,17 @@ FIXTURE
 		pass "P1.pre: negative arm 1 bites, the refusal fires when NAYLAMP_DST_SEEDS is set"
 	fi
 
-	# ---- negative arm 2: -test.list bites -----------------------------------
-	# A selector that matches nothing must select nothing. Without this, the
-	# check above could be passing because -test.list always prints something.
+	# ---- negative check 2: -test.list works ----
+	# A selector that matches nothing has to give zero. Otherwise the check
+	# above could pass because -test.list always prints something.
 	n="$(list_local "${DST_NATIVE}" '^TestThisNameDoesNotExistInThisTree$')"
 	if [ "${n}" != 0 ]; then
 		fail "P1.pre: NEGATIVE ARM 2 SURVIVED. A selector matching no test reported ${n}, so the -test.list check above proves nothing"
 	elif [ "${alive}" -gt 1 ]; then
 		pass "P1.pre: negative arm 2 bites, a selector that matches nothing selects nothing while one that matches everything selects ${alive}"
 	else
-		# THE ARM REFUSES TO CLAIM ANYTHING WHEN THE INSTRUMENT IS DEAD, and this
-		# is the half that the control above cannot supply on its own. This arm
-		# runs the same function through the same path as the checks it certifies,
-		# so it shares their faults by construction and cannot detect them. What it
-		# CAN do is decline to speak: with a dead instrument its zero means nothing
-		# and saying PASS would be the arm confirming the very breakage it exists
-		# to rule out. Measured on 25 August 2026, that is exactly what it did.
+		# With a binary that cannot run, a zero here says nothing, so this check
+		# does not pass.
 		fail "P1.pre: negative arm 2 is NOT ATTESTING anything. Its zero is indistinguishable from the zero a dead instrument returns, and the control above says the instrument is dead"
 	fi
 
@@ -973,28 +743,18 @@ FIXTURE
 	[ "$(verdict_of P1.pre)" = pass ] || stop "P1.pre failed; it gates the whole run and nothing was uploaded"
 }
 
-# list_local <binary> <selector>: how many tests that selector picks.
-#
-# THE BINARY HAS TO BE A NATIVE ONE AND THAT COST A REAL DEFECT. The first
-# version of this gate listed against the linux/arm64 binaries it had just cross
-# compiled, on a darwin control machine that cannot exec an ELF. The exec failed,
-# 2>/dev/null ate the message, grep -c printed 0 and the || true erased the
-# status, so every selector reported zero, all five checks failed and P1.pre
-# could never open. Worse, negative arm 2 passed through the same fault, so the
-# arm that exists to prove the check is not vacuous was itself certifying a
-# broken one. Both binaries are therefore built twice, native for the listing and
-# cross for the hosts, out of the same source in the same phase.
+# list_local <binary> <selector>: how many tests that selector picks. The binary
+# has to be a native one. The ones for the hosts cannot run on this machine, and
+# every count would be zero.
 list_local() {
 	local n
 	n="$("$1" -test.list "$2" 2>/dev/null | grep -cE '^Test')" || n=0
 	printf '%s' "${n}"
 }
 
-# list_remote <node> <remote binary> <selector>: the same question asked of the
-# binary that is actually going to run. P1.pre asks it of the native build, which
-# shares the source and not the bytes; this asks it of the uploaded one, so the
-# claim that the selectors are anchored covers the object the gate runs and not
-# only its sibling.
+# list_remote <node> <remote binary> <selector>: the same question to the binary
+# that is going to run. P1.pre asks the native one, which has the same source
+# and not the same bytes.
 list_remote() {
 	local n
 	n="$(run_on "$1" "cd ~/${REMOTE_DIR} && ./$2 -test.list '$3' 2>/dev/null | grep -cE '^Test'" 2>/dev/null)" || n=0
@@ -1007,28 +767,10 @@ phase_provenance() {
 	note "P1.provenance: the tree this run is anchored to, and the fleet it ran on"
 	begin_check
 
-	# DEFER-041 asks every directed gate to print its own anchor and clock rather
-	# than leave it to whoever archives the artifact. This is that line.
-	# BOTH READS CATCH THEIR STATUS, and this is TWO lines and not one on
-	# purpose. The register's census of this class only listed the second, the
-	# one with the pipeline, because that is what its predicate looked for; the
-	# line above it dies first and with the same codes, since a substitution
-	# whose single command fails takes that status just as a pipeline does.
-	# Measured with REPO_DIR pointing outside a repository: rc=128 on the first,
-	# and rc=127 with git broken. Fixing only the second would have left the
-	# phase dying one line earlier, which reads exactly the same from outside.
-	#
-	# And a provenance that cannot be read is not a provenance of an unknown
-	# tree: it is a phase that cannot attest what it exists to attest, so it
-	# STOPS the run rather than carrying an empty HEAD into the artifact.
-	#
-	# The stop is what makes this correct, and the first version of this fix did
-	# not have it: it registered the verdict and returned, which skipped the
-	# stop at the tail of this function and let the run walk on. Fired on p1.sh
-	# sweep with git broken: the run reached phase_sweep with nothing uploaded,
-	# failed its three clause verdicts, and never named provenance in the final
-	# summary, because emit_final_verdict only walks EXPECTED and the sweep arm
-	# does not list it. The failure was invisible and the sweep took the blame.
+	# The commit and the time of this run. Both reads of git keep their status.
+	# With set -e a git that fails would end the script here without saying why.
+	# A run that cannot say which tree it ran stops, so that an empty commit
+	# does not reach the output.
 	local sha dirty rc
 	sha="$(cd "${REPO_DIR}" && git rev-parse HEAD)" && rc=0 || rc=$?
 	if [ "${rc}" -ne 0 ]; then
@@ -1057,14 +799,10 @@ phase_provenance() {
 		pass "P1.provenance: the tree is clean at ${sha}"
 	fi
 
-	# THE HOST KEY ALARM IS GONE ON THIS MACHINE and the artifact says so rather
-	# than letting the fleet anchor read as more than it is. ~/.ssh/known_hosts
-	# held the July host keys; it no longer exists, and SSH_OPTS uses
-	# StrictHostKeyChecking=accept-new, which accepts an unknown key and only
-	# rejects a CHANGED one. With no stored keys, "the address answers but the
-	# machine behind it is not the same" cannot fire. What remains is that the
-	# private key authenticates, which proves the host carries its public half
-	# and is weaker than a matching host key.
+	# SSH_OPTS accepts a host key it has not seen and refuses one that changed.
+	# Without a known_hosts file no key is known, so a different machine behind
+	# the same address would not be noticed. That the private key is accepted
+	# still shows that the host has its public half.
 	if [ -s "${HOME}/.ssh/known_hosts" ]; then
 		note "P1.provenance: ~/.ssh/known_hosts exists, so a changed host key would be rejected"
 	else
@@ -1083,10 +821,7 @@ phase_provenance() {
 		if [ -z "${first}" ]; then first="${d}"; elif [ "${d}" != "${first}" ]; then same=0; fi
 	done
 	PROV_SHAS="${first}"
-	# And the selectors are asked again, of the binaries that are actually going to
-	# run. P1.pre asked a native build that shares the source; this asks the
-	# uploaded object, so the anchoring claim covers what the gate runs and not
-	# only its sibling.
+	# The selectors again, now with the binaries that are going to run.
 	local k
 	for k in "${RUN_SWEEP}:p1-dst.test" "${RUN_POINT}:p1-dst.test" \
 		"${RUN_R500}:p1-hnsw.test" "${RUN_R5K}:p1-hnsw.test" "${RUN_R50K}:p1-hnsw.test"; do
@@ -1104,12 +839,9 @@ phase_provenance() {
 		fail "P1.provenance: the three hosts do not carry the same binaries, so nothing below compares like with like"
 	fi
 
-	# What the three-host agreement can and cannot see, said before any verdict
-	# uses it. Three hosts of one SKU running an identical static binary over a
-	# seeded, single threaded workload return the same number BY CONSTRUCTION.
-	# The agreement can fire on broken hardware or on a different binary, and the
-	# second is what the sha256 above already covers. It is not evidence of
-	# anything about provisioning.
+	# The three hosts run the same binary over the same seeds in one thread, so
+	# they must give the same numbers. A difference means a broken machine or
+	# another binary, and the second is already covered by the sha256.
 	note "P1.provenance: the three-host agreement below can only fire on broken hardware or on a differing binary, and the sha256 covers the second. It is not an independence argument."
 
 	end_check P1.provenance
@@ -1129,8 +861,8 @@ phase_sweep() {
 		if run_test "$n" p1-dst.test "${RUN_SWEEP}" "${SWEEP_TIMEOUT}" > "${out}"; then
 			got="$(sweep_seeds_in_output "${out}")"
 			if [ -z "${got}" ]; then
-				# The anti-vacuity guard. A green with no budget line is a green
-				# that cannot say what it ran.
+				# A run that passed and has no line with the number of seeds
+				# does not say what it ran.
 				fail "P1.exact/ledger/reach: node ${n} passed but printed no 'all N seeds passed' line, so the artifact cannot state what budget ran"
 				ok_exact=0; ok_ledger=0; ok_reach=0
 			elif [ "${got}" != "${seeds}" ]; then
@@ -1142,14 +874,9 @@ phase_sweep() {
 				[ "${got}" = "${first}" ] || agree=0
 			fi
 		else
-			# Attribution by message, because the three checks share ONE
-			# invocation and the harness does not label them. The fourth message
-			# of the same loop is named too, rather than left to fall through.
-			#
-			# AND THE COROLLARY THAT MUST BE PRINTED: the sweep aborts with
-			# t.Fatalf on the first seed that violates anything, so when one of
-			# the three goes red the OTHER TWO ARE UNRUN over the budget. Unrun
-			# is not green.
+			# The three checks share one run, and the text of the message says
+			# which one failed. The sweep stops at the first violation, so the
+			# other two did not run, and that is not a pass.
 			if grep -qE "$(failure_re P1.exact)" "${out}"; then
 				fail "P1.exact: node ${n} red, clause (i): $(grep -m1 -E "$(failure_re P1.exact)" "${out}")"
 				ok_exact=0; ok_ledger=0; ok_reach=0; not_run P1.ledger P1.reach
@@ -1176,15 +903,8 @@ phase_sweep() {
 
 	[ "${agree}" -eq 1 ] || fail "P1.*: the three hosts did not agree on the budget they swept"
 
-	# A VERDICT ALREADY MARKED none IS NOT OVERWRITTEN, and getting this wrong was
-	# a false green of the exact kind this gate exists to retire. not_run records
-	# none; appending a pass behind it MASKS it under the old precedence, and the
-	# artifact would publish as green a check the gate had just printed as NOT RUN.
-	# THE GUARD CANNOT ASK verdict_of, and the first rehearsal of this phase, the
-	# first time it ever ran, showed why: verdict_of answers none for TWO different
-	# states, never recorded and recorded as unrun, so the guard skipped every
-	# verdict here and a fully green sweep published three none. The registry is
-	# read raw instead, where none exists only when not_run wrote it.
+	# A none written by not_run is not replaced. verdict_of also answers none
+	# for a check that has no verdict yet, so the registry is read directly.
 	local id v
 	for id in P1.exact P1.ledger P1.reach; do
 		case "${VERDICTS}" in *" ${id}=none "*) continue ;; esac
@@ -1198,11 +918,10 @@ phase_sweep() {
 	CHECK_FAILED=0
 }
 
-# ---- the three recall points, one verdict each -------------------------------
+# ---- the three recall points ----
 #
-# Three verdicts and not one, because the grading clause requires the audited
-# subset be named one by one and never grouped: grouping lets a point that bites
-# hide two that do not.
+# Each has a verdict of its own, so that one that fails is not hidden by
+# two that pass.
 
 phase_recall() {
 	local id sel anchor floor n out v
@@ -1237,22 +956,17 @@ phase_recall() {
 	done
 }
 
-# ---- the campaign: the five P1.point verdicts --------------------------------
+# ---- the point test: five verdicts ----
 #
-# The five come from one invocation and one collection, which is the whole point
-# of the test: clause (iii) is a conjunction, and asserting its shape on one
-# collection and its floor on another satisfies it nowhere.
+# The five come from one run over one collection, because clause (iii) is about
+# any one collection: the shape of the answers on one and the recall on another
+# would not show it.
 #
-# Attribution here is by label and not by message. The campaign writes its own
-# prefix on every line it emits, unlike the sweep, whose three checks share an
-# invocation and have to be told apart by their text. Same binary, same run, two
-# different attribution methods, so it is written down rather than inherited.
-#
-# And the sweep's corollary does not carry over. The campaign uses t.Errorf on
-# all five, on purpose, so one red does not leave the others unrun. The four
-# t.Fatalf that abort it belong to no clause: a corpus digest that has drifted
-# from the generator in package hnsw, CreateCollection, Upsert and Delete. Those
-# four leave all five UNRUN, and unrun is not green.
+# The test puts a label on every line, so the verdict goes by the label. It uses
+# t.Errorf for the five, so one that fails does not stop the others. Four errors
+# do stop it, and belong to none of the five: a corpus that differs from the one
+# of package hnsw, CreateCollection, Upsert and Delete. After one of those the
+# five did not run.
 
 phase_point() {
 	local n out v ok=1
@@ -1260,10 +974,8 @@ phase_point() {
 	note "P1.point.*: the three clauses together, through the API, at the top of the point, on all three hosts"
 	for n in "${NODE_IDS[@]}"; do
 		out="${OUT_LOCAL}/point-node${n}.txt"
-		# THE EXIT STATUS IS READ AND NOT DISCARDED, which the first version got
-		# wrong with a bare "|| true" while phase_sweep and phase_recall both read
-		# theirs. A campaign that ends in FAIL and whose failure text this gate
-		# somehow does not recognise has to be a red, never a green by omission.
+		# The exit status counts. A run that ends in FAIL with a text this
+		# script does not know is a failure.
 		local rc=0
 		run_test "$n" p1-dst.test "${RUN_POINT}" "${POINT_TIMEOUT}" > "${out}" || rc=$?
 
@@ -1278,8 +990,8 @@ phase_point() {
 			ok=0
 			continue
 		fi
-		# The four aborts, matched on the bare prefix followed by a space, which
-		# is what separates them from the five labelled verdicts.
+		# The four errors that stop the test, by their prefix followed by a
+		# space, which the five labels do not have.
 		if grep -qE 'point_test\.go:[0-9]+: P1\.point: (corpus digest is|CreateCollection|Upsert|Delete)' "${out}"; then
 			fail "P1.point.*: node ${n} ABORTED before the clauses ran: $(grep -m1 -E 'P1\.point: (corpus digest is|CreateCollection|Upsert|Delete)' "${out}")"
 			not_run ${ids}
@@ -1289,26 +1001,23 @@ phase_point() {
 		local id label
 		for id in ${ids}; do
 			label="${id}"
-			# The pattern comes from failure_re and is the SAME one the red arm
-			# scores with. The .* between the label and the pattern is what the
-			# first version lacked: the shape checker prefixes its text with
-			# "query %d at k=%d over %d live: ", so anchoring the alternatives
-			# directly behind the label matched none of its six failure forms.
+			# The pattern is the one the mutations use. The .* is there
+			# because the check of the shape writes more text between the
+			# label and the message.
 			if grep -qE "${label}: .*$(failure_re "${label}")" "${out}"; then
 				fail "${id}: node ${n} red. $(grep -m1 -E "${label}: " "${out}" | sed 's/^[[:space:]]*//')"
 				ok=0
 			fi
 		done
-		# P1.point.query is the sixth label and it is not a clause. It is
-		# unreachable through this test, since Query fails only on a wrong dim or
-		# a non-positive k and both are constants, so it is reported as a harness
-		# failure rather than left to fall through unnamed.
+		# P1.point.query is a sixth label and not a clause of the property.
+		# Query fails only on a wrong dimension or on k below one, and both are
+		# constants here, so it is reported as a failure of the test itself.
 		if grep -qE "P1\.point\.query: .*$(failure_re P1.point.query)" "${out}"; then
 			fail "P1.point.*: node ${n} emitted the harness label P1.point.query, which this arrangement makes unreachable: $(grep -m1 -E 'P1\.point\.query: ' "${out}" | sed 's/^[[:space:]]*//')"
 			ok=0
 		fi
-		# The floor line prints on every run, pass or fail, so it is the campaign's
-		# anti-vacuity guard exactly as the recall lines are for the three points.
+		# The line of the floor is printed whether it passes or not, so its
+		# absence means that the test did not get there.
 		v="$(recall_value "${out}" P1.point.floor)"
 		if above_floor "${v}" "$(declared_const pointFloor)"; then
 			note "P1.point.floor: node ${n} = ${v}"
@@ -1332,11 +1041,9 @@ phase_point() {
 		for id in ${ids}; do record_verdict "${id}" pass; done
 		pass "P1.point.*: the five verdicts are green on all three hosts"
 	else
-		# THE SAME COLLAPSE AS THE SWEEP GUARD, mirror image: a clause red with no
-		# abort leaves all five unrecorded, and verdict_of answers none for an
-		# unrecorded verdict too, so asking it recorded nothing and a real red
-		# published five none. The registry is read raw, where none exists only
-		# when not_run wrote it: those stay none and the rest record their fail.
+		# As in the sweep: verdict_of also answers none for a check with no
+		# verdict yet, so the registry is read directly. What not_run wrote
+		# stays, and the rest records its fail.
 		for id in ${ids}; do
 			case "${VERDICTS}" in
 				*" ${id}=none "*) ;;
@@ -1346,33 +1053,23 @@ phase_point() {
 	fi
 }
 
-# ---- the red arm -------------------------------------------------------------
+# ---- the mutations ----
 #
-# METHOD, fixed since the DEFER-005 arc and not relaxed here. Each row breaks ONE
-# property on a copy OUTSIDE the repository, runs ONLY the check that claims to
-# defend it, and expects red. A green row names a check that defends nothing. The
-# mutated tree is compiled before it is run and a compile failure is NO-BUILD,
-# never a red. TIMEOUT is a fourth outcome, and it exists because a loose test
-# binary runs with its timeout disabled.
+# Each row breaks one thing in a copy outside the repository, runs only the
+# check that should see it, and expects it to fail. A row that passes means
+# that the check defends nothing. The copy is compiled first: a compile error
+# is a NO-BUILD, and a run that ends on its limit is a TIMEOUT. Neither is a
+# failed check.
 #
-# The fourth outcome is also a declared green. A row may require red in one check
-# and green in another, provided both are written down before it runs. Row 4 does
-# exactly that: the floor falls in all four places while the sweep survives its
-# whole budget.
+# A row can also ask for a check that must keep passing. Row 4 does: the recall
+# falls in its four places and the sweep still passes.
 #
-# What the red arm does not do: it attests ONE host, not three.
-#
-# And one thing it deliberately does not assert, which is how this gate can run
-# with DEFER-062 still open. The reachability message names the FIRST id that
-# violates, and oracle.ids() walks a map, so which id appears is not deterministic
-# even though the run is. This arm therefore asserts the message CLASS and records
-# the literal id as an OBSERVATION. Asserting the id would archive a figure that
-# another run can change with no defect present, which is the class this gate
-# exists to retire.
+# They run on one host and not on three. The message about reachability names
+# one id, and the row asks for the kind of message and not for that id.
 
 mutate() {
-	# mutate <copy root> <name>. Each edit asserts its own match count, so a
-	# mutation whose target has moved fails loudly instead of applying to nothing.
+	# mutate <copy root> <name>. Each edit counts its matches, so a mutation
+	# whose target has moved fails and is not applied to nothing.
 	python3 - "$1" "$2" <<'PYEOF'
 import sys, os
 root, mut = sys.argv[1], sys.argv[2]
@@ -1406,25 +1103,15 @@ PYEOF
 build_mutant() {
 	# build_mutant <name> <package dir> <out binary>. Returns 2 on NO-BUILD.
 	local mut="$1" pkg="$2" out="$3"
-	# OUTSIDE THE REPOSITORY, and the first version was not. It built under
-	# gate/out/, which is inside the working tree and invisible to git status only
-	# because .gitignore covers that directory. The method fixed since the
-	# DEFER-005 arc says outside, and a copy that lives inside is one bad pattern
-	# away from a mutation reaching the tree it is meant to leave alone.
+	# Outside the repository, so that a mutation cannot reach the tree.
 	local root="${MUT_ROOT}/mut-${mut}"
 	rm -rf "${MUT_ROOT:?}/mut-${mut:?}"
 	mkdir -p "${root}"
 	( cd "${REPO_DIR}" && git archive HEAD engine ) | tar -x -C "${root}"
-	# THE TOOLCHAIN COMES FROM THE TREE AND NOT FROM THIS FILE. The first version
-	# wrote its own go.work with the version spelled out, so the day the repository
-	# bumps, every red row would keep building against a pin written inside the
-	# gate while the tree named another. The pin lives in the repository, which is
-	# the whole point of go.work governing in workspace mode.
+	# The toolchain is the one go.work names, taken from the tree.
 	cp "${REPO_DIR}/go.work" "${root}/go.work"
-	# The two failures are separated, because they are different causes and this
-	# method already separates four outcomes for that same reason. 3 means the
-	# mutation did not apply, which is a target that has moved, and 2 means the
-	# mutated tree did not compile.
+	# The two failures have different causes: 3, the mutation did not apply, and
+	# 2, the mutated tree did not compile.
 	mutate "${root}/engine" "${mut}" || return 3
 	if [ "${NAYLAMP_P1_LOCAL:-}" = 1 ]; then
 		( cd "${root}" && go test -c -o "${out}" "./engine/${pkg}/" ) || return 2
@@ -1434,46 +1121,24 @@ build_mutant() {
 	return 0
 }
 
-# red_row <id> <mutation> <package> <selector> <timeout> <expect-red regex> <green mode> <green regex> <green presence anchor>
+# red_row <id> <mutation> <package> <selector> <timeout> <expect-red regex>
+#         <green mode> <green regex> <green presence anchor>
 #
-# THE GREEN HALF COMES IN TWO KINDS AND CONFLATING THEM IS A REAL DEFECT, which
-# this script found by running the rows rather than by reading the design. The
-# design says of rows 2 and 3 that each "leaves the other green", and over the
-# seeded sweep that CANNOT BE OBSERVED: checkInvariants composes the three checks
-# and returns on the first failure, so when the leak mutation reddens the count,
-# the set check NEVER RUNS. Absence of its message is not a green, it is a check
-# that was not reached, and by this house's own rule an unreached check is not a
-# passing one.
+# The last three say what is asked of the other checks:
 #
-#   cut   the composed checker cuts at the first failure. Absence is reported as
-#         NOT REACHED and is not scored as a green.
-#   runs  the campaign uses t.Errorf on all five, so every check runs and prints
-#         its own line. Absence of the failure text under a label whose line IS
-#         present is a genuine green, and the anchor is what proves it ran.
-#   none  nothing declared for the other side.
-# A red row concludes SURVIVED from the ABSENCE of the expected red pattern.
-# Until 2026-08-29 it ruled out only two ways of not-running: a host that
-# refuses because a sweep variable is set in its own environment, and a test
-# that dies on its own clock. It did not rule out a run that was CUT, so a
-# truncated output fell through to the survival branch and the gate printed
-# "The mutation ran and the check ... did not go red", both halves of which are
-# false when the run never finished. It happened for real: the laptop that
-# launched the iron run of 2026-08-29 went to sleep, the ssh sessions live on
-# the laptop, and red-relleno.txt stops at "upserted 30000 / 60009" followed by
-# "client_loop: send disconnect: Broken pipe".
+#   cut   the sweep stops at the first failure, so a check whose message is
+#         missing did not run. It is reported as such and not as a pass
+#   runs  the point test runs its five checks and prints a line for each. With
+#         its line there and no failure text, the check passed, and the anchor
+#         is that line
+#   none  nothing is asked
 #
-# The predicate below is not a guess. Over the eighteen red raws of the two
-# iron runs, 2026-08-26 and 2026-08-29, seventeen carry the closing line of the
-# go test binary and one does not, which is the cut one. The alternative
-# candidate, demanding a "--- FAIL:" or "--- PASS:" line, separates the same
-# evidence just as well; the closing line is preferred because it marks that
-# the BINARY finished and not merely that a test finished.
-#
-# The same guard already existed for the recall rows, in words: "A test that
-# never ran and a test that passed produce the same status, so the line is the
-# guard". This is that lesson applied where it was missing.
+# A row says that the mutation survived when the expected text is missing. An
+# output that was cut would look the same, for example when the ssh of the run
+# dies. So the output has to end with the closing line of the test binary. That
+# line says that the binary ended, and not only a test.
 finished_cleanly() {
-	# Last non-blank line is go test's own closing line.
+	# The last line that is not blank is the closing line of go test.
 	awk 'NF{last=$0} END{exit !(last=="PASS" || last=="FAIL" || last ~ /^ok[ \t]/)}' "$1"
 }
 
@@ -1507,12 +1172,8 @@ red_row() {
 		end_check "${id}"
 		return
 	fi
-	# Before EITHER conclusion, and not only before the survival one. A run cut
-	# AFTER the red pattern printed would pass today, but this row also attests
-	# isolation against the other side, and with the output truncated that second
-	# half cannot be checked. So a red with a truncated output is not a whole red
-	# either. That makes this stricter than the minimum needed to close the
-	# defect, which is a choice and is written down as one.
+	# Before either conclusion. A row also checks what must keep passing, and a
+	# cut output cannot show that, even with the expected text in it.
 	if ! finished_cleanly "${out}"; then
 		fail "${id}: NOT RUN. The output has no closing line from go test, so it was cut and this row attests nothing, neither survival nor red. Last line: $(tail -n1 "${out}" | sed 's/^[[:space:]]*//')"
 		end_check "${id}"
@@ -1547,13 +1208,9 @@ red_row() {
 	end_check "${id}"
 }
 
-# THE OTHER FOUR TARGETS OF ROW 4, because the design names FIVE and the first
-# version of this gate ran one. The three recall points have to fall under the
-# same mutation, and the seeded sweep has to SURVIVE it. That survival is the
-# fourth outcome of the method, a row requiring red in one check and green in
-# another with both written down beforehand, and it is the half that carries the
-# isolation argument: clause (iii) drops in all four of its places while clause
-# (ii) holds over two million operations.
+# The rest of row 4. The three recall points must fail with the same mutation,
+# and the seeded sweep must pass with it: the recall falls while every id can
+# still be reached.
 red_row_floor_rest() {
 	local hbin="${OUT_LOCAL}/ef18-hnsw.test" out sel anchor id v brc=0
 	build_mutant ef18 hnsw "${hbin}" || brc=$?
@@ -1598,42 +1255,34 @@ red_row_floor_rest() {
 phase_red() {
 	note "the red arm, five rows, on node ${RED_NODE} only"
 
-	# Row 1, clause (ii). Reverts the fix this engine needed: without the repair a
-	# node can lose every neighbour and become unreachable, which the comment on
-	# deleteLocked records as what the seeded simulation exposed. Measured red at
-	# seed 4, step 600, on 168a4b9. The literal id is an observation and never an
-	# assertion, for the reason set out above the definition of red_row.
+	# Row 1, clause (ii). It removes the repair that deleteLocked makes. Without
+	# it a node can lose every neighbor and no search reaches it.
 	red_row P1.red.reach sinreparar dst "${RUN_SWEEP}" "${SWEEP_TIMEOUT}" \
 		"$(failure_re P1.reach)" none
 
-	# Row 2, the harness bookkeeping and no clause. Skipping the store delete
-	# leaves the INDEX set exactly right, so clause (i) read literally holds.
+	# Row 2, the store. It skips the delete in the store and leaves the ids of
+	# the index right, so clause (i) still holds.
 	red_row P1.red.ledger fuga dst "${RUN_SWEEP}" "${SWEEP_TIMEOUT}" \
 		"$(failure_re P1.ledger)" cut "$(failure_re P1.exact)"
 
-	# Row 3, clause (i). Skipping the index delete leaves a ghost whose data is
-	# cached in the node, so it is a measurable node and not a dangling reference.
+	# Row 3, clause (i). It skips the delete in the index, which keeps a node
+	# for an id that was deleted.
 	red_row P1.red.ghost fantasma dst "${RUN_SWEEP}" "${SWEEP_TIMEOUT}" \
 		"$(failure_re P1.exact)" cut "$(failure_re P1.ledger)"
 
-	# Row 4, clause (iii) in its floor, scored against P1.point.floor. A default
-	# nobody can compensate for from the API is a defect the engine could have and
-	# not a knob. Measured on 168a4b9 at the top of the point: the floor
-	# falls to 0.4700 while the set and the reachability stay green over the same
-	# fifty thousand live ids. Both of those DO run and print, so their green is a
-	# green and not an absence.
+	# Row 4, clause (iii), the recall. It lowers a default of the search
+	# that the API does not expose. The recall falls to about 0.47 at 50,000
+	# ids, while the set of ids and the reachability still pass. Both of
+	# those run and print.
 	red_row P1.red.floor ef18 dst "${RUN_POINT}" "${POINT_TIMEOUT}" \
 		"P1\.point\.floor: .*$(failure_re P1.point.floor)" \
 		runs "P1\.point\.(exact|reach): .*($(failure_re P1.point.exact)|$(failure_re P1.point.reach))" \
 		'P1\.point\.reach: swept [0-9]+ live ids'
 	red_row_floor_rest
 
-	# Row 5, clause (iii) in its shape, scored against P1.point.shape. The filling
-	# mutation CANNOT fire in the normal regime, since fifty queries at k=10 over
-	# fifty thousand live never see fewer live than k: measured, fifty of fifty
-	# pass. It bites only on the degenerate rung, and that is what makes the rung
-	# load bearing. Without it this row would be a GREEN row, which is what row 3
-	# already had to be struck for once.
+	# Row 5, clause (iii), the shape of the answer. With 50,000 live ids a query
+	# for ten always finds ten, so this mutation shows only in the query that
+	# asks for more ids than there are.
 	red_row P1.red.shape relleno dst "${RUN_POINT}" "${POINT_TIMEOUT}" \
 		"P1\.point\.shape: .*$(failure_re P1.point.shape)" \
 		runs "P1\.point\.floor: .*$(failure_re P1.point.floor)" \
@@ -1646,17 +1295,12 @@ phase_hygiene() {
 	note "P1.hygiene: nothing left behind on any host"
 	begin_check
 
-	# Nothing this gate runs writes a file, and that is checked rather than
-	# assumed. The only three tests in the tree that leave files behind are
-	# TestHNSW_ScaleRecallSweep, TestHNSW_BuildScale and TestHNSW_SIFTScale, all
-	# three behind -short and none of them in this gate's selection. That holds
-	# only while the selectors stay anchored, which P1.pre proved.
-	# ABSENCE OF AN ANSWER IS NOT ABSENCE OF THE DIRECTORY, and the first version
-	# of both loops below could not tell the two apart. The second one asked with
-	# "if run_on ... test -e", so an ssh that failed made the condition false and
-	# the host was reported CLEAN: a host nobody could reach passed as tidy. Both
-	# loops now make the far side SAY which of the three it is, and a missing
-	# answer is its own outcome.
+	# No test that runs here writes a file on the hosts, and this checks it. The
+	# three tests of the repository that do, TestHNSW_ScaleRecallSweep,
+	# TestHNSW_BuildScale and TestHNSW_SIFTScale, are not selected.
+	#
+	# The host says which of the three cases it is, and no answer is a case of
+	# its own. An ssh that fails must not read as a clean host.
 	local n left=0 listing probe
 	for n in "${NODE_IDS[@]}"; do
 		listing="$(run_on "$n" "ls -A ~/${REMOTE_DIR} 2>/dev/null | grep -v -E '^p1-.*\.test$' || true; echo __ANSWERED__" 2>/dev/null || true)"
@@ -1676,16 +1320,13 @@ phase_hygiene() {
 		fi
 	done
 
-	# THE DELETION IS WRITTEN WITH THE PREFIX LITERAL AND THE RUN ID APPENDED
-	# INLINE, never as a bare variable, and pwd -P runs first. The pattern of an
-	# rm with a path in a variable admits a day when the variable arrives empty.
+	# The prefix is written out and the run id is added, and pwd -P runs first.
+	# A path that was only a variable could arrive empty.
 	for n in "${NODE_IDS[@]}"; do
 		run_on "$n" "cd ~ && pwd -P && rm -rf ~/naylamp-p1-${RUN_ID}" >/dev/null || fail "P1.hygiene: the removal failed on node ${n}"
 	done
 
-	# And it checks that the removal happened, which is the half DEFER-042 records
-	# as missing from cluster.sh stop: there the kill -0 runs AFTER the TERM and
-	# only looks for absence, never that the pid existed first.
+	# And the removal is checked.
 	for n in "${NODE_IDS[@]}"; do
 		probe="$(run_on "$n" "if [ -e ~/naylamp-p1-${RUN_ID} ]; then echo PRESENT; else echo ABSENT; fi" 2>/dev/null || true)"
 		case "${probe}" in
@@ -1700,12 +1341,8 @@ phase_hygiene() {
 				;;
 		esac
 	done
-	# AND THE LOCAL SIDE, which the first version left out entirely. The red arm
-	# copies the whole engine once per mutation under the system temp directory,
-	# OUTSIDE the repository on purpose, and outside is exactly where make clean
-	# and .gitignore cannot reach. Six copies per run, kept for ever, is the kind
-	# of accumulation this house does not leave behind. Removed with the prefix
-	# literal and the run id appended inline, the same shape as the host side.
+	# This machine too. The mutations copy the engine once each to the temporary
+	# folder of the system, which neither `make clean` nor .gitignore covers.
 	if [ -d "${TMPDIR:-/tmp}/naylamp-p1-mut-${RUN_ID}" ]; then
 		rm -rf "${TMPDIR:-/tmp}/naylamp-p1-mut-${RUN_ID}"
 		if [ -d "${TMPDIR:-/tmp}/naylamp-p1-mut-${RUN_ID}" ]; then
@@ -1716,9 +1353,7 @@ phase_hygiene() {
 		fi
 	fi
 
-	# AND THE REHEARSAL'S OWN FLEET, which is three directories under gate/out and
-	# leaves nothing behind either. Literal prefix with the run id appended inline,
-	# the same shape as the host side.
+	# And the three folders of a rehearsal, under gate/out.
 	if [ "${NAYLAMP_P1_LOCAL:-}" = 1 ]; then
 		if [ -d "${OUT_DIR}/p1-local-fleet-${RUN_ID}" ]; then
 			rm -rf "${OUT_DIR}/p1-local-fleet-${RUN_ID}"
@@ -1731,16 +1366,10 @@ phase_hygiene() {
 		fi
 	fi
 
-	# AND THE SEAL, which is the half of this claim that faces THIS machine. The
-	# order matters and is the whole point: seal first, then sweep, so the sweep
-	# includes the artifact this very run just wrote. A run that fails to seal
-	# itself reddens here and now.
+	# And the seal. It is written first and looked for after, so the search
+	# includes the output of this run.
 	seal_artifact
-	# THE CONDITION ASKS WHETHER THERE WAS ANYTHING TO SEAL, and the first version
-	# did not. It fired on SEALED_THIS_RUN alone, so a standalone hygiene over a run
-	# that died before writing a raw file reddened saying "this run wrote an
-	# artifact", which it had not. An empty artifact is the one case where not
-	# sealing is correct.
+	# Only when there was something to seal. A run that wrote nothing gets none.
 	if [ "${NAYLAMP_P1_LOCAL:-}" != 1 ] && [ "${SEALED_THIS_RUN}" -eq 0 ] \
 		&& [ -d "${OUT_LOCAL}" ] && [ -n "$(ls -A "${OUT_LOCAL}" 2>/dev/null | grep -vx RUNNING)" ]; then
 		fail "P1.hygiene: this run wrote an artifact and did not seal it, so the next make clean would take it"
@@ -1761,9 +1390,8 @@ phase_hygiene() {
 
 	if [ "${left}" -eq 0 ]; then
 		pass "P1.hygiene: the working directory is gone from all three hosts, the mutated copies are gone from this machine, no iron artifact is left unsealed, and nothing else was written"
-		# ONLY HERE. The first version cleared this unconditionally, so a removal
-		# that failed on a node suppressed the trap's warning and its by-hand
-		# command in exactly the case they were written for.
+		# Only here. After a removal that failed, the exit trap still has to
+		# print its warning and the command.
 		UPLOADED=0
 	fi
 	end_check P1.hygiene
@@ -1779,8 +1407,7 @@ phase_build() {
 			|| stop "the dst test binary did not build"
 		( cd "${REPO_DIR}/engine" && go test -c -o "${HNSW_BIN}" ./hnsw/ ) \
 			|| stop "the hnsw test binary did not build"
-		# The native pair is byte identical to the upload pair here, so the
-		# rehearsal cannot drift the two builds apart: one build, two names.
+		# In a rehearsal both pairs are the same build under two names.
 		cp "${DST_BIN}" "${DST_NATIVE}"
 		cp "${HNSW_BIN}" "${HNSW_NATIVE}"
 	else
@@ -1789,9 +1416,8 @@ phase_build() {
 			|| stop "the dst test binary did not cross compile"
 		( cd "${REPO_DIR}/engine" && GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go test -c -o "${HNSW_BIN}" ./hnsw/ ) \
 			|| stop "the hnsw test binary did not cross compile"
-		# And the native pair, whose only job is to answer -test.list on this machine.
-		# The cross compiled pair cannot: it is an ELF and the control host is not
-		# Linux. Same source, same command, same phase, so the two cannot drift.
+		# The native pair, which only answers -test.list. The other one cannot
+		# run on this machine.
 		( cd "${REPO_DIR}/engine" && go test -c -o "${DST_NATIVE}" ./dst/ ) \
 			|| stop "the native dst test binary did not build, so P1.pre cannot list its selectors"
 		( cd "${REPO_DIR}/engine" && go test -c -o "${HNSW_NATIVE}" ./hnsw/ ) \
@@ -1805,12 +1431,10 @@ phase_build() {
 	fi
 }
 
-# ---- dispatch ----------------------------------------------------------------
+# ---- main ----
 #
-# NO DEFAULT. A bare invocation prints the usage and exits 2, the shape
-# checkquorum.sh and omnibus.sh use. This gate uploads to three machines and
-# spends the better part of two hours; a mistyped or argument-less invocation
-# must never be the one that starts it.
+# There is no default subcommand. This gate uploads to three machines and takes
+# close to two hours, so a call without arguments prints the usage and exits 2.
 
 usage() {
 	cat >&2 <<'USAGE'
@@ -1868,18 +1492,14 @@ USAGE
 }
 
 cmd="${1:-}"
-# A STANDALONE hygiene NEEDS THE RUN ID OF THE RUN IT IS CLEANING. Without this
-# it minted a fresh id, then listed, removed and verified a directory that had
-# never existed, and went green having retired nothing, which is the only case in
-# which anyone invokes it by itself.
+# hygiene on its own needs the id of the run it cleans. Without it, it would
+# look for a folder that never existed and pass.
 if [ "${cmd}" = hygiene ] && [ -n "${2:-}" ]; then
 	case "$2" in
 		[0-9]*Z-[0-9]*) RUN_ID="$2"; REMOTE_DIR="naylamp-p1-${RUN_ID}"
-			# The local shapes must follow the overridden id too. Setting OUT_LOCAL's
-			# iron shape unconditionally made a standalone rehearsal hygiene write an
-			# artifact directory named p1-<run id>, the one name the rehearsal guard
-			# swears never to create, and rehearsal_setup built a fleet under this
-			# invocation's own minted id that the cleaning then never retired.
+			# The local names follow that id too. Otherwise the hygiene of a
+			# rehearsal would write a folder named p1-<run id>, which only a
+			# real run may have.
 			if [ "${NAYLAMP_P1_LOCAL:-}" = 1 ]; then local_paths; else OUT_LOCAL="${OUT_DIR}/p1-${RUN_ID}"; fi ;;
 		*) echo "gate: ${2} is not the shape of a run id this script writes" >&2; exit 2 ;;
 	esac
@@ -1890,13 +1510,9 @@ case "${cmd}" in
 esac
 SEAL_CMD="${cmd}"
 
-# seals NEEDS NO HOST AND WRITES NOTHING, like pre, so it runs with the fleet
-# deallocated and before a sealing run rather than after. It answers two
-# questions and acts on neither: which iron artifacts would not
-# survive a make clean, and which are superseded and could be retired by hand.
-# The second one PROPOSES. Retiring on its own would have taken the run of
-# 2026-08-26 the moment the next one landed, and that is the artifact the level
-# decision rests on.
+# seals needs no host and writes nothing. It says which outputs would not
+# survive a `make clean`, and which ones a newer run has replaced. It only
+# proposes them, and removes nothing.
 if [ "${cmd}" = seals ]; then
 	echo "=== NAYLAMP PHASE 1 GATE, seals under ${OUT_DIR} ==="
 	rc=0
@@ -1919,33 +1535,15 @@ if [ "${cmd}" = seals ]; then
 		is_iron_artifact "${b}" || continue
 		[ -e "${d}/SEALED" ] || continue
 		echo "gate: sealed  ${b}"
-		# AND WHETHER THAT SEAL IS FINISHED, which is a different question from
-		# whether it exists. A seal carries the checks the run EXPECTED and the
-		# verdicts it recorded; cleanup completes it, so on a run that did every
-		# check the two counts match.
+		# And whether the seal is finished. It holds the checks the run expected
+		# and the verdicts it gave, and a run that did every check has as many
+		# of one as of the other. Any run that did not reach every phase is
+		# short, for example one stopped with Ctrl-C. The counts do not say why.
 		#
-		# WHAT UNEQUAL COUNTS MEAN, AND WHAT THEY DO NOT. The first version of this
-		# said "a run that died between its seal and its last verdict, which can only
-		# be a -9 or a lost machine". That is FALSE and a reader measured why:
-		# EXPECTED is set in one go when the subcommand starts, all nineteen of them
-		# for `all`, while VERDICTS grows phase by phase. So ANY run that did not
-		# reach every phase closes with unequal counts, and Ctrl-C is the ordinary
-		# case: the trap carries INT and TERM, cleanup runs, the seal is completed,
-		# and it is short. Unequal counts say the run did not record a verdict for
-		# every check it expected. They do NOT say why.
-		#
-		# AND THIS DOES NOT REDDEN THE SUBCOMMAND, which the first version did. An
-		# unsealed artifact is a fixable state and reddening it is a call to act. A
-		# short seal is HISTORY: the artifact survives make clean and only a person
-		# removes it, so a rc of 1 here would be a red that nobody can clear, on a
-		# subcommand whose own header says it answers and acts on neither.
-		#
-		# THE OLD ONES ARE NOT ACCUSED OF THAT, and the line that separates them is
-		# structural and not a date. A seal written before this existed has no
-		# `closed:` line at all, so it is reported as what it is: written by a
-		# version that never finished its seals. The three iron artifacts in the
-		# archive are all of that kind, each one verdict short, and every one of
-		# those runs ended properly.
+		# It does not make this subcommand fail. An output without a seal can be
+		# fixed, and a short seal cannot: it is what happened. A seal with no
+		# line `closed:` comes from an older version, which did not finish them,
+		# and is reported as that.
 		n_esp="$(grep -m1 '^expected:' "${d}/SEALED" 2>/dev/null | sed 's/^expected: *//' | tr ' ' '\n' | grep -c . || true)"
 		n_ver="$(grep -m1 '^verdicts:' "${d}/SEALED" 2>/dev/null | sed 's/^verdicts: *//' | tr ' ' '\n' | grep -c . || true)"
 		if ! grep -q '^closed:' "${d}/SEALED" 2>/dev/null; then
@@ -1961,8 +1559,8 @@ if [ "${cmd}" = seals ]; then
 		is_iron_artifact "${b}" || continue
 		[ -e "${d}/SEALED" ] || continue
 		[ "${b}" = "${newest}" ] && continue
-		# The proposal is by verdict set and not by date alone: a newer run that
-		# carried fewer verdicts covers less, so it does not supersede.
+		# It goes by the verdicts and not by the date: a newer run with fewer of
+		# them does not replace an older one.
 		if [ -n "$(grep -m1 '^expected:' "${OUT_DIR}/${newest}/SEALED" 2>/dev/null)" ] \
 			&& [ "$(grep -m1 '^expected:' "${d}/SEALED" 2>/dev/null)" = "$(grep -m1 '^expected:' "${OUT_DIR}/${newest}/SEALED" 2>/dev/null)" ]; then
 			echo "gate: PROPOSED for retirement, superseded by ${newest} with the same verdict set: ${b}"
@@ -1975,9 +1573,8 @@ if [ "${cmd}" = seals ]; then
 fi
 RUN_STARTED=1
 
-# The rehearsal's fleet is set up only once the run id is final: a standalone
-# hygiene rewrites it from its argument, and the fleet and the artifact must
-# follow that id and not the one this invocation minted.
+# The folders of a rehearsal are made once the run id is final, because hygiene
+# takes it from its argument.
 if [ "${NAYLAMP_P1_LOCAL:-}" = 1 ]; then
 	rehearsal_setup
 fi
@@ -1988,57 +1585,8 @@ echo "run id: ${RUN_ID}"
 echo "hosts (pub): ${NAYLAMP_GATE_HOSTS}"
 echo "red arm host: node ${RED_NODE}"
 echo "budgets: sweep=${SWEEP_TIMEOUT} recall=${RECALL_TIMEOUT} point=${POINT_TIMEOUT}, all three ceilings and none of them estimates"
-# The list is the twenty four live exclusions of G3, counted against that
-# section and not summarised: 1 to 12, 15, 16, 18 to 22 and 24 to 28. Thirteen,
-# fourteen, seventeen and TWENTY THREE are struck there and are not repeated
-# here.
-#
-# TWENTY SEVEN WAS ADDED ON 2026-09-04 AND IT IS THE FIRST ONE ADDED BY A
-# RE-DERIVATION OF CLAUSE (d) RATHER THAN BY A NEW MEASUREMENT. It is the twin of
-# twenty five: the red arm splits by REGIME and not by clause, so sinreparar,
-# fuga and fantasma all score against the SWEEP at dim=16 and maxID=100, and only
-# ef18 and relleno score against the 50k campaign. Neither of those two turns
-# P1.point.exact red, so at the top of the point the red arm covers the floor and
-# the shape and covers neither clause (i) nor clause (ii). The FACT was already
-# written in four places, all of them inside the DEFER-086 argument about where
-# the fixture rows come from, and the EXCLUSION was written in none, which is
-# what the iron run of 2026-09-04 found by re-deriving instead of inheriting.
-#
-# TWENTY EIGHT WAS ADDED THE SAME DAY AND BY THE SAME ARGUMENT, and it revises a
-# decision taken earlier that same day rather than inheriting it. That decision said the
-# apparatus defect did not block because today's seal is not false, which is true
-# and is not what clause (d) asks: (d) does not ask whether something is false
-# today, it asks whether what the gate does not verify is declared by name. The
-# FACT lived in DEFER-087 and the EXCLUSION nowhere, which is what twenty seven
-# had just repaired one line up, and exclusion twenty six settles it, being the
-# same class, declared for the red arm's rows since 2026-08-24. Its regime, in short: the
-# five point labels are scored by the ABSENCE of a failure pattern, only
-# P1.point.floor carries a guard on the VALUE, and the count in the
-# P1.point.reach line comes from orc.count(), the size of the oracle map, not
-# from a counter of what checkReachability walked.
-#
-# AND THE SCOPE OF THIS BANNER IS SAID PLAINLY, because the first of the two
-# entries above was written claiming it would land in the sealed artifact and
-# that is false: this line does NOT enter the SEALED file, which carries only the
-# run's identity and its verdicts. It enters the archived console log, the
-# sibling file the seal of 2026-08-26 names, and that is where clause (d)'s
-# declaration is read from.
-#
-# TWENTY THREE FELL ON 2026-08-27 AND IT IS THE FIRST OF THEM THAT FELL TO A FIX
-# AND NOT TO A MEASUREMENT. It named the concurrent falsifier of clause (i),
-# DEFER-058, and 09dd312 closed it: a sync.RWMutex on Collection makes every
-# operation that touches state atomic against the others, so the counterexample
-# it described no longer exists in this tree.
-#
-# AND FOUR IS WIDER THAN IT WAS, because dropping twenty three would otherwise
-# have dropped half of what it said. Four used to say only that the static binary
-# carries no -race. The other half, that this gate exercises no interleaving at
-# all, lived inside twenty three, and twenty three itself spelled out that four
-# did not cover it. Letting it fall with the counterexample would have retired an
-# exclusion nobody decided to retire, so it moves here instead. Clause (d)
-# forbids raising a phase without naming what is not verified, so a short
-# version of this line would be the one thing the gate cannot afford to
-# abbreviate.
+# What this gate does not check. The line goes to the output of the run and not
+# to the seal.
 echo "not claimed (24, the live exclusions of G3): 1 result order; 2 speed, latency and throughput; 3 durability; 4 concurrency, where this gate is WEAKER than CI on two counts: no -race, and no interleaving exercised at all, the second half inherited from the struck 23; 5 the corpus/efSearch axis; 6 that the result is THE exact one; 7 the API surface 1.4 promised; 8 isolation between collections; 9 memory and index size; 10 build determinism under seed; 11 every metric but cosine; 12 degenerate vectors and ties; 15 coverage of the dim interval, which is sampled at two values; 16 that the recall floor is a sample over fixed query seeds and not a bound; 18 that the red arm attests ONE VM and not three; 19 that this is a deployed service; 20 ARM64 arithmetic as a contribution, which measurement retired; 21 what the three-host agreement can see, which is little by construction; 22 the reupsert regime above the layer-0 cap; 24 that the degenerate rung runs with layer 0 unpruned; 25 that reachability at the top of the point has no red arm; 26 that no row of this red arm can notice its own metric has stopped measuring; 27 that the set agreement at the top of the point has no red arm either, the twin of 25: the ONE row that covers clause (i) is row 3, fantasma, and it scores against the sweep at dim=16 and maxID=100, and that mutation has never been run at 50k; 28 that none of the five point labels can notice its own check has stopped asserting, except the floor: all five are scored by the ABSENCE of a failure pattern, only P1.point.floor carries a guard on the VALUE, and the swept count in the P1.point.reach line comes from the size of the oracle map and not from a counter of the traversal, so a gutted checkReachability would print the same line"
 
 mkdir -p "${OUT_LOCAL}"

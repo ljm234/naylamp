@@ -1,60 +1,47 @@
 #!/usr/bin/env bash
-# servicehealth.sh: prove on the three real hosts that the service-health signal
-# recovers a leader that still holds quorum with its peers but has gone mute
-# toward the client (Subphase 4.1). The leader keeps its heartbeats and
-# stays leader while only its ack to the client is dropped, the case CheckQuorum
-# cannot see. With the feature on, the leader steps down at its own term, a peer
-# takes over, and the client is served WITHOUT the muted edge ever being healed;
-# with it off, the leader holds the term forever and the operation is never
-# served. This gate is styled on retry.sh (the same verdict registry, teardown
-# trap, leader helpers, and the mute of partition.sh) and lives among the gate
-# scripts so it can source common.sh and call cluster.sh, partition.sh, build.sh,
-# and deploy.sh as siblings.
+# servicehealth.sh: checks on the three hosts that a leader that keeps its
+# quorum but cannot answer the client gives up its place. The leader keeps its
+# heartbeats and only its answers to the client are dropped, which CheckQuorum
+# does not see. With the feature on, the leader steps down at its own term, a
+# peer takes over, and the client is served while the rule that drops the
+# answers is still there. With it off, the leader stays and the operation is
+# never served.
 #
-# The feature is one thing enabled in two places at once: the node's
-# -service-health arms the step-down, and the client's -service-health drives a
-# continuous load over one long-lived router with timeout rotation on. Rotation
-# without the signal reopens the mute-leader hint bounce, and the signal without
-# rotation deadlocks the recovery, so the gate turns both on together (the node
-# flags through cluster.sh, the client flags through its own wrapper) and never
-# only one.
+# The feature is turned on in two places at once. -service-health on the node
+# allows the step-down, and -service-health on the client drives a continuous
+# load over one router that changes its target on a timeout. Either one alone
+# does not recover, so the gate always turns on both, the node through
+# cluster.sh and the client through its own wrapper.
 #
-# Only the answers-only arm (leader->client dropped, client->leader open) is built
-# on hardware: the client shares host 1's ip with node 1, so a rule toward the
-# client ip cannot cut the client->node path without also cutting Raft to node 1.
-# That co-location is why the arm that cuts ONE node off in both directions is not
-# constructible here; it stays a simulation-only result, and so do the two regimes
-# that touch every node at once. The answers-only arm is the one the simulation
-# measured ceding and recovering, over two seeds, asserting safety and logging the
-# outcome rather than requiring it.
+# Only the answers of the leader to the client are dropped. The client shares
+# the ip of host 1 with node 1, so a rule for the client in the other direction
+# would also cut Raft to node 1. Cutting one node off from the client in both
+# directions, or every node at once, is tested only in the simulation
+# (engine/naylamp/servicehealth_dst_test.go).
 #
-# Budgets are derived from the tick cadence and the sealed constants, never
-# trimmed to run faster:
-#   tick        10ms per logical tick (the node -tick and the client -tick match)
-#   window W    ElectionTicks = 10 ticks = 0.10s (the leader's reach evaluation)
-#   hysteresis  H = 2 windows = 20 ticks = 0.20s the step-down must be sustained
-#   rotate K    2 silent timeouts before the client abandons a target
-#   R_rot       50 ticks = 0.50s retransmit timeout (probe 10 ticks, cooldown 50)
-#   op budget   3 x group = 9 attempts, so a single op retires in about 4.5s,
-#               before the step-down closes, which is why the load is continuous
-# Over 500 seeds the simulation measured a worst cede at 609 ticks (6.09s, seed
-# 203) and a worst serve at 1847 ticks (18.47s, seed 263) after seven re-wins, both
-# inside an 80s hard budget; the median cede is 119 ticks and the median serve 156.
-# The round-equals-tick equivalence is exact only in the simulation; a live daemon
-# adds real network and fsync latency per wall tick, so these are floors and the
-# service budget is set to 170s, above twice the 80s simulation floor. Recovery is
-# EVENTUAL, not bounded-fast: the aggregate signal lets a muted leader re-win the
-# election it released and drag the pre-vote metastable tail, so the positive is
-# served-within the budget with a reconverging tail, never a tight bound.
+# The times come from the tick and from the constants of the engine:
 #
-# Every check registers a verdict; the final report, from the exit trap, calls the
-# run a success only when every expected check passed and a check that never ran
-# counts as not passed, exactly as retry.sh does. Each verdict phase wipes
-# naylamp/data and naylamp/logs on all three hosts and relands leadership on node 2
-# or 3 first, so a phase is read off a pristine cluster and a stale role line never
-# contaminates a count. Meant to run under one tee with build and deploy chained:
+#   tick            10 ms, the same on the nodes and on the client
+#   window          ElectionTicks = 10 ticks = 0.10 s, in which the leader looks
+#                   at who reached the client
+#   hysteresis      2 windows = 20 ticks = 0.20 s, before it steps down
+#   rotation        2 timeouts without an answer, before the client
+#                   leaves a target
+#   retransmission  50 ticks = 0.50 s
+#   operation       9 attempts, 3 for each member of the group, so one ends in
+#                   about 4.5 s, before the step-down is over. That is why the
+#                   load is continuous
 #
-#   ./servicehealth.sh all 2>&1 | tee ~/Desktop/Naylamp_workspace/NAYLAMP_SERVICEHEALTH_GATE_$(date +%F).txt
+# In 500 seeds of the simulation the slowest step-down came at 609 ticks (6.09
+# s) and the slowest answer at 1847 ticks (18.47 s), with medians of 119 and 156
+# ticks. A real cluster adds the time of the network and of fsync, so the budget
+# here is 170 s. The recovery is not bounded: a muted leader can win again the
+# election it gave up, and steps down again.
+#
+# Every check registers a verdict, and one that did not run counts as not
+# passed. Each phase clears naylamp/data and naylamp/logs on the three hosts
+# and first moves the leader to node 2 or 3, so that no line of an earlier
+# phase is counted.
 #
 # Usage: servicehealth.sh <all|heal>
 set -euo pipefail
@@ -63,46 +50,43 @@ GATE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=common.sh
 source "${GATE_DIR}/common.sh"
 
-# ---- derived budgets --------------------------------------------------------
-# The sealed constants, named so the derivation above is auditable in one place.
+# ---- times ----
 TICK_MS=10
 ELECTION_TICKS=10       # window W
 HYST_WINDOWS=2          # H, the node default -service-health-windows falls to
 ROTATE_TIMEOUTS=2       # K
 RETRANSMIT_TICKS=50     # R_rot, and the derived cooldown
 
-# The tick budgets in milliseconds, echoed at the run head so the numbers are
-# explicit in the evidence, the way checkquorum.sh prints its bound.
+# The same times in milliseconds. They are printed at the start of the run.
 WINDOW_MS=$(( ELECTION_TICKS * TICK_MS ))
 HYST_MS=$(( HYST_WINDOWS * ELECTION_TICKS * TICK_MS ))
 ROTATE_MS=$(( ROTATE_TIMEOUTS * RETRANSMIT_TICKS * TICK_MS ))
 
-# Poll and relocation budgets, the same shape as checkquorum.sh and readindex.sh.
+# Waits, as in checkquorum.sh and readindex.sh.
 POLL_S=1
 ELECT_TIMEOUT_S=15      # poll budget for a leader to appear after a start
 RELOCATE_SETTLE_S=5     # let a redraw settle before reading the role line
 RESTART_TRIES=8         # bounded redraws until leadership lands off node 1
 
-# Verdict windows, all floors, none trimmed to run faster.
+# The length of each phase.
 BITE_DL=3s              # several re-emissions so the DROP counter is unambiguous
 NEG_LOAD_S=40           # healthy continuous load, tens of seconds (400 windows)
 RETAIN_S=80            # the off-signal hold, the same order as the on budget
 SERVICE_BUDGET_S=170    # the eventual service budget, above 2x the 80s DST floor
 LOAD_COUNT=100000       # a high op cap; the deadline is the real bound
 
-# MARKER_ID is the idempotent write id the load re-issues; VEC is its vector. The
-# same id every time is a fresh router operation each time (a fresh op id) and an
-# idempotent commit, mirroring the sealed DST re-issue.
+# The load writes the same id every time. Each write is a new operation of the
+# router, and committing it again changes nothing.
 MARKER_ID=411
 VEC=1,0,0
 
-# ---- verdict registry (shape shared with retry.sh) --------------------------
+# ---- registry of verdicts ----
 VERDICTS=" "
 EXPECTED=""
 COMPLETED=0
 CHECK_FAILED=0
 
-# Homogeneity evidence, filled by record_binary_digests and read by the guard.
+# Filled by record_binary_digests and read by the hygiene check.
 FIRST_DIGEST=""
 SAME_BINARY=0
 
@@ -128,9 +112,9 @@ end_check() {
 	fi
 }
 
-# emit_final_verdict prints one line per expected check and returns 0 only when the
-# run completed and every expected check registered pass. Side effect free, so the
-# trap owns the exit code.
+# emit_final_verdict prints one line per expected check and returns 0 only
+# when the run completed and every expected check passed. The trap sets
+# the exit code.
 emit_final_verdict() {
 	[ -z "${EXPECTED}" ] && return 0
 	local id v bad=""
@@ -160,10 +144,9 @@ run_on_ok() {
 	return 0
 }
 
-# teardown removes any client-ack mute rule this run may have left on nodes 2 or 3,
-# looping the delete so it clears even a rule left by an earlier aborted run. It
-# runs at start and from the exit trap, so a run killed midway never leaves a
-# leader muted.
+# teardown removes any rule that mutes nodes 2 or 3, and repeats the delete
+# until there is none, so that it also clears what an earlier run left. It runs
+# at the start and from the exit trap.
 teardown() {
 	local n
 	for n in 2 3; do
@@ -171,12 +154,11 @@ teardown() {
 	done
 }
 
-# verify_unmuted asks, three ways, what teardown cannot: whether the mute rules
-# are actually gone. teardown swallows its deletes on purpose, because a
-# missing rule is not an error, but that leaves a failed delete invisible until
-# hygiene; this probe makes it visible sooner. It prints the nodes that still
-# carry the rule or could not be read, empty when nodes 2 and 3 are both clean,
-# and returns non-zero when it prints anything.
+# verify_unmuted says whether those rules are gone. teardown ignores the errors
+# of its deletes, because a missing rule is not an error, and a delete that
+# failed would not be seen before the hygiene check. It prints the nodes that
+# still have the rule or that could not be read, and returns non-zero when
+# there are any.
 verify_unmuted() {
 	local n ar bad=""
 	for n in 2 3; do
@@ -192,9 +174,8 @@ verify_unmuted() {
 	[ -z "${bad}" ]
 }
 
-# cleanup runs on every exit path: it unmutes, then emits the final verdict, and
-# forces a non-zero exit whenever the run did not end all-pass, so a run that died
-# partway or left a check without a verdict can never print success.
+# cleanup runs on every exit path. It unmutes, prints the verdicts, and makes
+# the exit status non-zero when the run did not pass whole.
 cleanup() {
 	local rc=$?
 	set +e
@@ -211,7 +192,7 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-# ---- observation helpers (shape shared with retry.sh and checkquorum.sh) -----
+# ---- what is read from the hosts ----
 
 # leader_role prints a node's last role line, empty if none yet. It returns 2
 # when the host could not be read, which is not the same as having no role line:
@@ -222,35 +203,25 @@ leader_role() {
 	printf '%s' "${out}"
 }
 
-# role_line_count prints how many role lines a node has logged. The daemon logs a
-# role line only on a change, so a count that does not move proves the node never
-# changed role, which is what tells a held leader apart from one that flapped. It
-# returns 2 when the count cannot be read: the old form collapsed an unanswered
-# ssh to the empty string and the empty string to 0, and a comparison against a
-# fabricated 0 can pass, which is the DEFER-072 collapse. grep exits 1 when the
-# log has no role line yet, a valid 0; any other read failure is not.
+# role_line_count prints how many role lines a node has logged. The daemon logs
+# one only on a change, so a count that does not move shows that the node kept
+# its role. It returns 2 when the count cannot be read, because a comparison
+# with a 0 that nobody read could pass. grep exits 1 when there is no role line
+# yet, which is a valid 0.
 role_line_count() {
 	local c
 	c="$(read_on "$1" "0 1" 'grep -cE "role=" naylamp/logs/node.log 2>/dev/null')" || return 2
 	printf '%s' "${c}" | tr -dc '0-9'
 }
 
-# find_leader answers with THREE values, and the third is the point: 0 it prints
-# the id of the node whose last role line reports leader, 1 no node reports it
-# and every host was read, 2 no node reports it AND at least one host could not
-# be read. A follower's last line is role=follower, so only a current leader
-# matches. The contract is written here and not only inside the body, because a
-# header that describes a return contract wrongly is what aligns a caller
-# against something that is not there.
+# find_leader gives one of three answers. 0: it prints the id of the node whose
+# last role line says leader. 1: every host was read and none says it. 2: none
+# says it, and at least one host could not be read.
 find_leader() {
 	local n rl unread=0
 	for n in "${NODE_IDS[@]}"; do
-		# THE ROLE LINE IS READ WITH ITS THIRD VALUE. Written as a bare command
-		# substitution, a host that could not be read fell into the case below as
-		# "not leader", which is the DEFER-072 collapse: an unreadable node and a
-		# follower produced the same answer, and the caller could not tell them
-		# apart. Skipping it is still not a verdict, and saying so on stderr is
-		# what lets whoever reads the run know a node was passed over.
+		# leader_role returns 2 for a host that cannot be read, which is not the
+		# same as a follower.
 		if ! rl="$(leader_role "$n")"; then
 			echo "gate: find_leader: node ${n} could not be read and is skipped; that is not the same as not being leader" >&2
 			unread=1
@@ -258,30 +229,21 @@ find_leader() {
 		fi
 		case "${rl}" in *role=leader*) printf '%s' "$n"; return 0 ;; esac
 	done
-	# AND THE THIRD VALUE IS CARRIED OUT, not just announced. A loop that skipped
-	# an unreadable node and then returned the same 1 as a loop that read all
-	# three left the caller unable to tell "there is no leader" from "one of the
-	# three could not be looked at", which is the DEFER-072 collapse one floor up
-	# from the one this function already closed.
+	# "There is no leader" and "one of the three could not be read" are
+	# different answers, and the caller has to know which one it got.
 	if [ "${unread}" -eq 1 ]; then
 		return 2
 	fi
 	return 1
 }
 
-# Liveness is alive_on from common.sh, the three-valued form; the local
-# node_alive is gone. Its reason stands: a healthy muted leader changes no
-# role, so its log is static and a crashed process leaves the same static
-# signature; only a live pid separates the two. The old probe also returned the
-# ssh 255 of a dead transport as "dead", the same DEFER-072 collapse in the
-# closed direction, and unreadable now gets named instead of borrowed.
+# alive_on, from common.sh, tells a muted leader from one that crashed. Neither
+# writes a new role line, so only the pid tells them apart.
 
-# ceded_count prints how many role=follower leader=0 lines a node has logged. Every
-# node logs one at boot (it starts a follower with no leader), so this reads one on
-# a leader that never ceded and two or more once the muted leader steps down at its
-# own term, the CheckQuorum step-down signature (leader=0 because an isolated egress
-# heard no higher term). Each re-win and re-cede adds another, so a count above one
-# is the proof of a step-down that the lone boot line cannot fake.
+# ceded_count prints how many role=follower leader=0 lines a node has logged.
+# Every node logs one when it starts, so a leader that never stepped down has
+# one, and one that did has two or more. leader=0 is what the node logs when it
+# steps down at its own term, without having heard of a higher one.
 ceded_count() {
 	local c
 	c="$(read_on "$1" "0 1" 'grep -cE "role=follower leader=0" naylamp/logs/node.log 2>/dev/null')" || return 2
@@ -289,9 +251,8 @@ ceded_count() {
 }
 
 # leader_count prints how many role=leader lines a node has logged. A peer that
-# takes the term after the muted leader steps down raises this above its pre-mute
-# baseline, which is how the positive names the new leader without mistaking a peer
-# that only led transiently during the relocation election for it.
+# takes over raises it above the count from before the mute, so a peer that led
+# for a moment while the leader was being moved is not taken for the new one.
 leader_count() {
 	local c
 	c="$(read_on "$1" "0 1" 'grep -cE "role=leader" naylamp/logs/node.log 2>/dev/null')" || return 2
@@ -308,19 +269,17 @@ wait_for_leader() {
 	return 1
 }
 
-# mute_installed asks three ways through ask_on, so no verdict is read off a
-# mute that silently did not take, and no clean bill is read off a host that
-# would not answer: 0 rule present, 1 rule absent, 2 unreadable (DEFER-072).
+# mute_installed asks whether the rule is there, so that no verdict is read
+# after a mute that did not take: 0 it is, 1 it is not, 2 the host could
+# not be read.
 mute_installed() {
 	ask_on "$1" "sudo iptables -C OUTPUT -d ${PRIV[1]} -p tcp --dport ${CLIENT_PORT} -j DROP"
 }
 
-# mute_pkts prints the packet counter of the client-ack DROP rule on a node, 0 if
-# the rule is absent. -x prints exact counts, the hardware analog of the
-# simulation's DroppedByEdge: a counter above zero proves the mute dropped real
-# frames rather than merely being installed. It returns 2 when the read cannot
-# be made whole (DEFER-072); the remote pipeline's own status stays awk's, so a
-# sudo failure still reads as 0 packets, the closed direction it always was.
+# mute_pkts prints how many packets the rule has dropped, or 0 if there is no
+# rule. Above zero, the rule dropped real traffic and was not only installed. It
+# returns 2 when the read did not arrive whole. The status is the one of awk, so
+# a sudo that fails reads as 0 packets, and the check that uses it fails.
 mute_pkts() {
 	local c
 	c="$(read_on "$1" 0 "sudo iptables -L OUTPUT -v -n -x 2>/dev/null | awk '/DROP/ && /dpt:${CLIENT_PORT}/ {print \$1; exit}'")" || return 2
@@ -334,10 +293,9 @@ field() {
 
 # ---- client wrappers --------------------------------------------------------
 
-# group_natural prints the -group string in id order 1,2,3. With leadership on node
-# 2 or 3, group[0] is node 1, a follower and the client's co-located host, so every
-# fresh operation's first attempt is a healthy first contact that redirects, the
-# same shape the simulation drives.
+# group_natural prints the -group string in the order 1,2,3. With the leader on
+# node 2 or 3, the first member is a follower, so the first attempt of every
+# operation reaches a healthy node that redirects it.
 group_natural() {
 	local g="" x
 	for x in "${NODE_IDS[@]}"; do
@@ -347,8 +305,8 @@ group_natural() {
 	printf '%s' "$g"
 }
 
-# group_leader_first prints the -group string with the given leader listed first,
-# so generation 0 of the single-operation client targets it directly.
+# group_leader_first prints the -group string with the leader first, so that the
+# client of a single operation aims at it.
 group_leader_first() {
 	local L="$1" g x
 	g="${L}=${PRIV[$L]}:${NODE_PORT}"
@@ -360,29 +318,27 @@ group_leader_first() {
 	printf '%s' "$g"
 }
 
-# client_reach runs the service-health load on host 1 as id 90: one long-lived
-# router with rotation on, ticked at the node cadence, re-issuing the write up to
-# count times within the deadline. It prints the client output and appends exit=N.
+# client_reach runs the continuous load on host 1 as id 90: one router that
+# lives for the whole load, ticked at the pace of the nodes, that writes up to
+# count times before the deadline. It adds exit=N to the output.
 client_reach() {
 	local dl="$1" cnt="$2" group
 	group="$(group_natural)"
 	run_on 1 "cd naylamp && NAYLAMP_TLS_CERT=certs/node-${CLIENT_ID}.pem NAYLAMP_TLS_KEY=certs/node-${CLIENT_ID}-key.pem NAYLAMP_TLS_CA=certs/ca.pem ./bin/naylampd client -listen ${PRIV[1]}:${CLIENT_PORT} -group '${group}' -op put -id ${MARKER_ID} -vec ${VEC} -service-health -count ${cnt} -tick ${TICK_MS}ms -deadline ${dl}; echo exit=\$?" 2>&1
 }
 
-# client_single runs today's single-operation client (the feature off) on host 1,
-# with the leader listed first and a deadline, and appends exit=N. This is the
-# byte-identical default binary path the attribution and bite verdicts measure.
+# client_single runs one operation on host 1 with the feature off, with the
+# leader first in the group and a deadline, and adds exit=N to the output.
 client_single() {
 	local L="$1" dl="$2" group
 	group="$(group_leader_first "$L")"
 	run_on 1 "cd naylamp && NAYLAMP_TLS_CERT=certs/node-${CLIENT_ID}.pem NAYLAMP_TLS_KEY=certs/node-${CLIENT_ID}-key.pem NAYLAMP_TLS_CA=certs/ca.pem ./bin/naylampd client -listen ${PRIV[1]}:${CLIENT_PORT} -group '${group}' -op put -id ${MARKER_ID} -vec ${VEC} -deadline ${dl}; echo exit=\$?" 2>&1
 }
 
-# ---- cluster lifecycle ------------------------------------------------------
+# ---- starting and moving the cluster ----
 
-# wipe_hosts clears data and logs on all three hosts and recreates the empty dirs,
-# so each phase reads a pristine cluster. The binary and certificates under
-# naylamp/bin and naylamp/certs are left in place.
+# wipe_hosts clears the data and the logs on the three hosts, so that each phase
+# starts clean. The binary and the certificates stay.
 wipe_hosts() {
 	local n
 	for n in "${NODE_IDS[@]}"; do
@@ -390,23 +346,19 @@ wipe_hosts() {
 	done
 }
 
-# ensure_leader_off_1 lands leadership on node 2 or 3 by redrawing the whole
-# cluster, bounded, because the election is randomized and node 1 wins about one
-# start in three. Node 1 co-locates the client and cannot be muted, so the muteable
-# leader must be node 2 or 3. Node 1 re-winning a redraw is not assumed away: every
-# redraw re-reads the fresh role line and redraws again until it lands or the bound
-# is spent.
+# ensure_leader_off_1 restarts the whole cluster until node 2 or 3 leads, up
+# to a limit. The client runs with node 1, which cannot be muted, and node 1
+# wins about one election in three. The role lines are read again after
+# every restart.
 ensure_leader_off_1() {
 	local tries=0 L rc=0
 	L="$(find_leader)" || rc=$?
 	while [ -z "${L}" ] || [ "${L}" = 1 ]; do
 		tries=$((tries + 1))
 		[ "${tries}" -le "${RESTART_TRIES}" ] || return 1
-		# ${L:-none} WAS A LIE WHENEVER A HOST COULD NOT BE READ, and this loop is
-		# one of the places where such a note reaches a GREEN artifact: a later
-		# redraw can find a leader, this returns 0, the run goes on and seals with
-		# the sentence already printed. An artifact line gets quoted on its own,
-		# so it has to be true on its own, and none was not.
+		# When a host cannot be read, the note says so. The run can still end
+		# well after it, and "there is no leader" would then be a false line
+		# in its record.
 		if [ "${rc}" -eq 2 ]; then
 			note "the leader could NOT BE NAMED: a node's role line could not be read, which is not the same as there being no leader; redrawing (attempt ${tries}) to land it on node 2 or 3"
 		elif [ -z "${L}" ]; then
@@ -424,10 +376,10 @@ ensure_leader_off_1() {
 	return 0
 }
 
-# prepare_phase brings up a pristine cluster for one phase with the given extra node
-# flags (empty for the default off, -service-health for on), then relocates
-# leadership onto node 2 or 3. The flags reach the nodes through cluster.sh, which
-# reads NAYLAMP_GATE_NODE_FLAGS. Returns non-zero if no leader lands off node 1.
+# prepare_phase starts a clean cluster with the extra flags given for the nodes,
+# none or -service-health, and moves the leader to node 2 or 3. The flags reach
+# the nodes through cluster.sh, which reads NAYLAMP_GATE_NODE_FLAGS. It returns
+# non-zero if no leader lands off node 1.
 prepare_phase() {
 	local flags="$1"
 	export NAYLAMP_GATE_NODE_FLAGS="${flags}"
@@ -439,25 +391,18 @@ prepare_phase() {
 	return 0
 }
 
-# record_binary_digests reads the sha256 of the deployed naylampd on each host, so
-# the hygiene guard can prove the fleet is homogeneous, the standing requirement of
-# the wire bit that a prior build would reject.
+# record_binary_digests reads the sha256 of naylampd on each host. The three
+# have to be equal, because an older build refuses the bit that the feature adds
+# to the messages.
 record_binary_digests() {
 	local n d rc
 	SAME_BINARY=1
 	FIRST_DIGEST=""
 	for n in "${NODE_IDS[@]}"; do
-		# THE STATUS IS CAUGHT INSTEAD OF KILLING THE RUN, and this is the shape
-		# DEFER-083 settles on in the register. Written bare, this
-		# assignment ended the whole gate the moment a host stopped answering:
-		# run_on returns 255, pipefail makes that the pipeline's status, the
-		# status of an assignment is the status of its substitution, and set -e
-		# kills the script on this line, before the note below can name the host.
-		# Measured on this function extracted verbatim with a run_on that refuses
-		# node 2: rc=255, one line printed, and the caller's end_check never
-		# reached, so its verdict stayed unrecorded rather than failing.
-		#
-		# An unreadable host is not a digest and is not an empty one either.
+		# The status is kept. Under pipefail and set -e an ssh that fails would
+		# end the script on this line, before the note below names the host and
+		# before the caller records its verdict. A host that cannot be read has
+		# no digest, and that is not an empty one either.
 		d="$(run_on "$n" 'sha256sum naylamp/bin/naylampd 2>/dev/null | cut -d" " -f1' 2>/dev/null | tr -dc '0-9a-f')" && rc=0 || rc=$?
 		if [ "${rc}" -ne 0 ]; then
 			note "node ${n} naylampd sha256 could not be read (ssh exited ${rc}); an unreadable host is not a matching build"
@@ -476,9 +421,9 @@ record_binary_digests() {
 
 # ---- phases -----------------------------------------------------------------
 
-# pre builds and deploys one binary to all three hosts, records its digest, and
-# brings up a cluster with leadership relocated off node 1. A relocation that never
-# lands aborts the whole run with a clear message rather than muting node 1.
+# pre builds one binary and deploys it to the three hosts, records its digest,
+# and starts a cluster with the leader off node 1. If no leader lands there,
+# the run stops.
 pre() {
 	note "SH.pre: homogeneous build and deploy, fresh cluster, leadership on node 2 or 3"
 	"${GATE_DIR}/build.sh" || stop "SH.pre: build.sh failed; cannot run the gate"
@@ -493,10 +438,9 @@ pre() {
 	note "SH.pre: ready, leader is node $(find_leader)"
 }
 
-# bite proves the client-ack mute drops real traffic before any later verdict
-# trusts it, reusing the red control of retry.sh: a write to the muted leader must
-# fail and the DROP rule must count packets, which also settles that the TCP
-# re-dial does not slip past the rule.
+# bite checks that the mute drops real traffic before a later verdict relies on
+# it. A write to the muted leader has to fail and the rule has to count packets,
+# which also shows that a new TCP connection does not get past it.
 bite() {
 	note "SH.bite: the client-ack mute must bite before any later verdict is trusted"
 	if ! prepare_phase ""; then
@@ -537,11 +481,9 @@ bite() {
 	"${GATE_DIR}/partition.sh" unmute "$L" >/dev/null 2>&1 || true
 }
 
-# negative is the on-signal control on hardware: a healthy cluster, the feature on,
-# no mute, a continuous load whose first contact lands on a follower at group[0].
-# The leader must never cede over the load window and every operation must be
-# served, the first-contact hysteresis holding as the simulation's negative control
-# requires.
+# negative: a healthy cluster with the feature on, no mute, and a continuous
+# load whose first attempt reaches a follower. The leader must not step down and
+# every operation must be served.
 negative() {
 	note "SH.negative: healthy cluster, feature on, no mute; the leader must never cede and every op is served"
 	if ! prepare_phase "-service-health"; then
@@ -564,9 +506,8 @@ negative() {
 	rc_after="$(role_line_count "$L")" || counts_ok=0
 	local alive_rc=0
 	alive_on "$L" || alive_rc=$?
-	# The load is deadline bound, so its last emitted operation is cut off before it
-	# can resolve: served is attempted or attempted minus that one truncated op, never
-	# fewer on a healthy cluster. Tolerate exactly that one, and require the rest served.
+	# The load ends at its deadline, so its last operation can be cut off. One
+	# operation less than the number attempted is accepted, and no more.
 	if [ "${ex:-}" = 0 ] &&
 		[ -n "${served}" ] && [ -n "${attempted}" ] && [ "${served}" -gt 0 ] && [ "$((attempted - served))" -le 1 ] &&
 		[ "${counts_ok}" -eq 1 ] && [ "${rc_after:-0}" = "${rc_before:-0}" ] && [ "${alive_rc}" -eq 0 ]; then
@@ -585,10 +526,9 @@ negative() {
 	end_check SH.negative
 }
 
-# attribution is the off-signal measurement: the deployed default binary, under
-# mute, no heal. The muted leader holds office for a generous window of the same
-# order as the on-signal budget and the operation is never served, the status quo
-# the positive is measured against.
+# attribution: the same mute with the feature off, and no heal. The leader stays
+# for a time of the same order as the budget of the check below, and the
+# operation is never served.
 attribution() {
 	note "SH.attribution: feature off (the deployed default), under mute, no heal; the leader holds and the op is never served"
 	if ! prepare_phase ""; then
@@ -640,13 +580,10 @@ attribution() {
 	"${GATE_DIR}/partition.sh" unmute "$L" >/dev/null 2>&1 || true
 }
 
-# positive is the recovery verdict: the feature on, under mute, no heal, a
-# continuous load. The muted leader cedes at its own term, a peer takes over, and
-# the client is served within the eventual budget while the DROP rule stays
-# installed and counts packets, the edge never healed. The mute is applied to the
-# original leader and never lifted during the verdict; if it re-wins the election
-# it released, it is muted again and cedes again, the eventual tail the budget
-# covers.
+# positive: the feature on, a mute that is never lifted, and a continuous load.
+# The leader steps down at its own term, a peer takes over, and the client is
+# served within the budget while the rule is still there and counts packets. If
+# the old leader wins again, it is muted again and steps down again.
 positive() {
 	note "SH.positive: feature on, under mute, no heal; the leader cedes, a peer serves the client, the edge never heals"
 	if ! prepare_phase "-service-health"; then
@@ -658,8 +595,8 @@ positive() {
 	local rc_before cede_before counts_ok=1
 	rc_before="$(role_line_count "$L")" || counts_ok=0
 	cede_before="$(ceded_count "$L")" || counts_ok=0
-	# Baseline the peers' leadership so a peer that only led during the relocation
-	# election is not later mistaken for the new leader.
+	# The count of each peer before the mute, so that a peer that led for a
+	# moment while the leader was being moved is not taken for the new one.
 	local -a lead_base
 	for n in "${NODE_IDS[@]}"; do
 		lead_base[n]="$(leader_count "$n")" || counts_ok=0
@@ -726,17 +663,15 @@ positive() {
 	"${GATE_DIR}/partition.sh" unmute "$L" >/dev/null 2>&1 || true
 }
 
-# hygiene is the closing guard: the mute rules are removed, iptables is clean on
-# the muteable nodes, and the three hosts ran one binary.
+# hygiene: the rules are gone from nodes 2 and 3, and the three hosts
+# ran one binary.
 hygiene() {
 	note "SH.hygiene: rules removed, iptables clean on nodes 2 and 3, one binary across the fleet"
 	begin_check
 	teardown
 	local n ar clean=1 leftover=""
 	for n in 2 3; do
-		# The probe says which of the three it is. The old form returned the ssh
-		# status raw, so a host that would not answer read as "rule absent" and
-		# passed as clean, the site DEFER-072 names for this verdict.
+		# A host that does not answer is not a host without the rule.
 		ar=0
 		mute_installed "$n" || ar=$?
 		case "${ar}" in
@@ -759,7 +694,7 @@ hygiene() {
 	end_check SH.hygiene
 }
 
-# ---- dispatch ---------------------------------------------------------------
+# ---- main ----
 
 teardown
 left="$(verify_unmuted || true)"

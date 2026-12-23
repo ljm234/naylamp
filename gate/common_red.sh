@@ -1,22 +1,20 @@
 #!/usr/bin/env bash
-# common_red.sh: the red arm of common.sh, and its proof of safety.
+# common_red.sh: the tests of common.sh, and of the parts of other gates that
+# read what a host answers.
 #
-# It exercises ask_on, read_on and alive_on against a STUB ssh that runs the
-# remote commands for real (bash, coreutils and all) inside fake home dirs,
-# with only sudo iptables staged. The rows cover the envelope, the exact
-# collapse DEFER-072 names, the election log shape, and OM.hygiene end to end,
-# because that verdict has its own subcommand. The other converted sites share
-# one of the three shapes these rows prove at the envelope level; their wiring
-# is verified by inspection and bash -n, and each gate's first real run proves
-# it in anger. That limit is declared, not hidden.
+# They run ask_on, read_on and alive_on against a stub of ssh, which runs the
+# remote commands for real, with bash, inside made-up home folders. Only sudo
+# iptables is replaced. The rows cover the three answers of those functions, the
+# read of an election log, and `omnibus.sh hygiene` from end to end, which is
+# the one verdict with a subcommand of its own. The other places that use the
+# three functions have no row here.
 #
-# THE STUB IS THE DANGEROUS OBJECT and it is built so it cannot fabricate:
-# it answers only for the fake fleet in NAYLAMP_GATE_HOSTS and only under
-# NAYLAMP_RED_ARM=1, and it names itself on stderr otherwise, so a real gate
-# with this file in front of the real ssh dies loud at its first probe. The
-# workspace lives at gate/out/common-red (literal path, ignored, swept by make
-# clean), it is rebuilt from zero on every run, and it is removed again when
-# the rows are green. Nothing here exports anything to the caller's shell.
+# The stub cannot be taken for the real ssh. It answers only for the made-up
+# hosts of NAYLAMP_GATE_HOSTS and only with NAYLAMP_RED_ARM=1. Otherwise it says
+# what it is on stderr and fails, so a real gate that found it first in its PATH
+# would stop at its first question. The work folder is gate/out/common-red. Git
+# ignores it, every run makes it again, and it is removed when every row passes.
+# Nothing is exported to the shell that calls this script.
 set -euo pipefail
 
 GATE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -58,8 +56,8 @@ for n in 1 2 3; do
 	: > "${RED}/state/rules.${n}"
 	: > "${RED}/state/${n}.mode"
 done
-# Canned node logs: node 1 leads at term 1, the others follow. The election
-# shape rows read these byte for byte.
+# The logs of the nodes: node 1 leads at term 1 and the others follow. Some rows
+# compare them byte by byte.
 printf '2026-08-25T00:00:01Z role=follower leader=0 term=0\n2026-08-25T00:00:11Z role=candidate leader=0 term=1\n2026-08-25T00:00:12Z role=leader leader=1 term=1\n' > "${RED}/home/1/naylamp/logs/node.log"
 printf '2026-08-25T00:00:01Z role=follower leader=0 term=0\n2026-08-25T00:00:13Z role=follower leader=1 term=1\n' > "${RED}/home/2/naylamp/logs/node.log"
 printf '2026-08-25T00:00:01Z role=follower leader=0 term=0\n2026-08-25T00:00:13Z role=follower leader=1 term=1\n' > "${RED}/home/3/naylamp/logs/node.log"
@@ -72,18 +70,21 @@ export NAYLAMP_GATE_PRIVATE="198.51.100.1,198.51.100.2,198.51.100.3"
 export NAYLAMP_GATE_KEY="${RED}/naylamp-red-key"
 export PATH="${RED}/bin:${PATH}"
 
-# ---- the stub ssh ------------------------------------------------------------
+# ---- the stub of ssh ----
 #
-# Parses the option noise, maps user@host to a fake node, and runs the command
-# with bash inside that node's fake home, with the stub dir on PATH so sudo
-# resolves to the shim. THREE scenarios per node, set by writing "down", "cut"
-# or "nolog" into state/<n>.mode: down returns 255 to everything except the bare
-# "true" that require_hosts_reachable sends, because the hole DEFER-072 names is
-# the transport that dies MID-RUN, not the blackout the reachability probe
-# already catches; cut prints a couple of lines and dies, the ssh severed
-# mid-cat; and nolog answers everything except a read of the node log, which is
-# the state cut cannot produce when the answer is a single line, because then
-# read_on's terminator still fits inside the two lines the cut keeps.
+# It skips the options, maps user@host to a node, and runs the command with
+# bash inside the home folder of that node, with the folder of the stubs first
+# in PATH so that sudo is the one below. state/<n>.mode puts a node in one of
+# three states:
+#
+#   down   everything fails with 255 except a bare `true`, which is what
+#          require_hosts_reachable sends. It is a connection that dies in the
+#          middle of a run, after that check has passed
+#   cut    a command that reads a file prints two lines and dies, as when ssh is
+#          cut in the middle of a cat
+#   nolog  everything answers except a read of the node log. cut cannot give
+#          this state when the answer is one line, because the last line that
+#          read_on adds still fits in the two that are kept
 cat > "${RED}/bin/ssh" <<'STUB'
 #!/usr/bin/env bash
 set -u
@@ -138,12 +139,12 @@ cd "${RED}/home/${n}" && PATH="${RED}/bin:${PATH}" NAYLAMP_RED_NODE="${n}" bash 
 STUB
 chmod +x "${RED}/bin/ssh"
 
-# ---- the stub sudo -----------------------------------------------------------
+# ---- the stub of sudo ----
 #
-# Only `sudo iptables` exists, backed by state/rules.<n> with one "CHAIN PEER"
-# line per DROP rule, matched on chain and peer alone (the tcp/dport probes the
-# servicehealth gates send read as the same rule; no row here needs them told
-# apart). -D exits 1 when the rule is absent, so the delete loops terminate.
+# Only `sudo iptables` exists. state/rules.<n> holds one line "CHAIN PEER" for
+# each DROP rule, and a rule is matched by chain and peer alone, so one that
+# also names a port reads as the same rule; no row needs to tell them apart. -D
+# exits 1 when the rule is not there, which is what ends the loops that delete.
 cat > "${RED}/bin/sudo" <<'SHIM'
 #!/usr/bin/env bash
 set -u
@@ -195,7 +196,7 @@ esac
 SHIM
 chmod +x "${RED}/bin/sudo"
 
-# ---- 0: the instrument on itself ---------------------------------------------
+# ---- 0: the stubs themselves ----
 
 out="$("${RED}/bin/ssh" -o BatchMode=yes root@9.9.9.9 true 2>&1)" && rc=0 || rc=$?
 row "0a" "255" "${rc}" "the stub refuses a host outside the fake fleet"
@@ -254,11 +255,8 @@ esac
 row "0n" "no-terminator/255" "${got}/${rc}" "a cut stream loses its terminator and the status says 255"
 printf '' > "${RED}/state/1.mode"
 
-# nolog is the third scenario and it earns its row for the same reason the other
-# two have theirs: a mode nobody exercises is a mode that can rot. It exists
-# because cut cannot produce this state for a one-line answer, and that is not
-# an argument, it is the row below: with the log unreadable the bare probe still
-# answers, so the host is ALIVE, and only the log read fails.
+# nolog has rows of its own, as the other two states do. The bare probe still
+# answers, so the host is alive, and only the read of the log fails.
 printf 'nolog' > "${RED}/state/2.mode"
 "${RED}/bin/ssh" ubuntu@203.0.113.12 true >/dev/null 2>&1 && rc=0 || rc=$?
 row "0o" "0" "${rc}" "a nolog node is alive: the bare probe still answers"
@@ -266,7 +264,7 @@ out="$("${RED}/bin/ssh" ubuntu@203.0.113.12 'grep -E "role=" naylamp/logs/node.l
 row "0p" "255/" "${rc}/${out}" "and only its log read fails, which is what separates an unreadable log from a dead host"
 printf '' > "${RED}/state/2.mode"
 
-# ---- the envelope, sourced once ----------------------------------------------
+# ---- common.sh, sourced once ----
 
 source "${GATE_DIR}/common.sh"
 
@@ -328,7 +326,7 @@ alive_on 2 && rc=0 || rc=$?
 row "C4" "2" "${rc}" "alive_on: a down host is unreadable"
 printf '' > "${RED}/state/2.mode"
 
-# ---- D: OM.hygiene end to end, the one converted verdict with a subcommand ---
+# ---- D: omnibus.sh hygiene, from end to end ----
 
 out="$(bash "${GATE_DIR}/omnibus.sh" hygiene 2>&1)" && rc=0 || rc=$?
 case "${out}" in
@@ -365,18 +363,14 @@ esac
 row "D4" "fail-digest" "${got}" "the digest half, which already failed closed, still does"
 printf 'red-arm fake naylampd, same build everywhere\n' > "${RED}/home/3/naylamp/bin/naylampd"
 
-# ---- E: tls.sh health_check, the seventh and last of the run_on questions -----
+# ---- E: health_check of tls.sh ----
 #
-# THE FUNCTION IS EXTRACTED FROM tls.sh BY TEXT and evaluated here, so these rows
-# run the real body and cannot drift from a copy of it. tls.sh is not run end to
-# end the way omnibus.sh hygiene is above, and the reason is declared rather than
-# hidden: its four checks need tcpdump, openssl, a capture host and minted
-# certificates, so the largest unit this stub can drive is the function itself.
+# The function is taken from tls.sh by its text and evaluated here, so that
+# these rows run the real one. tls.sh is not run whole, because its checks need
+# tcpdump, openssl, a host that captures traffic, and certificates.
 #
-# The extraction carries its own anti-vacuity guard, which is the class the hook
-# guard already writes down: an awk that stopped matching would define nothing,
-# the rows below would call whatever else answered to that name, and the arm
-# would go green having tested nothing at all.
+# If the text stopped matching, awk would give nothing and the rows below would
+# test nothing. So what comes out has to be long enough and to hold read_on.
 hc_src="$(awk '/^health_check\(\) \{/{f=1} f{print} f&&/^\}$/{exit}' "${GATE_DIR}/tls.sh")"
 hc_lines="$(printf '%s\n' "${hc_src}" | grep -c . || true)"
 case "${hc_src}" in *read_on*) hc_form=si ;; *) hc_form=no ;; esac
@@ -387,14 +381,12 @@ if [ "${hc_lines}" -lt 10 ] || [ "${hc_form}" != si ]; then
 fi
 eval "${hc_src}"
 
-# E1 is the control, and without it a function that answered 2 to everything
-# would score exactly as well as the fixed one.
+# E1 is the control: every node can be read and one of them leads.
 out="$(health_check 2>&1)" && rc=0 || rc=$?
 row "E1" "0" "${rc}" "health_check: three readable nodes with a leader among them answer 0"
 
-# E2 and E3 are one state read twice, the VALUE and the LINE, because the
-# collapse was in both at once: the caller got an empty string and the operator
-# got a sentence claiming the node had no role line.
+# E2 and E3 look at one state twice, at the status and at the text. The caller
+# gets the status and the operator gets the line, and both have to be right.
 printf 'nolog' > "${RED}/state/2.mode"
 out="$(health_check 2>&1)" && rc=0 || rc=$?
 row "E2" "0" "${rc}" "health_check: a leader was found, so an unreadable third host does not change the answer"
@@ -402,42 +394,34 @@ said="$(printf '%s\n' "${out}" | grep -c 'node 2: role line COULD NOT BE READ' |
 lied="$(printf '%s\n' "${out}" | grep -c 'node 2: no role line yet' || true)"
 row "E3" "1/0" "${said}/${lied}" "health_check: the unreadable node is NAMED unreadable, and no longer reported as having no role line"
 
-# E4 carries the whole point. Node 1 is the only leader in the canned logs, so it
-# is rewritten to a follower for these two rows and put back byte for byte after.
+# E4: node 1 is the only leader in these logs, so it becomes a follower for two
+# rows and is put back afterwards.
 cp "${RED}/home/1/naylamp/logs/node.log" "${RED}/state/node1.log.kept"
 printf '2026-08-25T00:00:01Z role=follower leader=0 term=0\n2026-08-25T00:00:13Z role=follower leader=1 term=1\n' > "${RED}/home/1/naylamp/logs/node.log"
 out="$(health_check 2>&1)" && rc=0 || rc=$?
 row "E4" "2" "${rc}" "health_check: no leader found AND a host unreadable answers 2, which is not the same as a fleet that has no leader"
 
-# E5 is what stops the third value from swallowing the second: with every host
-# readable and still no leader, the answer has to be 1 and not 2.
+# E5: with every host readable and no leader, the answer is 1 and not 2.
 printf '' > "${RED}/state/2.mode"
 out="$(health_check 2>&1)" && rc=0 || rc=$?
 row "E5" "1" "${rc}" "health_check: no leader with every host readable is still a plain no, and answers 1"
 cp "${RED}/state/node1.log.kept" "${RED}/home/1/naylamp/logs/node.log"
 
-# ---- F: find_leader's third value, and the note that used to lie -------------
+# ---- F: the third answer of find_leader ----
 #
-# THE STATE THAT MAKES THE OLD NOTES LIE is one state and not a family: a host
-# that is ALIVE and whose node log cannot be read, with the office on it. The
-# old code read that as the empty string, printed the word "none", and so said
-# there is no leader when there is one nobody could read. The nolog mode of the
-# stub above is exactly that state, which is why it was built.
+# The state is a host that is alive and leads, and whose log cannot be read.
+# find_leader must not answer that there is no leader.
 #
-# find_leader comes in TWO code shapes and both are exercised: omnibus.sh runs an
-# alive_on guard ahead of the read, servicehealth.sh does not. The guarded shape
-# has TWO ways to reach its third value, an unreadable LIVENESS probe and an
-# unreadable ROLE LINE, and both get a row, because the first version of this
-# section only reached the second and a mutant that deleted the first stayed
-# green. A DEAD node gets a row too, for the opposite reason: it must NOT raise
-# the third value, or the shape's whole purpose is gone.
+# It has two forms. The one of omnibus.sh asks alive_on before it reads the
+# log, and the one of servicehealth.sh does not. The first has two ways to its
+# third answer, a probe of the process and a role line that cannot be read,
+# and each has a row. A dead node has a row too, because it must not give the
+# third answer.
 #
-# fl_take extracts a function BY TEXT and leaves it in fl_src. THE CHECK RUNS IN
-# THE MAIN SHELL and not inside a substitution, which is where the first version
-# of this guard was wrong: `eval "$(guard ...)"` runs the guard's exit in a
-# subshell, eval takes an empty string, set -e never sees a status, and the
-# PREVIOUS definition stays in scope. A guard written against a dead instrument,
-# dead itself.
+# fl_take takes a function by its text and leaves it in fl_src. The check is
+# made in the main shell. Inside `eval "$(...)"` its exit would only end a
+# subshell, eval would take an empty text, and the previous definition would
+# stay in use.
 fl_src=""
 fl_take() { # $1 file, $2 function, $3 fewest lines, $4 text it has to hold
 	fl_src="$(awk -v fn="^$2\\\\(\\\\) \\\\{" '$0 ~ fn {f=1} f{print} f&&/^\}$/{exit}' "$1")"
@@ -492,8 +476,7 @@ rc=0; out="$(find_leader 2>/dev/null)" || rc=$?
 row "F4" "1/" "${rc}/${out}" "find_leader, guarded shape: a DEAD node does not raise the third value, which is the distinction the guard exists for"
 printf '%s' "$$" > "${RED}/home/3/naylamp/naylampd.pid"
 
-# The form without that check, which three of the five scripts
-# carry, on the same state.
+# The form without that check, on the same state.
 fl_take "${GATE_DIR}/servicehealth.sh" find_leader 12 'unread=1' || exit 1
 eval "${fl_src}"
 printf "${LIDER}" 2 > "${RED}/home/2/naylamp/logs/node.log"
@@ -517,15 +500,15 @@ rc=0; out="$(find_leader 2>/dev/null)" || rc=$?
 row "F7" "0/3" "${rc}/${out}" "find_leader: a leader found AFTER an unreadable host is still a leader, which is the order that proves it"
 printf '' > "${RED}/state/1.mode"
 
-# ---- F8: the note, from end to end, on a path that ends green ----
+# ---- F8: the note, from end to end, on a path that ends well ----
 #
 # The loop prints its note, a later look finds a leader, the function returns 0
-# and the run goes on, so the note ends up in a green artifact. The cluster.sh
-# of this row makes the log of node 2 readable again when it is told to start,
-# as a real start would.
+# and the run goes on, so the note stays in the record of a run that passed. The
+# cluster.sh of this row makes the log of node 2 readable again when it is told
+# to start, as a real start would.
 #
-# Both outputs are captured: the note does not name the host, and
-# find_leader names it on stderr.
+# Both outputs are captured: the note does not name the host, and find_leader
+# names it on stderr.
 mkdir -p "${RED}/fakegate"
 cat > "${RED}/fakegate/cluster.sh" <<'FAKE'
 #!/usr/bin/env bash
@@ -568,11 +551,11 @@ cp "${RED}/state/node2.log.f" "${RED}/home/2/naylamp/logs/node.log"
 cp "${RED}/state/node3.log.f" "${RED}/home/3/naylamp/logs/node.log"
 cp "${RED}/state/node1.pid.f" "${RED}/home/1/naylamp/naylampd.pid"
 
-# ---- G: the third value of wait_converged ----
+# ---- G: the third answer of wait_converged ----
 #
 # An unreadable host must not make cluster_converged answer that a fleet has not
-# converged. That answer reaches a note, and the note would state something
-# false in a green artifact.
+# converged. That answer reaches a note, and the note would say something false
+# in the record of a run that passed.
 #
 # leader_role is taken from this same script, checkquorum.sh, and not left as
 # section F had it, so that the rows speak of one file.
@@ -662,11 +645,11 @@ h_bucle() { # $1 the value of the first turn, $2 the one of the others
 		# each $(date +%s) runs in a subshell of its own.
 		echo 0 > "${RED}/state/h-clock"
 		date() { [ "$*" = "+%s" ] || return 1; local n; n="$(cat "${RED}/state/h-clock")"; echo "$((n + 1))" > "${RED}/state/h-clock"; if [ "${n}" -le 200 ]; then echo 100; else echo "$((n - 100))"; fi; }
-		# The row's cluster_converged ends the row after 1000 reads, about five
-		# times the 201 a sound loop makes, with an answer that begins with rc= and
-		# says why: a loop whose budget never runs out fails the row instead of
-		# holding the arm. It ends the subshell with status 0, so that under the
-		# set -e and pipefail of the arm the answer reaches the row.
+		# The cluster_converged of this row ends the row after 1000 reads, about
+		# five times the 201 a sound loop makes, with an answer that begins with
+		# rc= and says why. A loop whose budget never runs out then fails the
+		# row, and does not hold the script. It ends the subshell with status 0,
+		# so that under set -e and pipefail the answer reaches the row.
 		eval "i=0; cluster_converged() { i=\$((i + 1)); if [ \"\${i}\" -gt 1000 ]; then echo \"rc=none, the row stopped the loop after 1000 reads of cluster_converged\"; exit 0; fi; [ \"\${i}\" -ne 1 ] || return $1; return $2; }"
 		eval "${w_src}"
 		wait_converged 1
@@ -716,25 +699,19 @@ cp "${RED}/state/node1.log.f" "${RED}/home/1/naylamp/logs/node.log"
 cp "${RED}/state/node2.log.f" "${RED}/home/2/naylamp/logs/node.log"
 cp "${RED}/state/node3.log.f" "${RED}/home/3/naylamp/logs/node.log"
 
-# ---- T: the tripwire, DEFER-073's instrument ----------------------------------
+# ---- T: the two forms that must not be used ----
 #
-# The two banned shapes are run_on in a condition and run_on piped into a
-# local grep -q, the two forms the fifteen sites used to collapse. A grep
-# cannot parse nested quoting, so pipes inside the remote string (which run on
-# the host, like the -test.list count in p1.sh) are out of its reach by
-# construction; the item declares that limit.
+# run_on in a condition, and run_on piped into a local grep -q, hide a host that
+# cannot be read. This sweep looks for both in every script of gate/. It does
+# not see into a quoted string, so a pipe that runs on the host is not counted.
 #
-# The alarm judges NOTHING. The sweep has no exclusions, not comments and not
-# this file, and its output must equal gate/common_red_pins.txt byte for byte.
-# A pin is file plus EXACT TEXT, never a line number: three of the five pins
-# live in files edited every day, and a line anchor there fires on any edit
-# above the pin, the false-alarm class this project's register already
-# retired once. The text is the identity: a new hit, a touched text, a
-# deleted pin or a duplicated one all break the equality and come out red
-# with nobody reading anything, while an edit that merely moves a pin inside
-# its file does not, because a place is not a class event. Re-pinning is a
-# deliberate act: run the sweep, look at the diff, rewrite the pins file. The
-# pins live outside the *.sh glob so the pinned text itself is never swept.
+# The sweep judges nothing and leaves nothing out, not even comments or this
+# file. What it finds has to be equal, byte for byte, to
+# gate/common_red_pins.txt. Each line there has the file and the exact text, and
+# no line number, so that an edit above it changes nothing, while a new line, a
+# changed one or a missing one gives a difference. To accept a new one, run the
+# sweep, read the difference and write the file again. The file is not a script,
+# so the sweep does not read it.
 BANNED_RE='\b(if|while|until)[[:space:]]+!?[[:space:]]*run_on[[:space:]]|run_on.*\|[[:space:]]*grep -q'
 PINS="${GATE_DIR}/common_red_pins.txt"
 sweep() {
@@ -747,31 +724,14 @@ hits="$(sweep)"
 if [ "${hits}" = "$(cat "${PINS}")" ]; then
 	eq=equal
 else
-	# THE ONLY FIRING THIS TRIPWIRE CAN GIVE WAS THE ONE NOBODY COULD READ, and
-	# the cause was one line. diff exits 1 when the files differ, which is the
-	# only branch this code runs in; under set -o pipefail that 1 became the
-	# pipeline's status, an assignment takes the status of its command
-	# substitution, and set -e killed the script right here. The row below was
-	# never printed, the diff just computed was thrown away, and the exit trap
-	# announced "0 failing rows or an abort" because FAILURES was still zero.
-	# Measured on a minimal copy of these lines: rc=1, nothing printed after.
-	#
-	# And the status is kept rather than swallowed with a bare || true, because
-	# diff answers THREE things and not two. 0 and 1 are answers about the files;
-	# 2 is diff saying it could not compare them, which under a blanket || true
-	# would print an empty MISMATCH indistinguishable from a one-line difference.
-	# That is the collapse DEFER-072 names, in the instrument this time.
+	# diff exits 1 when the files differ. Under pipefail and set -e that status
+	# would end the script here, before the row is printed, so it is kept. It
+	# has three values: 0 and 1 say whether the files are equal, and 2 says that
+	# diff could not compare them, which must not read as a difference.
 	diff_out="$(diff <(printf '%s\n' "${hits}") "${PINS}" 2>&1)" && diff_rc=0 || diff_rc=$?
-	# THE TRIM NEEDS ITS OWN GUARD, and this is the same defect one floor down.
-	# The first fix pulled diff out of the pipeline and left printf | head inside
-	# a command substitution: head exits after its lines, printf takes EPIPE, and
-	# with pipefail that 141 becomes the substitution's status, so set -e kills
-	# the script here again and the row goes unprinted a second time. Not
-	# reachable with the five pins of today and reachable the day that file grows:
-	# measured on these lines with a diff of 170889 bytes, rc=141, nothing after.
-	# A bare || true is right HERE and wrong one floor up, and the difference is
-	# what the status means: diff's status is an answer about the files, head's is
-	# an accident of how much got trimmed.
+	# head ends after its lines, and with a long difference printf then writes
+	# to a closed pipe. Under pipefail that status would end the script too. It
+	# says nothing about the files, so here it is dropped.
 	if [ "${diff_rc}" -gt 1 ]; then
 		eq="UNREADABLE: diff could not compare the sweep against ${PINS} (status ${diff_rc}): $(printf '%s' "${diff_out}" | head -n 1 || true)"
 	else

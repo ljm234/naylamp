@@ -1,15 +1,14 @@
 #!/usr/bin/env bash
-# common.sh: shared configuration and helpers for the gate scripts. Sourced by
-# every script that touches the hosts: deploy, cluster, partition, checkquorum,
-# faithlog, omnibus, readindex, servicehealth, tls and p1 (build.sh is
-# standalone because it does not touch the hosts). It validates the four
-# environment variables the gate needs, failing loudly and naming the missing
-# one, and builds the host tables the other scripts index by node id.
+# common.sh: the configuration and the helpers that the gate scripts share.
+# Every script that touches the hosts sources it: deploy, cluster, partition,
+# checkquorum, faithlog, omnibus, readindex, servicehealth, tls and p1. build.sh
+# does not, because it works without hosts. It checks the environment variables
+# the gate needs, names the one that is missing, and builds the tables of hosts
+# that the other scripts index by node id.
 #
-# It also carries the rule that keeps a remote READ honest (DEFER-072):
-# questions go through ask_on, read_on or alive_on and never through run_on,
-# and a host that cannot answer is recorded as unreadable, never as clean.
-# run_on stays for actions, whose failure already reports itself.
+# A question to a host goes through ask_on, read_on or alive_on, and never
+# through run_on. A host that cannot answer is then recorded as unreadable, and
+# not as clean. run_on is for actions, whose failure reports itself.
 set -euo pipefail
 
 # GATE_DIR is the directory this file lives in, so the scripts work from any cwd.
@@ -43,13 +42,12 @@ if [ ! -f "${NAYLAMP_GATE_KEY}" ]; then
 	exit 2
 fi
 
-# The red arm of these helpers (gate/common_red.sh) runs the gates against a
-# stub ssh and a fake fleet drawn from the documentation ranges (RFC 5737). No
-# real fleet lives there, so a documentation address in NAYLAMP_GATE_HOSTS is
-# either the red arm or a mistake, and only one of those may proceed. The red
-# arm names itself with NAYLAMP_RED_ARM=1, and when that variable is set every
-# gate announces it on both streams, so a run under a stubbed ssh can never
-# read as sealing evidence.
+# gate/common_red.sh runs the gates against a stub of ssh and a fleet that does
+# not exist, with addresses from the ranges reserved for documentation (RFC
+# 5737). Such an address in NAYLAMP_GATE_HOSTS is either that test or a mistake,
+# so it is accepted only with NAYLAMP_RED_ARM=1. With that variable set, every
+# gate says so on both streams, so that a run with a stubbed ssh is not taken
+# for a real one.
 case ",${NAYLAMP_GATE_HOSTS}," in
 	*,192.0.2.*|*,198.51.100.*|*,203.0.113.*)
 		if [ "${NAYLAMP_RED_ARM:-}" != 1 ]; then
@@ -90,24 +88,22 @@ run_on() {
 	ssh "${SSH_OPTS[@]}" "${NAYLAMP_GATE_USER}@${HOSTS[$n]}" "$@"
 }
 
-# ask_on <node id> <probe>: ask a yes/no question on that host and report THREE
-# outcomes, never two. The probe runs with both streams dropped and picks only
-# the branch, and the remote shell prints the branch it took as a word:
+# ask_on <node id> <probe>: asks a yes or no question on that host and gives one
+# of three answers. The probe runs with both streams dropped, and the remote
+# shell prints which branch it took as a word:
 #
-#	return 0  the host answered YES (the probe exited 0)
-#	return 1  the host answered NO (the probe exited non-zero)
-#	return 2  the host COULD NOT BE READ
+#	return 0  yes: the probe exited 0
+#	return 1  no: the probe exited with another status
+#	return 2  the host could not be read
 #
-# The word is the payload because the status channel cannot carry three cases:
-# ssh returns 255 on its own transport failures and run_on passes that 255 up
-# the same channel as the probe's exit code, so "if run_on node test -e X"
-# reads a dead host as "absent". That collapse is DEFER-072: it let fifteen
-# sites declare clean what nobody could check. A reply that is neither word,
-# or no reply at all, returns 2, and an unreadable answer is a finding, never
-# a clean bill. The probe is interpolated raw into the remote condition, so it
-# must be a fixed fragment written by the caller; never build one from data
-# the run does not control, because a stray brace would close the group early
-# and the branch it lands on could read as a YES.
+# The answer travels as a word because an exit status cannot carry three cases.
+# ssh returns 255 when the connection fails, and run_on passes that on as if it
+# were the status of the probe, so a host that is down would read as a host that
+# answered no. Anything that is not one of the two words returns 2, and the
+# caller has to treat it as a failure. The probe goes into the remote condition
+# as it is, so it has to be a fixed text written by the caller and never built
+# from data: a stray brace would close the group early, and the answer could
+# come out as a yes.
 ask_on() {
 	local n="$1" probe="$2"
 	local out
@@ -119,18 +115,17 @@ ask_on() {
 	esac
 }
 
-# read_on <node id> <ok statuses> <command>: read a value from that host, prove
-# the answer came back WHOLE, and accept only the listed exit statuses as a
-# real answer. The remote shell appends a terminator carrying the command's own
-# exit status; the terminator is the proof, because an ssh cut mid-stream loses
-# it, and a truncated answer that passes for a complete one is the OM.election
-# half of DEFER-072. Prints the command's stdout without the terminator and:
+# read_on <node id> <ok statuses> <command>: reads a value from that host and
+# accepts it only if it arrived whole. The remote shell adds a last line with
+# the exit status of the command. If ssh is cut in the middle that line is
+# missing, so a truncated answer does not pass for a complete one. It prints the
+# output of the command without that line, and:
 #
-#	return 0  the answer arrived whole and the command exited with one of the
-#	          listed statuses (grep-flavoured reads list "0 1": no match is a
-#	          valid empty answer, an error is not)
-#	return 2  the host could not be read, the stream was cut, or the command
-#	          exited with any other status
+#	return 0  the answer is whole and the status is one of the listed ones. A
+#	          read with grep lists "0 1", because no match is a valid empty
+#	          answer
+#	return 2  the host could not be read, the answer was cut, or the command
+#	          ended with another status
 read_on() {
 	local n="$1" okrc="$2"
 	shift 2
@@ -151,11 +146,8 @@ read_on() {
 	return 0
 }
 
-# alive_on <node id>: three-valued liveness of the naylampd process on that
-# host, read from the pidfile the launcher writes. Returns 0 alive, 1 dead, 2
-# unreadable. The gate scripts grew this probe in two flavours; the probe that
-# decides whether a verdict may trust a log is exactly the probe DEFER-072
-# counts fail-open, and twins that can diverge get unified.
+# alive_on <node id>: whether the naylampd process of that host is alive, read
+# from the pid file the launcher writes. Returns 0 alive, 1 dead, 2 unreadable.
 alive_on() {
 	ask_on "$1" 'pid=$(cat naylamp/naylampd.pid 2>/dev/null); [ -n "${pid}" ] && kill -0 "${pid}"'
 }

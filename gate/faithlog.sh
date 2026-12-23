@@ -1,72 +1,52 @@
 #!/usr/bin/env bash
-# faithlog.sh: prove on the three real hosts that each replica's committed log is a
-# faithful record of a known workload, and that the checker knows how to catch a
-# log that is not. This is Subphase 4.2, the log-fidelity audit of the engine
-# (DEFER-013), carried from the seeded simulation onto real durable storage.
+# faithlog.sh: checks on the three hosts that the committed log of each replica
+# is a faithful record of a known workload, and that the checker catches a log
+# that is not.
 #
-# THE PROPERTY. The committed log of a replica must be a complete and faithful
-# record of the operations the clients acked: no id appears that was never written
-# (no phantoms), every acked id is present (no gaps), and replaying the committed
-# commands in order reproduces exactly the live set the workload built, with the
-# idempotent duplicates a re-emitting client legitimately produces absorbed rather
-# than counted as faults. This is a fidelity claim, not a physical exactly-once
-# claim: the request id is not in the log entry, so a duplicate is expected and the
-# audit tolerates it (see engine/naylamp/node.go CommittedCommands and
-# engine/naylamp/cluster_dst_test.go TestClusterDST_CommittedLogIsFaithful).
+# Faithful means three things: no id appears that was never written, every id
+# that was acknowledged is there, and replaying the committed commands in order
+# gives the set of vectors the workload built. It does not mean that each
+# operation is there once. An entry does not hold the id of the request, so a
+# client that sends an operation again leaves a duplicate, and the replay
+# absorbs it (see CommittedCommands in engine/naylamp/node.go).
 #
-# THE DIRECT SIGNAL. The durable log is a binary block format a shell cannot read,
-# so the audit is a read-only Go tool: naylampd verify-log opens a COLD COPY of a
-# stopped replica through the same OpenNode a restart uses, reads the committed
-# commands through the existing read-only accessor, and compares them to a manifest
-# the gate builds from the exit-0 client operations. It exits 0 when the copy is
-# faithful and 1 when it is not, so the exit code is the verdict. The manifest is
-# the oracle: it is assembled from what the client acked, never from the log under
-# audit.
+# The log is a binary format, so the reader is `naylampd verify-log`. It opens a
+# copy of a stopped replica as a restart would, reads the committed commands,
+# compares them with a manifest, and exits 0 when the copy is faithful and 1
+# when it is not. The manifest is made here from the client operations that
+# exited 0, and never from the log.
 #
-#   green     each of the three replicas' committed logs verifies faithful against
-#             the workload manifest (exit 0). That triple is FL.green.
-#   red       four deliberate defects injected into copies, each caught: a phantom
-#             id, a dropped acked id, a byte flipped inside a non-final segment, and
-#             as the NEGATIVE CONTROL an idempotent duplicate that must stay GREEN.
-#             The three real defects red (exit 1) and the duplicate stays green:
-#             that pairing is FL.red.
-#   negative  a fresh untouched copy still verifies faithful after the reds (exit
-#             0), so the reds came from the injected defects and not from a broken
-#             instrument. That is FL.negative.
+#   green     the log of each of the three replicas is faithful to the manifest
+#             (FL.green)
+#   red       four changes are made to copies. An id nobody wrote, a missing
+#             acknowledged id and a byte changed in a segment that is not the
+#             last one must exit 1. A duplicate that changes nothing must exit
+#             0 (FL.red)
+#   negative  a new copy that was not touched is still faithful after that
+#             (FL.negative)
 #
-# WHY THE DEFECTS RUN ON COPIES. verify-log and the injector open storage O_RDWR
-# and a torn tail would be truncated on open, so neither is ever pointed at an
-# original. The gate copies a stopped replica's data before verifying, injects into
-# a copy of that copy, and checksums the three originals before and after to prove
-# they were never touched.
+# verify-log and the injector open the storage for writing, and opening it cuts
+# a torn tail, so both work on copies. The checksums of the three originals are
+# compared before and after.
 #
-# WHY THE CORRUPT DEFECT USES SEVERAL SEGMENTS. A byte flipped in the final segment
-# of the log is indistinguishable from a torn write and is truncated as a tail, not
-# reported. The injector therefore rebuilds the log into one-entry segments and
-# flips a byte in a NON-final one, where the raft replay path reports real
-# corruption (ErrCorruptLog) at open. That is the corruption the property is about.
+# A byte changed in the last segment looks like a write that was cut short, and
+# is dropped as a tail. So the injector rebuilds the log in segments of one
+# entry and changes a byte in one that is not the last, where the replay reports
+# ErrCorruptLog.
 #
-# WEAK COVERAGE, DECLARED. This gate runs one shard, so the per-shard sharding
-# verdict (sm.ShardFor) is exercised only degenerately: every id maps to shard 0.
-# The phantom, gap and replay verdicts are exercised fully; the sharding verdict is
-# out of scope here until a multi-shard gate exists.
+# There is one shard, so the check that each id is in its own shard
+# always holds here.
 #
-# RUNBOOK. Build and gate go under ONE tee so the whole run, including any
-# certificate re-mint in the build, lands in one evidence file:
+# To run it, with a leader elected before the last step:
 #
-#   {
-#     ./gate/build.sh &&
-#     ./gate/deploy.sh &&
-#     ./gate/cluster.sh start &&
-#     ./gate/cluster.sh status &&   # repeat until one leader appears
+#     ./gate/build.sh
+#     ./gate/deploy.sh
+#     ./gate/cluster.sh start
+#     ./gate/cluster.sh status
 #     ./gate/faithlog.sh
-#   } 2>&1 | tee NAYLAMP_FAITHLOG_GATE_2026-07-22.txt
 #
-# Usage: faithlog.sh
-#
-# This script assumes build.sh, deploy.sh, and cluster.sh start have run and a
-# leader has appeared. It writes a known workload, stops the cluster to take a cold
-# copy, and audits offline. It leaves the cluster STOPPED on every exit path.
+# It writes the workload, stops the cluster to take the copies, and leaves it
+# stopped on every path.
 set -euo pipefail
 
 GATE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -78,12 +58,12 @@ WRITE_DEADLINE=20s   # the client's own budget for one committed write
 PHANTOM_ID=900001    # an id far outside the workload, for the phantom defect
 DIM=3                # the workload's vector dimension
 
-# The manifest is built locally from the exit-0 client operations, then pushed to
-# each host so verify-log can read it beside the copy it audits.
+# The manifest is made here from the client operations that exited 0, and sent
+# to each host, where verify-log reads it.
 MANIFEST_LOCAL="${OUT_DIR}/faithlog-manifest.txt"
 MANIFEST_REMOTE="gate-faithlog-manifest.txt"
 
-# Verdict registry, the same mechanism readindex.sh, tls.sh and checkquorum.sh use.
+# The registry of verdicts, as in tls.sh.
 VERDICTS=" "
 EXPECTED=""
 COMPLETED=0
@@ -110,8 +90,8 @@ end_check() {
 	fi
 }
 
-# emit_final_verdict prints one line per expected check and returns 0 only when the
-# run completed and every expected check registered pass.
+# emit_final_verdict prints one line per expected check and returns 0 only when
+# the run completed and every expected check passed.
 emit_final_verdict() {
 	local id v bad=""
 	for id in ${EXPECTED}; do
@@ -131,9 +111,9 @@ emit_final_verdict() {
 	return 0
 }
 
-# cleanup runs on every exit path: verify the originals were never mutated, remove
-# the scratch copies from the hosts, then emit the verdict and force a non-zero exit
-# if the run did not end all-pass.
+# cleanup runs on every exit path. It checks that the originals did not change,
+# removes the copies from the hosts, prints the verdicts, and makes the exit
+# status non-zero when the run did not pass whole.
 cleanup() {
 	local rc=$?
 	set +e
@@ -155,22 +135,14 @@ leader_role() {
 	printf '%s' "${out}"
 }
 
-# find_leader answers with THREE values, and the third is the point: 0 it prints
-# the id of the node whose last role line reports leader, 1 no node reports it
-# and every host was read, 2 no node reports it AND at least one host could not
-# be read. A follower's last line is role=follower, so only a current leader
-# matches. The contract is written here and not only inside the body, because a
-# header that describes a return contract wrongly is what aligns a caller
-# against something that is not there.
+# find_leader gives one of three answers. 0: it prints the id of the node whose
+# last role line says leader. 1: every host was read and none says it. 2: none
+# says it, and at least one host could not be read.
 find_leader() {
 	local n rl unread=0
 	for n in "${NODE_IDS[@]}"; do
-		# THE ROLE LINE IS READ WITH ITS THIRD VALUE. Written as a bare command
-		# substitution, a host that could not be read fell into the case below as
-		# "not leader", which is the DEFER-072 collapse: an unreadable node and a
-		# follower produced the same answer, and the caller could not tell them
-		# apart. Skipping it is still not a verdict, and saying so on stderr is
-		# what lets whoever reads the run know a node was passed over.
+		# leader_role returns 2 for a host that cannot be read, which is not the
+		# same as a follower.
 		if ! rl="$(leader_role "$n")"; then
 			echo "gate: find_leader: node ${n} could not be read and is skipped; that is not the same as not being leader" >&2
 			unread=1
@@ -178,11 +150,8 @@ find_leader() {
 		fi
 		case "${rl}" in *role=leader*) printf '%s' "$n"; return 0 ;; esac
 	done
-	# AND THE THIRD VALUE IS CARRIED OUT, not just announced. A loop that skipped
-	# an unreadable node and then returned the same 1 as a loop that read all
-	# three left the caller unable to tell "there is no leader" from "one of the
-	# three could not be looked at", which is the DEFER-072 collapse one floor up
-	# from the one this function already closed.
+	# "There is no leader" and "one of the three could not be read" are
+	# different answers, and the caller has to know which one it got.
 	if [ "${unread}" -eq 1 ]; then
 		return 2
 	fi
@@ -199,9 +168,8 @@ wait_for_leader() {
 	return 1
 }
 
-# peers_of prints the id=addr list of a node's two peers, the same shape the node
-# was launched with. verify-log ignores the addresses and reads only the ids, but
-# the shape is reused so the config it builds matches the deployment exactly.
+# peers_of prints the id=addr list of the two peers of a node, as it was started
+# with. verify-log reads only the ids.
 peers_of() {
 	local n="$1" peers="" j
 	for j in "${NODE_IDS[@]}"; do
@@ -213,16 +181,16 @@ peers_of() {
 	printf '%s' "${peers}"
 }
 
-# client_op runs one one-shot client operation on host 1 and appends exit=<code>.
-# It mirrors the wrapper readindex.sh uses; the client exits 0 only on StatusOK.
+# client_op runs one client operation on host 1 and adds exit=<code> to its
+# output. The client exits 0 only on StatusOK.
 client_op() {
 	local group="1=${PRIV[1]}:${NODE_PORT},2=${PRIV[2]}:${NODE_PORT},3=${PRIV[3]}:${NODE_PORT}"
 	run_on 1 "cd naylamp && NAYLAMP_TLS_CERT=certs/node-${CLIENT_ID}.pem NAYLAMP_TLS_KEY=certs/node-${CLIENT_ID}-key.pem NAYLAMP_TLS_CA=certs/ca.pem ./bin/naylampd client -listen ${PRIV[1]}:${CLIENT_PORT} -group '${group}' $* ; echo exit=\$?" 2>&1
 }
 committed() { printf '%s' "$1" | grep -q 'exit=0$'; }
 
-# manifest_put and manifest_del run a client op and, only when it commits, append
-# the operation to the local manifest, so the manifest is exactly the acked set.
+# manifest_put and manifest_del run a client operation and add it to the
+# manifest only if it was acknowledged.
 manifest_put() {
 	local id="$1" vec="$2" out
 	out="$(client_op -op put -id "${id}" -vec "${vec}" -deadline "${WRITE_DEADLINE}")"
@@ -240,15 +208,14 @@ manifest_del() {
 	return 0
 }
 
-# data_checksum prints a stable checksum of a host's original data directory, so a
-# before and after comparison proves no tool mutated it.
+# data_checksum prints a checksum of the data folder of a host, to compare it
+# before and after.
 data_checksum() {
 	run_on "$1" 'cd naylamp && find data -type f -exec sha256sum {} \; 2>/dev/null | sort | sha256sum | cut -d" " -f1' 2>/dev/null || true
 }
 
-# verify_copy runs verify-log on a host against a directory (a copy) and prints its
-# output ending in exit=<code>. verify-log needs no TLS material; it only reads a
-# directory.
+# verify_copy runs verify-log on a host over a copy, and its output ends in
+# exit=<code>. It needs no TLS material.
 verify_copy() {
 	local n="$1" dir="$2"
 	run_on "$n" "cd naylamp && ./bin/naylampd verify-log -dir '${dir}' -id ${n} -peers '$(peers_of "$n")' -dim ${DIM} -manifest '${MANIFEST_REMOTE}' ; echo exit=\$?" 2>&1
@@ -256,28 +223,16 @@ verify_copy() {
 faithful() { printf '%s' "$1" | grep -q 'exit=0$'; }
 notfaithful() { printf '%s' "$1" | grep -q 'exit=1$'; }
 
-# ORIG_CK holds each host's original data checksum, captured after the stop.
+# ORIG_CK holds the checksum of the data of each host, taken after the stop.
 declare -a ORIG_CK
 
-# guard_originals re-checksums the originals and fails the run if any changed. Runs
-# from the exit trap, so a mutation anywhere is caught even on an early exit. It
-# only registers a verdict once the checksums were captured (after the stop); an
-# earlier exit leaves FL.guard unregistered, which the completion check catches on
-# its own.
+# guard_originals takes the checksums of the originals again and fails the
+# run if one changed. It runs from the exit trap, so it also covers a run
+# that ends early.
 #
-# CHECKED IS A COUNT AND NOT A FLAG, and the difference is a verdict. It was a
-# flag, set to 1 by the first node that had a captured checksum, so a run where
-# stop_and_copy died partway left ORIG_CK holding one node, compared that one,
-# and registered FL.guard pass under a line claiming all three directories were
-# byte-identical. Measured on the lines of this file with ORIG_CK[1] alone set:
-# the pass was recorded and the line printed. The count against the length of
-# NODE_IDS is what separates "all of them are unchanged" from "the ones I could
-# read are unchanged", and only the first of those is what FL.guard means.
-#
-# The three outcomes are kept apart on purpose. Nothing captured is the early
-# exit the paragraph above describes and stays unregistered. Some captured is a
-# FAILURE and not a pass, because the verdict quantifies over the fleet. All
-# captured is the only road to a pass.
+# checked is a count and not a flag, because the verdict is about the three
+# hosts. With no checksum taken there is nothing to compare, and FL.guard stays
+# without a verdict. With some of them it fails. Only the three give a pass.
 guard_originals() {
 	local n now changed=0 checked=0 want="${#NODE_IDS[@]}"
 	for n in "${NODE_IDS[@]}"; do
@@ -301,8 +256,7 @@ guard_originals() {
 	fi
 }
 
-# remove_scratch deletes the copies and injected directories the gate created on the
-# hosts, leaving only the originals.
+# remove_scratch removes the copies from the hosts and leaves the originals.
 remove_scratch() {
 	local n
 	for n in "${NODE_IDS[@]}"; do
@@ -318,11 +272,10 @@ precondition() {
 	wait_for_leader || stop "FL.pre: no leader; run cluster.sh start and wait until cluster.sh status shows a leader"
 	note "FL.pre: leader is node $(find_leader)"
 	: > "${MANIFEST_LOCAL}"
-	# A small workload that exercises every verdict: three live ids, one put-then-del
-	# (seen but not live), and a final live-id put. Because each operation runs to
-	# completion before the next, every committed copy of that final put, however many
-	# the client re-emitted, is the contiguous committed tail, which is what the
-	# missing defect drops to make id 5 absent.
+	# A small workload for every verdict: three ids that stay, one that is
+	# written and deleted, and a last write. Each operation ends before the next
+	# one starts, so every committed copy of the last write is at the end of the
+	# log, and dropping them is what makes id 5 missing.
 	manifest_put 1 1,0,0 || fail "FL.pre: put id=1 did not commit"
 	manifest_put 2 0,1,0 || fail "FL.pre: put id=2 did not commit"
 	manifest_put 3 0,0,1 || fail "FL.pre: put id=3 did not commit"
@@ -373,30 +326,30 @@ green() {
 red() {
 	note "FL.red: four defects injected into copies on node 1; the three real defects must red and the idempotent duplicate must stay green"
 	begin_check
-	# One clean copy feeds the injector; each defect lands in its own fresh output,
-	# so the injector never mutates the copy it reads.
+	# One copy feeds the injector and each change goes to a folder of its own,
+	# so the injector never writes to what it reads.
 	run_on 1 'cd naylamp && rm -rf data.red.src data.red.phantom data.red.missing data.red.corrupt data.red.dup && cp -r data data.red.src'
 
 	local out
-	# phantom: a committed id the workload never wrote must red.
+	# phantom: an id that the workload never wrote.
 	run_on 1 "cd naylamp && ./bin/naylamp faultlog -mode phantom -src data.red.src -out data.red.phantom -phantom-id ${PHANTOM_ID}" 2>&1 || fail "FL.red: phantom injection failed"
 	out="$(verify_copy 1 data.red.phantom)"
 	printf '%s\n' "${out}"
 	if notfaithful "${out}"; then pass "FL.red: the phantom id was caught (exit=1)"; else fail "FL.red: a phantom committed id was NOT caught; the no-phantoms check is not live"; fi
 
-	# missing: a dropped acked id must red.
+	# missing: an acknowledged id that is not there.
 	run_on 1 'cd naylamp && ./bin/naylamp faultlog -mode missing -src data.red.src -out data.red.missing' 2>&1 || fail "FL.red: missing injection failed"
 	out="$(verify_copy 1 data.red.missing)"
 	printf '%s\n' "${out}"
 	if notfaithful "${out}"; then pass "FL.red: the dropped acked id was caught (exit=1)"; else fail "FL.red: a missing acked id was NOT caught; the no-gaps check is not live"; fi
 
-	# corrupt: a byte flipped in a non-final segment must red at open.
+	# corrupt: a byte changed in a segment that is not the last one.
 	run_on 1 'cd naylamp && ./bin/naylamp faultlog -mode corrupt -src data.red.src -out data.red.corrupt' 2>&1 || fail "FL.red: corrupt injection failed"
 	out="$(verify_copy 1 data.red.corrupt)"
 	printf '%s\n' "${out}"
 	if notfaithful "${out}"; then pass "FL.red: the corrupt non-final segment was caught at open (exit=1)"; else fail "FL.red: a corrupt log segment was NOT caught; the corruption check is not live"; fi
 
-	# dup: the negative control. An idempotent duplicate must stay faithful.
+	# dup: a duplicate that changes nothing has to be accepted.
 	run_on 1 'cd naylamp && ./bin/naylamp faultlog -mode dup -src data.red.src -out data.red.dup' 2>&1 || fail "FL.red: dup injection failed"
 	out="$(verify_copy 1 data.red.dup)"
 	printf '%s\n' "${out}"

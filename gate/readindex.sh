@@ -1,83 +1,68 @@
 #!/usr/bin/env bash
-# readindex.sh: prove on the three real hosts that a linearizable read is served
-# only after the leader confirms its leadership with a majority read-index round,
-# and is withheld when that round cannot complete. This is Subphase 4.3, the read
-# path of the engine.
+# readindex.sh: checks on the three hosts that a linearizable read is served
+# only after the leader confirms with a majority that it still leads, and that
+# it is withheld when that round cannot complete.
 #
-# THE PROPERTY. A client search is a linearizable read. The node registers it
-# with RequestRead, which captures the current commit as the read index and sends
-# an append round carrying a read context to the followers; confirmRead delivers
-# the read only after a majority answers that round, and the node serves the
-# search only once the applied state has reached the read index (see
-# engine/naylamp/node.go beginClientSearch and the parked-search serving loop, and
-# engine/raft/raft.go RequestRead and confirmRead).
+# A client search is a linearizable read. The node registers it with
+# RequestRead, which takes the current commit index as the read index and sends
+# the followers an append with a read context. confirmRead releases the read
+# only after a majority answers that round, and the node serves the search only
+# when the applied state has reached the read index (see beginClientSearch in
+# engine/naylamp/node.go).
 #
-# THE DIRECT SIGNAL. A read confirms only after a majority answered its round, so
-# the daemon logs "readindex ctx=<c> index=<i>" the moment a confirmed read's
-# context rises (see the ticker in engine/cmd/naylampd/node.go). A new readindex
-# line is therefore direct evidence that the majority round completed. The gate
-# reads it, not just the served-or-not consequence, so the verdict is tied to the
-# read-index round itself and not to the wider loss of majority.
+# When a round is confirmed the daemon logs "readindex ctx=<c> index=<i>" (see
+# the ticker in engine/cmd/naylampd/node.go). The script looks for that line as
+# well as for the answer, so its verdict is about the round itself and not about
+# the loss of the majority.
 #
-#   green     with the majority intact, a client search is served (exit 0) AND the
-#             answer names the seed id AND a new readindex line appears: the
-#             majority round confirmed and the read was answered with the datum.
-#             That triple is the verdict RI.green. The id is part of it because the
-#             client exits 0 on a StatusOK whatever the result set holds, so an
-#             empty answer would otherwise read as a served one.
-#   red       with the leader cut off from its majority, the same search is NOT
-#             served (exit 1) AND no new readindex line appears: the read-index
-#             round never confirmed, so the read was withheld for the specific
-#             reason 4.3 promises. That absence is the verdict RI.red.
-#   negative  a healthy cluster with no partition serves the read again, id and
-#             readindex line included, the control that keeps the instrument honest.
+#   green     with the majority intact, a client search is served (exit 0), the
+#             answer names the seed id, and a new readindex line appears
+#             (RI.green). The id counts because the client exits 0 with an empty
+#             answer too
+#   red       with the leader cut off from its majority, the same search is not
+#             served (exit 1) and no new readindex line appears (RI.red)
+#   negative  after the heal, with no partition, the read is served again, with
+#             the id and the line (RI.negative)
 #
 # Usage: readindex.sh
 #
-# This script never builds or deploys; it assumes cluster.sh start has run. It
-# ensures the leader sits on node 1 first, because the client is co-located with
-# node 1 on host 1 (see gate/README.md): only a node-1 leader can be cut from its
-# peers while the co-located client still reaches it. Any isolation this run
-# installs is healed from the exit trap on every path.
+# It builds and deploys nothing, and needs a cluster that cluster.sh has
+# started. It first moves the leader to node 1. The client runs on host 1 with
+# node 1, so that is the only leader it can still reach after the leader is cut
+# off from its peers. Whatever isolation this run installs is healed by the exit
+# trap on every path.
 #
-# WHY THE READINDEX LINE, NOT A SHORTER DEADLINE. On a three node cluster the
-# majority the read-index round needs is the same majority CheckQuorum watches, so
-# cutting the leader from both peers stalls the read round at once and demotes the
-# leader about two windows later. Racing a short read deadline to catch the round
-# stall before the demotion is not reliable at ssh and second resolution. The
-# readindex line removes the race: it is emitted only on a confirmed majority
-# round, so its ABSENCE during the isolation witnesses that the round never
-# confirmed, whether or not the node has demoted yet. The red is tied to the round,
-# not to the demotion, so the deadline stays generous.
+# The majority that the round needs is the one that CheckQuorum watches, so
+# the cut stalls the read at once and makes the leader step down about two
+# windows later. A short deadline could not tell one from the other over ssh.
+# The readindex line can: it is written only for a confirmed round, so its
+# absence says that the round was not confirmed, whether or not the node has
+# stepped down.
 #
-# STANDALONE, OR DRIVEN BY A WIDER GATE. Four optional environment variables let
-# omnibus.sh run this property inside its own audit instead of restating it.
-# Unset, every default below is the value the 22nd of July run used.
+# omnibus.sh runs this script inside its own audit, through four
+# optional variables:
 #
-#   NAYLAMP_READINDEX_ID            the id of the seed write, 1 by default
-#   NAYLAMP_READINDEX_VEC           its vector, and the vector every search here
-#                                   asks for, 1,0,0 by default
-#   NAYLAMP_READINDEX_MANIFEST      a local file to append the seed write's ack
-#                                   line to, empty by default and then nothing is
-#                                   written anywhere
-#   NAYLAMP_READINDEX_RESTART_TRIES the redraw budget below, 8 by default
+#   NAYLAMP_READINDEX_ID             the id of the seed write, 1 by default
+#   NAYLAMP_READINDEX_VEC            its vector, which every search here asks
+#                                    for; 1,0,0 by default
+#   NAYLAMP_READINDEX_MANIFEST       a local file that gets a line for the seed
+#                                    write; none by default
+#   NAYLAMP_READINDEX_RESTART_TRIES  how many restarts to try for a leader on
+#                                    node 1, 8 by default
 #
-# THE ID IS AN INPUT, and that is the ack oracle's doing rather than a taste for
-# configuration. A wider gate audits its committed log against a manifest of what
-# its client emitted: an id on the wire that the manifest never names reads as a
-# phantom, and an id carrying an unanswered operation stops having its value
-# checked in either direction. Both rules are about the id SPACE, so the caller
-# that owns that space names the id, and this script reports back the standing its
-# own write earned rather than leaving the caller to guess it.
+# The id is an input because omnibus.sh compares its committed log with a
+# manifest of what its client sent. An id that the manifest does not name reads
+# there as a phantom, and the value of an id with an unanswered operation is
+# not checked. So the caller names the id, and this script reports how its own
+# write ended.
 set -euo pipefail
 
 GATE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=common.sh
 source "${GATE_DIR}/common.sh"
 
-# Timing, derived like checkquorum.sh from the tick period and the election
-# window so the numbers are explicit. The CheckQuorum demote bound is about three
-# election windows; the settle waits sit well above it.
+# The settle waits are far above DEMOTE_BOUND_MS, the time that CheckQuorum
+# takes to make a leader step down, which is about three election windows.
 TICK_MS=10
 ELECTION_TICKS=10
 DEMOTE_BOUND_MS=$(( 3 * ELECTION_TICKS * TICK_MS ))
@@ -85,29 +70,22 @@ ELECT_TIMEOUT_S=15     # poll budget for a leader to appear after a restart
 SETTLE_S=5             # let a role change and its readindex line settle in the log
 READ_DEADLINE=8s       # the client's own budget for one linearizable read
 
-# The redraw budget is the one number a caller may want larger, because landing
-# office on node 1 is a coin the cluster tosses and giving up costs whatever that
-# caller had already spent. So the default stays at 8, and a caller with more to
-# lose raises it; omnibus.sh does, and prices it there.
+# An election is random, so landing the leader on node 1 can take several
+# restarts. A caller that loses more by giving up can ask for more tries, and
+# omnibus.sh does.
 RESTART_TRIES="${NAYLAMP_READINDEX_RESTART_TRIES:-8}"
 
-# ---- the workload, an input for the same reason the header gives ------------
+# ---- the workload ----
 SEED_ID="${NAYLAMP_READINDEX_ID:-1}"
 SEED_VEC="${NAYLAMP_READINDEX_VEC:-1,0,0}"
 ACK_MANIFEST="${NAYLAMP_READINDEX_MANIFEST:-}"
 
-# The inputs are checked here rather than left to fail somewhere downstream, and
-# the reason is the same one that runs through this whole file: a bad argument
-# reaches the client, the seed write comes back refused, and the script reads that
-# as a cluster that will not serve. That is a red for the wrong reason, and the
-# operator gets a message about the cluster when the fault was in the export. A
-# redraw budget that is not a number would instead make the bound in
-# ensure_leader_1 compare against nothing.
+# The inputs are checked here. Otherwise a bad one would reach the client,
+# the seed write would be refused, and the script would report a cluster that
+# does not serve.
 #
-# The vector is checked for SHAPE and not for width. How many components a vector
-# needs is the node's business and this gate never opens one, so a vector with the
-# wrong number of them is still the client's to reject and it will say so plainly.
-# What is caught here is the typo that would not.
+# The vector is checked for its form and not for its width. Only the node knows
+# how many components it takes, and it says so when it refuses one.
 case "${SEED_ID}" in
 	''|*[!0-9]*) echo "gate: NAYLAMP_READINDEX_ID must be digits only, got '${SEED_ID}'" >&2; exit 2 ;;
 esac
@@ -118,7 +96,7 @@ case "${SEED_VEC}" in
 	''|*[!0-9.,-]*) echo "gate: NAYLAMP_READINDEX_VEC must be a comma separated vector, got '${SEED_VEC}'" >&2; exit 2 ;;
 esac
 
-# Verdict registry, the same mechanism tls.sh and checkquorum.sh use.
+# The registry of verdicts, as in tls.sh and checkquorum.sh.
 VERDICTS=" "
 EXPECTED=""
 COMPLETED=0
@@ -145,8 +123,8 @@ end_check() {
 	fi
 }
 
-# emit_final_verdict prints one line per expected check and returns 0 only when the
-# run completed and every expected check registered pass.
+# emit_final_verdict prints one line per expected check and returns 0 only when
+# the run completed and every expected check passed.
 emit_final_verdict() {
 	local id v bad=""
 	for id in ${EXPECTED}; do
@@ -166,12 +144,11 @@ emit_final_verdict() {
 	return 0
 }
 
-# heal_node1 removes any peer isolation on node 1, looping each delete with the
-# error suppressed so an absent or duplicated rule never aborts. It matches the
-# shape checkquorum.sh teardown uses, and it does NOT delegate to partition.sh
-# heal, whose bare iptables -D under set -e would stop on the first absent rule
-# and leave a partially installed apply in place. Used at start, in the red, and
-# from the exit trap, so a partial apply can never leave a lingering DROP.
+# heal_node1 removes any isolation from node 1. It repeats each delete until
+# there is no rule left, so a missing or a repeated rule does not stop it.
+# `partition.sh heal` would stop at the first missing rule and leave the rest
+# of a partial apply in place. It runs at the start, in the red check and from
+# the exit trap.
 heal_node1() {
 	local x
 	for x in 2 3; do
@@ -180,8 +157,8 @@ heal_node1() {
 	return 0
 }
 
-# cleanup runs on every exit path: heal any peer isolation, then emit the verdict
-# and force a non-zero exit if the run did not end all-pass.
+# cleanup runs on every exit path. It heals, prints the verdicts, and makes the
+# exit status non-zero when the run did not pass whole.
 cleanup() {
 	local rc=$?
 	set +e
@@ -203,33 +180,23 @@ leader_role() {
 }
 role_of() { leader_role "$1" | grep -oE 'role=(follower|candidate|leader)' | tail -1 | cut -d= -f2 || true; }
 
-# readindex_count prints how many readindex lines a node has logged, reduced to
-# digits so ssh noise cannot masquerade as a count. A count that rises across a
-# read means a majority round confirmed; a count that holds means none did. It
-# returns 2 when the count cannot be read, because a baseline nobody read is
-# not a baseline of 0: the old form collapsed an unanswered ssh to the empty
-# string and the empty string to 0 (DEFER-072). grep exits 1 when the log has
-# no readindex line yet, which is a valid 0; any other read failure is not.
+# readindex_count prints how many readindex lines a node has logged. A count
+# that goes up across a read means that a majority confirmed the round. It
+# returns 2 when the count cannot be read, because that is not a count of 0.
+# grep exits 1 when there is no such line yet, which is a valid 0.
 readindex_count() {
 	local c
 	c="$(read_on "$1" "0 1" 'grep -cE "readindex " naylamp/logs/node.log 2>/dev/null')" || return 2
 	printf '%s' "${c}" | tr -dc '0-9'
 }
 
-# Liveness is alive_on from common.sh, the three-valued form; the local
-# node_alive is gone. The reason the probe exists is unchanged: the node log is
-# APPENDED to across restarts, so a node that was stopped keeps its last role
-# line forever, and if that line said leader a reader would go on believing it
-# holds office. The old probe read an unanswered ssh as a dead node, which is
-# the collapse DEFER-072 counts.
+# The log is appended to across restarts, so a node that was stopped keeps its
+# last role line, and that line may say leader. alive_on, from common.sh, says
+# whether the node is running.
 
-# find_leader answers with THREE values, and the third is the point: 0 it prints
-# the id of the node whose last role line reports leader, 1 no node reports it
-# and every host was read, 2 no node reports it AND at least one host could not
-# be read. A follower's last line is role=follower, so only a current leader
-# matches. The contract is written here and not only inside the body, because a
-# header that describes a return contract wrongly is what aligns a caller
-# against something that is not there.
+# find_leader gives one of three answers. 0: it prints the id of the node whose
+# last role line says leader. 1: every host was read and none says it. 2: none
+# says it, and at least one host could not be read.
 find_leader() {
 	local n ar rl unread=0
 	for n in "${NODE_IDS[@]}"; do
@@ -241,10 +208,8 @@ find_leader() {
 			continue
 		fi
 		[ "${ar}" -eq 1 ] && continue
-		# AND THE ROLE LINE IS READ WITH ITS THIRD VALUE TOO. alive_on already
-		# separates dead from unreadable above; this one did not, so a host that
-		# answered the liveness probe and then could not be read fell into the
-		# case as "not leader", which is the DEFER-072 collapse one probe later.
+		# A host can answer the probe above and still not let its log be read.
+		# That is not the same as not being the leader.
 		if ! rl="$(leader_role "$n")"; then
 			echo "gate: find_leader: node ${n} answers alive but its role line could not be read, and is skipped; that is not the same as not being leader" >&2
 			unread=1
@@ -252,11 +217,8 @@ find_leader() {
 		fi
 		case "${rl}" in *role=leader*) printf '%s' "$n"; return 0 ;; esac
 	done
-	# AND THE THIRD VALUE IS CARRIED OUT, not just announced. A loop that skipped
-	# an unreadable node and then returned the same 1 as a loop that read all
-	# three left the caller unable to tell "there is no leader" from "one of the
-	# three could not be looked at", which is the DEFER-072 collapse one floor up
-	# from the one this function already closed.
+	# "There is no leader" and "one of the three could not be read" are
+	# different answers, and the caller has to know which one it got.
 	if [ "${unread}" -eq 1 ]; then
 		return 2
 	fi
@@ -273,21 +235,18 @@ wait_for_leader() {
 	return 1
 }
 
-# ensure_leader_1 lands leadership on node 1 by redrawing it with a full cluster
-# restart, bounded, because the election is randomized and node 1 wins about one
-# start in three. A node-1 leader is the only one the co-located client can still
-# reach once its peers are cut, which is what the red needs.
+# ensure_leader_1 restarts the whole cluster until node 1 leads, up to a limit.
+# The election is random and node 1 wins about one in three. The client can
+# still reach only that leader once its peers are cut off.
 ensure_leader_1() {
 	local tries=0 L rc=0
 	L="$(find_leader)" || rc=$?
 	while [ "${L}" != 1 ]; do
 		tries=$((tries + 1))
 		[ "${tries}" -le "${RESTART_TRIES}" ] || return 1
-		# ${L:-none} WAS A LIE WHENEVER A HOST COULD NOT BE READ, and this loop is
-		# one of the places where such a note reaches a GREEN artifact: a later
-		# redraw can find a leader, this returns 0, the run goes on and seals with
-		# the sentence already printed. An artifact line gets quoted on its own,
-		# so it has to be true on its own, and none was not.
+		# When a host cannot be read, the note says so. The run can still end
+		# well after it, and "there is no leader" would then be a false line
+		# in its record.
 		if [ "${rc}" -eq 2 ]; then
 			note "the leader could NOT BE NAMED: a node's role line could not be read, which is not the same as there being no leader; redrawing (attempt ${tries}) to land it on node 1"
 		elif [ -z "${L}" ]; then
@@ -305,36 +264,29 @@ ensure_leader_1() {
 	return 0
 }
 
-# client_op runs one one-shot client operation on host 1, dialing the group, and
-# appends exit=<code>. It mirrors the wrapper tls.sh uses. The client exits 0 only
-# when the operation returned StatusOK, and 1 on any refusal or timeout, so the
-# exit code alone is the served-or-not signal.
+# client_op runs one client operation on host 1 and adds exit=<code> to its
+# output. The client exits 0 only on StatusOK, and 1 on a refusal or a timeout.
 client_op() {
 	local group="1=${PRIV[1]}:${NODE_PORT},2=${PRIV[2]}:${NODE_PORT},3=${PRIV[3]}:${NODE_PORT}"
 	run_on 1 "cd naylamp && NAYLAMP_TLS_CERT=certs/node-${CLIENT_ID}.pem NAYLAMP_TLS_KEY=certs/node-${CLIENT_ID}-key.pem NAYLAMP_TLS_CA=certs/ca.pem ./bin/naylampd client -listen ${PRIV[1]}:${CLIENT_PORT} -group '${group}' $* ; echo exit=\$?" 2>&1
 }
 
-# served reports whether a client op output ended in exit=0.
+# served says whether the output of a client operation ends in exit=0.
 served() { printf '%s' "$1" | grep -q 'exit=0$'; }
-# refused reports whether it ended in exit=1, a clean no-result, not a load error.
+# refused says whether it ends in exit=1: no result, and not a failure to start.
 refused() { printf '%s' "$1" | grep -q 'exit=1$'; }
 
-# returned reports whether a search answer actually names the seed id. served() is
-# not enough on its own: the client exits 0 on a StatusOK whatever the result set
-# holds, so an answer that came back EMPTY, or carrying somebody else's id, passes
-# a served-only test. What this gate grades is a read of a datum it wrote itself,
-# and a read that does not return that datum has not been served in any sense worth
-# the word. The pattern is anchored on both sides so id=41 is not matched by a run
-# whose seed happened to be id=410.
+# returned says whether the answer to a search names the seed id. The client
+# exits 0 on StatusOK even when the answer is empty or holds other ids, so
+# served alone is not enough. The pattern is closed on both sides, so that id=41
+# does not match id=410.
 returned() { printf '%s' "$1" | grep -qE "(^| )id=${SEED_ID}( |$)"; }
 
-# record_ack appends the seed write to the caller's ack manifest under the
-# standing its outcome earned, and does nothing when no manifest was named. It is
-# called on BOTH outcomes deliberately. Anything the client put on the wire is at
-# minimum uncertain, so an operation left out of the manifest because it went
-# unanswered would be read by the caller's checker as an id nobody ever emitted,
-# which is a phantom and the wrong red. The searches this gate issues write
-# nothing, so this one line is the whole of what it puts on the wire.
+# record_ack adds the seed write to the manifest of the caller, with how it
+# ended, and does nothing when no manifest was named. It is called when the
+# write was answered and when it was not: a write that was sent and is missing
+# from the manifest would read there as an id nobody wrote. The searches write
+# nothing, so this is the only line.
 record_ack() {
 	[ -n "${ACK_MANIFEST}" ] || return 0
 	printf 'put %s %s %s\n' "${SEED_ID}" "${SEED_VEC}" "$1" >> "${ACK_MANIFEST}"
@@ -350,12 +302,10 @@ precondition() {
 		stop "RI.pre: could not land leadership on node 1 within ${RESTART_TRIES} redraws; the co-located client can only reach a node-1 leader once its peers are cut, so the red cannot run"
 	fi
 	note "RI.pre: leader is node $(find_leader)"
-	# The || true is load-bearing and not defensive habit. client_op ends its remote
-	# command with echo exit=$?, so the operation's own outcome is in the TEXT; a
-	# non-zero status out here means ssh itself failed. Without the guard, set -e
-	# would end the script on that line, between the write reaching the cluster and
-	# record_ack naming it, and a write that committed but was never recorded is a
-	# phantom to whatever checker reads the manifest next.
+	# client_op ends its remote command with echo exit=$?, so the outcome of the
+	# operation is in the text, and a non-zero status here means that ssh
+	# failed. With set -e that would end the script between the write and
+	# record_ack, and the write would be missing from the manifest.
 	local put_out
 	put_out="$(client_op -op put -id "${SEED_ID}" -vec "${SEED_VEC}" -deadline 20s || true)"
 	printf '%s\n' "${put_out}"
@@ -414,18 +364,12 @@ green() {
 red() {
 	note "RI.red: with node 1 cut from its majority, the read is withheld AND no new readindex line appears, so the round never confirmed"
 	begin_check
-	# THIS ONE DOES NOT REACH A SEALED ARTIFACT, because it ends in fail and a red
-	# run seals nothing; it is fixed here anyway and the difference is written so
-	# nobody reads the fix as a claim that it blocked. With node 1 unreadable, the
-	# old message said leadership had LEFT node 1, which is a thing that may not
-	# have happened: the office may still be there and unreadable.
+	# If node 1 cannot be read, the lead may still be there.
 	local L rc=0 n1rc=0
 	L="$(find_leader)" || rc=$?
 	if [ "${L}" != 1 ]; then
-		# THE QUESTION IS ABOUT NODE 1 AND NOT ABOUT "SOME NODE", which is what
-		# the first version of this branch got wrong: find_leader returns 2 when
-		# ANY host was unread, so a readable node 1 that is merely a follower
-		# would have been reported as an unknown. Node 1 is asked directly.
+		# find_leader returns 2 when any host was not read, and the question
+		# here is about node 1, so node 1 is asked.
 		leader_role 1 >/dev/null || n1rc=$?
 		if [ "${n1rc}" -ne 0 ]; then
 			fail "RI.red: node 1 could not be read before the cut, so whether office is still on it cannot be told either way; rerun"

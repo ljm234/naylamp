@@ -1,86 +1,60 @@
 #!/usr/bin/env bash
-# omnibus.sh: the Subphase 4.5 gate, widened with the consensus-invariant audit of
-# Arc 4.8. ONE run closes both, because they grade different things off the same
-# hardware: 4.5 grades Phase 4 on operability and non-regression, and Arc 4.8
-# grades Phase 3 by auditing the state that operability leaves behind. Running
-# them apart would audit a cluster that never suffered a failure, which attests
-# very little.
+# omnibus.sh: runs the whole audit of the cluster on the three hosts, in one
+# run. It checks that the cluster goes on serving through real failures, and
+# then audits the state those failures left. An audit of a cluster that never
+# failed would show little, so both go together.
 #
-# Styled on servicehealth.sh: the same verdict registry, teardown trap, leader
-# helpers, and the partition of partition.sh. It lives among the gate scripts so
-# it can source common.sh and call build.sh, deploy.sh, cluster.sh and
-# partition.sh as siblings.
+#   F0  without the hosts: govulncheck and the seeded simulation of the cluster.
+#       If the logic is broken, no time is spent on the hosts. `omnibus.sh pre`
+#       runs only this, and works with the hosts off
+#   F1  build, deploy, the same sha256 on the three hosts, and the commit,
+#       which is written in the output. A run that cannot say which tree it ran
+#       is refused
+#   F2  wipe, and then three arms: serve, kill the leader, cut the leader off.
+#       There is no wipe between them, because what is checked is that the same
+#       data survives each failure
+#   F3  the audit of the state that F2 left, with no wipe. The linearizable read
+#       goes first, because it needs a cluster that answers. It needs the leader
+#       on node 1, so it may restart the cluster several times; the data
+#       survives that. Then the cluster is stopped and its state is read
+#   F4  wipe, and a benchmark on a clean cluster
+#   F5  hygiene: no partition rule is left, and the three hosts have one
+#       binary. Nothing is cleaned before it, because that would remove what
+#       it looks for
 #
-# THE PHASES, and why the wipes fall where they do:
-#   F0  off-cloud: govulncheck and the sealed cluster DST. If the logic regressed,
-#       no host work is done finding that out. It is the one phase that runs with
-#       the machines switched off, which is why "omnibus.sh pre" skips the
-#       reachability probe entirely.
-#   F1  build, deploy, homogeneous sha256, and the GIT SHA written into this file.
-#       The July artifact carried no commit and that is precisely why its evidence
-#       could not be tied to any tree; a run that cannot be anchored is not
-#       evidence, so this is a hard precondition and not a courtesy.
-#   F2  wipe, then the three operability arms. NO WIPE BETWEEN THEM: the evidence
-#       is the same datum surviving each failure in turn, and a wipe would destroy
-#       the very thing under test.
-#   F3  NO WIPE, but NOT NO RESTART. The linearizable read goes first, because it
-#       is the one audited property that needs a cluster still answering, and
-#       quiescing is what makes the other four readable. It needs office on node 1
-#       and the election is a coin, so it stops and starts all three until the coin
-#       lands: up to twelve times, though one or two is the usual bill. The data
-#       survives a restart and that is why this is not a wipe, but a reader of the
-#       log should not be surprised by the restarts. Then quiesce and audit the
-#       state F2 produced. The acks oracle is the record of F2's own client
-#       operations, so a wipe here would orphan it.
-#   F4  wipe, then the real-infrastructure benchmark on a clean cluster, so the
-#       numbers are not shaped by the damage of F2.
-#   F5  hygiene: no rule left behind, one binary on all three. It is a CHECK, so
-#       nothing tears down before it; doing so would erase what it looks for.
+# Before every subcommand that needs the hosts, one short ssh to each asks
+# whether they answer. The teardown takes twelve ssh round trips and never
+# runs before F0.
 #
-# ORDER OF THE CHEAP THINGS. A reachability probe runs before every subcommand
-# that needs a host, one short ssh each, because everything after it is expensive
-# and none of it can succeed against hosts that do not answer. "pre" is the
-# exception and skips it, being entirely local. Teardown, twelve ssh round trips,
-# never precedes the off-cloud phase: under "all" it falls between that phase and
-# the first one that touches a host, and under a single-phase run it follows the
-# probe directly.
+# The manifest records what the client sent, and with it the audit knows what
+# the log must hold. Two rules keep it right:
 #
-# THE ACK ORACLE HAS THREE STANDINGS, and two rules govern how this gate writes
-# it. They are not style; breaking either reintroduces the defect the three-valued
-# manifest was built to kill.
-#   R1  ANY operation the client put on the wire is at minimum UNCERTAIN. Never
-#       emitted is reserved for ids the workload never touched, which is what
-#       makes phantom detection mean anything. Recording a timed-out operation as
-#       never emitted would make its presence in the log a phantom, and the gate
-#       would go red for the wrong reason. That is exactly what happened on the
-#       15th of July: the client reported a timeout under a partition while the
-#       write had in fact committed.
-#   R2  UNCERTAIN operations go on ids of THEIR OWN, never on an id that already
-#       carries a confirmed one. Once an unanswered operation touches an id, the
-#       checker stops verifying that id's value in both directions, which is the
-#       declared blind spot of the tool. The id ranges below keep them apart by
-#       construction: every id is written exactly once, so no id can carry both.
+#   R1  every operation that was sent is recorded, as confirmed if it was
+#       answered and as uncertain if it was not. A write that timed out may have
+#       been committed. If the manifest left it out, its id in the log would
+#       read as one nobody wrote
+#   R2  an operation that may go unanswered uses an id of its own. The checker
+#       does not check the value of an id that has an uncertain operation, so it
+#       must not share one with a confirmed write. The ranges of ids below keep
+#       them apart, and every id is written once
 #
-# BUDGETS ARE DERIVED FROM THE CONSTANTS THE CODE SETS, never trimmed to make a
-# run finish sooner. Each is stated with the constant it comes from:
-#   tick            10ms, the node -tick this gate launches with (cluster.sh)
-#   ElectionTicks   10 ticks = 0.10s, the raft election window
-#   election floor  a fresh election needs a randomized multiple of the window;
-#                   ELECT_TIMEOUT_S below is 150x the window, wide enough that a
-#                   slow election is not read as a dead cluster
-#   reemit          400ms, the client's re-emission interval (reemitInterval)
-#   op budget       3 x group = 9 attempts, so one client operation retires in
-#                   about 4.5s; every client deadline below is set above that so a
-#                   deadline never fires before the client has spent its own
-#                   retries
-#   failover watch  FAILOVER_S is 20x the election window plus the client budget,
-#                   so a failover that is merely slow is not recorded as a failure
+# The times come from the constants of the engine:
 #
-# WHAT THIS GATE DOES NOT CLAIM. Leader Completeness and State Machine Safety are
-# properties of the EXECUTION, not of the final state, and a restart replay
-# rebuilds the corrected state, so no hardware gate can falsify them. They are
-# declared here by name as bounded impossibilities, which is what the grading rule
-# requires, and they remain the seeded simulation's to judge.
+#   tick             10 ms, the -tick that cluster.sh passes to the nodes
+#   election window  ElectionTicks = 10 ticks = 0.10 s. An election needs a
+#                    random number of windows, and ELECT_TIMEOUT_S below is
+#                    150 of them
+#   emission         400 ms, after which the client sends an operation again
+#                    (reemitInterval)
+#   operation        9 attempts, 3 for each member of the group, about 4.5 s.
+#                    The deadlines of the client are longer, so that it can
+#                    use them all
+#   failover         FAILOVER_S is 20 windows plus the time of an operation
+#
+# Leader Completeness and State Machine Safety are about every state the
+# replicas went through, and not about the last one. A restart rebuilds
+# the state from the log, so this gate cannot check them. The seeded
+# simulation does.
 set -euo pipefail
 
 GATE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -89,7 +63,7 @@ source "${GATE_DIR}/common.sh"
 
 REPO_DIR="$(cd "${GATE_DIR}/.." && pwd)"
 
-# ---- budgets, all derived above ---------------------------------------------
+# ---- times, from the constants above ----
 TICK_MS=10
 ELECTION_TICKS=10
 WINDOW_MS=$(( ELECTION_TICKS * TICK_MS ))
@@ -104,54 +78,35 @@ QUIESCE_SETTLE_S=5          # let the last commits land before stopping
 REACH_TIMEOUT_S=5           # per-host liveness probe, short on purpose: see below
 BENCH_SAMPLES=20            # write-ack samples for the latency table
 DIM=3
-# The redraw budget handed to the read arm, wider than the 8 gate/readindex.sh
-# defaults to on its own. Landing office on node 1 is about a one in three coin
-# per redraw, so 8 gives up on roughly one run in twenty five; standalone that
-# costs a few minutes, here it would throw away everything spent since the
-# off-cloud phase. Twelve puts it under one in a hundred, and the redraws happen
-# only until the coin lands.
+# How many restarts the read arm may use to land the leader on node 1. Node 1
+# wins about one election in three, so the 8 that readindex.sh uses by default
+# would give up in about one run out of 25, and here that would throw away the
+# phases before it. With 12 it is less than one in a hundred.
 READINDEX_TRIES=12
 
-# ---- workload id ranges, kept disjoint so R2 holds by construction ----------
-# Each id is written exactly once by the whole run. BASE ids are written on a
-# healthy cluster and are expected to be answered. KILL and PART ids are written
-# while a failure is in flight, so they may or may not be answered; whichever way
-# they land, they are recorded under their own id and never share one with a
-# BASE write.
+# ---- the ids of the workload, in ranges that do not overlap (R2) ----
+# Each id is written once in the whole run. BASE ids are written on a healthy
+# cluster and have to be answered. KILL and PART ids are written during a
+# failure, and may or may not be.
 #
-# THE READINDEX ID IS ALLOCATED HERE TOO even though another script writes it.
-# The linearizable-read arm delegates to gate/readindex.sh, which seeds one write
-# of its own, and that write lands in the same committed log the audit reads. An
-# id space with two owners is how a phantom gets written by accident, so this
-# table stays the only owner and the id is handed down.
+# readindex.sh writes one id too, in the same log that the audit reads. It is
+# given here, so that one table holds every id.
 BASE_IDS=(7 8 9)
 KILL_IDS=(21 22)
 PART_IDS=(31 32)
 READINDEX_ID=41             # the seed of the linearizable-read arm, on an id of its own
 SURVIVOR_ID=7               # the datum every arm must keep serving
 
-# EVERY ID GETS A DISTINCT DIRECTION, and that is a correctness requirement of the
-# probe rather than a nicety. The index ranks purely by distance and breaks no tie
-# by id, so if two ids sat at distance zero from each other a top-k would return an
-# arbitrary one of them. The survivor would drop out of the result the moment the
-# run wrote more ids than k, and the gate would report a datum lost on a perfectly
-# healthy cluster. Separated vectors make an id the unique nearest neighbour of its
-# own vector, so a search that fails to return it is a real failure and nothing
-# else.
+# Each id with a check of its own gets a vector with a direction of its own. The
+# index orders by distance and does not break ties by id, so with two ids at
+# distance zero a search could return either one, and the gate would report a
+# lost vector on a healthy cluster.
 #
-# DIRECTION, NOT VALUE, AND THE DISTINCTION HAS TEETH. The index is built with
-# vector.CosineDistance (engine/naylamp/node.go), which measures angle and ignores
-# magnitude, so 2,0,0 and 1,0,0 are two different vectors at distance EXACTLY zero
-# and would collide as surely as writing the same one twice. Picking a new vector
-# here means picking a new direction.
+# It has to be the direction and not the value. The index uses cosine distance,
+# which ignores the length of a vector, so 2,0,0 and 1,0,0 are at distance zero.
 #
-# THE NAMED IDS ARE SEPARATED; THE CATCH-ALL IS NOT, and the difference is the
-# point. Every id with an arm of its own gets a direction no other named id
-# occupies. The catch-all returns 0.5,0.5,0.5 to all twenty benchmark ids, which
-# puts them at distance zero from each other and from id 32. That is tolerable for
-# exactly one reason, and it is not the wipe: nothing ever searches for them. They
-# exist to be written and timed. Give the benchmark a search and this stops being
-# tolerable.
+# The ids of the benchmark all get 0.5,0.5,0.5. Nothing searches for them; they
+# are only written and timed.
 vec_for() {
 	case "$1" in
 		7)  printf '1,0,0' ;;
@@ -173,16 +128,15 @@ LOGS_LOCAL="${OUT_DIR}/omnibus-logs"
 READINDEX_LOCAL="${OUT_DIR}/omnibus-readindex.txt"
 GIT_SHA=""
 GIT_DIRTY=""
-# HOSTS_REACHABLE is set only once every host has answered. The exit trap reads
-# it so a run that stopped BECAUSE the hosts are unreachable does not then spend
-# another twelve connect timeouts trying to clean rules off them.
+# Set once every host has answered. The exit trap reads it, so that a run that
+# stopped because the hosts do not answer does not wait for twelve more
+# connections.
 HOSTS_REACHABLE=0
-# RUN_STARTED separates a usage error from a run that began and then stopped. A
-# rejected subcommand has nothing to report about cleaning up; a run that stopped
-# on the reachability probe does.
+# Tells a wrong subcommand from a run that began and then stopped. Only the
+# second has something to say about cleaning up.
 RUN_STARTED=0
 
-# ---- verdict registry (shape shared with servicehealth.sh) -------------------
+# ---- registry of verdicts, as in servicehealth.sh ----
 VERDICTS=" "
 EXPECTED=""
 COMPLETED=0
@@ -212,32 +166,11 @@ end_check() {
 	fi
 }
 
-# THE EMPTY LIST RETURNS FAILURE ONCE THE RUN HAS BEGUN, and the polarity is the
-# whole point. This guard used to return 0 for an empty EXPECTED, which is right
-# for a usage error (a rejected subcommand has no verdicts and must not print
-# NOT A SUCCESS) and wrong for everything else: EXPECTED is empty from the
-# registry block at the top of this file until the dispatch assigns it, and the
-# banner and require_hosts_reachable run in between. A trapped signal landing in
-# that window entered cleanup with an empty list, this line returned 0, and the
-# gate exited 0 having run no phase at all.
-#
-# Measured on this file, unmodified, with a stub ssh and a TERM to the script's
-# own pid: rc=0, not one "verdict" line, neither "all checks passed" nor "NOT A
-# SUCCESS". A signal to the process GROUP came out non-zero because ssh dies
-# with it, which is why the hole stayed invisible; a supervisor that signals the
-# pid alone does not.
-#
-# RUN_STARTED is exactly the distinction this needs and it already existed for
-# it: the comment that declares it says it separates a usage error from a run
-# that began and then stopped. What this adds is a count against a length like
-# any other, only here the length is zero and the loop below is the one that
-# never runs.
-#
-# It also closes the maintenance road the dispatch guard cannot. That guard
-# validates the subcommand name against two lists so an unknown name exits 2
-# rather than falling through "with an empty verdict set and reporting success",
-# in its own words; but nothing obliges a KNOWN arm to assign EXPECTED, and a
-# new arm that forgets lands right here.
+# An empty EXPECTED passes only before the run begins, which is the case of a
+# wrong subcommand. After that it is a failure. EXPECTED is empty until the
+# dispatch at the end of this file, so a signal that arrived before it would
+# otherwise end the script with status 0 and no phase run. It also covers a
+# subcommand that forgot to set EXPECTED.
 emit_final_verdict() {
 	if [ -z "${EXPECTED}" ]; then
 		[ "${RUN_STARTED}" -eq 0 ] && return 0
@@ -269,42 +202,32 @@ run_on_ok() {
 	return 0
 }
 
-# copy_from <node id> <remote path relative to home> <local dst>: scp a path down.
-# common.sh carries copy_to only, and this gate has to pull cold copies and node
-# logs back to compare them in one place.
+# copy_from <node id> <remote path> <local path>: copies a path from a host.
+# common.sh has only copy_to, and this gate has to bring copies and logs back to
+# compare them in one place.
 copy_from() {
 	local n="$1" src="$2" dst="$3"
 	scp -r "${SSH_OPTS[@]}" "${NAYLAMP_GATE_USER}@${HOSTS[$n]}:${src}" "${dst}"
 }
 
-# copy_dir_to <node id> <local dir> <remote dst>: push a DIRECTORY up. common.sh
-# copy_to is scp without -r, which refuses a directory outright, and the sibling
-# gates only ever push single files through it, so the recursive form lives here
-# rather than changing a helper they share. The destination is cleared first: scp
-# -r onto an existing directory nests the copy one level down instead of
-# replacing it, and a stale nested copy would be compared as if it were current.
+# copy_dir_to <node id> <local folder> <remote path>: copies a folder to a host.
+# copy_to is scp without -r and refuses a folder. The destination is removed
+# first, because scp -r into a folder that exists puts the copy one level down.
 copy_dir_to() {
 	local n="$1" src="$2" dst="$3"
 	run_on "$n" "rm -rf '${dst}'" || return 1
 	scp -r "${SSH_OPTS[@]}" "${src}" "${NAYLAMP_GATE_USER}@${HOSTS[$n]}:${dst}"
 }
 
-# teardown removes any partition rule this run may have left, looping the delete
-# so it clears a rule left by an earlier aborted run too. It runs from the exit
-# trap, whenever a host was confirmed reachable, so a run killed midway never
-# leaves one cut off. It also runs from the dispatch ahead of the arms that
-# INSTALL rules or need a clean slate, which is provenance, operability, audit
-# and bench; hygiene must not have it, since hygiene exists to find exactly the
-# rules teardown deletes. It is twelve ssh round trips, which is why it never
-# runs before the off-cloud phase: there is no reason to reach for a host ahead
-# of the phase that exists to avoid paying for one.
+# teardown removes any partition rule, and repeats each delete until there is
+# none, so that it also clears what an earlier run left. It runs from the exit
+# trap when the hosts answered, and before provenance, operability, audit and
+# bench. It does not run before hygiene, which looks for those rules.
 #
-# AUDIT IS ON THAT LIST NOW, and it did not use to be. Its read arm cuts node 1
-# from both peers and heals it again, so a stale rule anywhere on the fleet would
-# burn every redraw that arm has before it gave up. The dispatch entry covers an
-# audit run on its own. Inside a full run the arm probes the fleet itself, because
-# the teardown near the top only ever cleared a PREVIOUS run, and the operability
-# phase before it can leave a rule of its own when a heal gives up partway.
+# The audit needs it because its read arm cuts node 1 off and heals it, and a
+# rule left on any host would use up all its restarts. Inside a whole run that
+# arm looks for rules itself, because operability can leave one when a heal
+# stops half way.
 teardown() {
 	local n x
 	for n in "${NODE_IDS[@]}"; do
@@ -316,27 +239,15 @@ teardown() {
 	done
 }
 
-# require_hosts_reachable answers one question before anything else spends time:
-# do the three hosts respond at all. It runs its own ssh rather than run_on so it
-# can use a short connect timeout, and BatchMode so a host that would prompt for
-# a credential fails fast instead of hanging.
-#
-# It exists because of what the ordering used to cost. A bare run against dead
-# hosts paid twelve connect timeouts in teardown, then the whole off-cloud phase,
-# 476 seconds on the run that prompted this, and only then reached the deploy
-# that finally noticed. Worse is the case where the hosts are UP: the same bare
-# run would have gone on to build, deploy, and then wipe data on all three
-# machines, roughly ten minutes after the operator started it. So the cheapest
-# possible question has to be the first one asked.
+# require_hosts_reachable asks whether the three hosts answer, before anything
+# that takes time. It runs its own ssh, with a short timeout and with BatchMode,
+# so that a host that asks for a password fails at once.
 require_hosts_reachable() {
 	local n unreachable=""
 	for n in "${NODE_IDS[@]}"; do
-		# The probe's own options come FIRST and the shared ones are inherited
-		# after: ssh takes the first value it is given for an option, so this
-		# shortens the connect timeout while still picking up whatever else
-		# SSH_OPTS carries. Writing it the other way round would silently keep
-		# the ten second timeout, and duplicating the shared options here would
-		# drift the day one of them changes.
+		# The options of this probe go first, because ssh keeps the first value
+		# it gets for each one. The shared ones come after, and ssh takes from
+		# them everything else.
 		if ssh -o BatchMode=yes -o ConnectTimeout="${REACH_TIMEOUT_S}" "${SSH_OPTS[@]}" \
 			"${NAYLAMP_GATE_USER}@${HOSTS[$n]}" true >/dev/null 2>&1; then
 			note "reach: node ${n} (${HOSTS[$n]}) answers"
@@ -354,14 +265,12 @@ require_hosts_reachable() {
 cleanup() {
 	local rc=$?
 	set +e
-	# Only clean the hosts if they were ever known to answer. Without this, a run
-	# that stopped precisely because a host is unreachable pays the whole teardown
-	# in connect timeouts on the way out, which is the same waste twice.
+	# The hosts are cleaned only if they answered. Otherwise a run that stopped
+	# because they do not answer would wait for every connection again.
 	if [ "${HOSTS_REACHABLE}" -eq 1 ]; then
 		teardown
 	elif [ "${RUN_STARTED}" -eq 1 ]; then
-		# Worth saying once a run has begun, and not on a usage error, which
-		# never reached for a host and has nothing to clean.
+		# A run that began says so. A wrong subcommand has nothing to clean.
 		echo "gate: skipping teardown; no host was ever confirmed reachable, so there is nothing to clean and nothing to wait for" >&2
 	fi
 	if ! emit_final_verdict; then
@@ -371,7 +280,7 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-# ---- observation helpers -----------------------------------------------------
+# ---- what is read from the hosts ----
 
 leader_role() {
 	local out
@@ -381,13 +290,9 @@ leader_role() {
 
 role_of() { leader_role "$1" | grep -oE 'role=(follower|candidate|leader)' | tail -1 | cut -d= -f2 || true; }
 
-# find_leader answers with THREE values, and the third is the point: 0 it prints
-# the id of the node whose last role line reports leader, 1 no node reports it
-# and every host was read, 2 no node reports it AND at least one host could not
-# be read. A follower's last line is role=follower, so only a current leader
-# matches. The contract is written here and not only inside the body, because a
-# header that describes a return contract wrongly is what aligns a caller
-# against something that is not there.
+# find_leader gives one of three answers. 0: it prints the id of the node whose
+# last role line says leader. 1: every host was read and none says it. 2: none
+# says it, and at least one host could not be read.
 find_leader() {
 	local n ar rl unread=0
 	for n in "${NODE_IDS[@]}"; do
@@ -399,10 +304,8 @@ find_leader() {
 			continue
 		fi
 		[ "${ar}" -eq 1 ] && continue
-		# AND THE ROLE LINE IS READ WITH ITS THIRD VALUE TOO. alive_on already
-		# separates dead from unreadable above; this one did not, so a host that
-		# answered the liveness probe and then could not be read fell into the
-		# case as "not leader", which is the DEFER-072 collapse one probe later.
+		# A host can answer the probe above and still not let its log be read.
+		# That is not the same as not being the leader.
 		if ! rl="$(leader_role "$n")"; then
 			echo "gate: find_leader: node ${n} answers alive but its role line could not be read, and is skipped; that is not the same as not being leader" >&2
 			unread=1
@@ -410,33 +313,25 @@ find_leader() {
 		fi
 		case "${rl}" in *role=leader*) printf '%s' "$n"; return 0 ;; esac
 	done
-	# AND THE THIRD VALUE IS CARRIED OUT, not just announced. A loop that skipped
-	# an unreadable node and then returned the same 1 as a loop that read all
-	# three left the caller unable to tell "there is no leader" from "one of the
-	# three could not be looked at", which is the DEFER-072 collapse one floor up
-	# from the one this function already closed.
+	# "There is no leader" and "one of the three could not be read" are
+	# different answers, and the caller has to know which one it got.
 	if [ "${unread}" -eq 1 ]; then
 		return 2
 	fi
 	return 1
 }
 
-# count_leaders prints two lines: how many nodes currently report the leader
-# role, then any node it could not read. It returns 2 when the second line is
-# not empty. find_leader stops at the first leader, which is enough to name one
-# but says nothing about whether a second node also believes it leads.
-# Reconvergence is a claim about the whole cluster, so it is read from the
-# count and not from the first match. A node that cannot be read is neither
-# skipped nor counted as dead, because a leader nobody could read is exactly
-# the second leader this count exists to catch (DEFER-072).
+# count_leaders prints two lines: how many nodes say they are the leader, and
+# the nodes that could not be read. It returns 2 when there are any.
+# find_leader stops at the first leader and would not see a second one. A node
+# that cannot be read is named and not taken for dead, because it could be that
+# second leader.
 count_leaders() {
 	local n c=0 ar log role unreadable=""
 	for n in "${NODE_IDS[@]}"; do
-		# Liveness first. The log is appended to, so a node whose relaunch failed
-		# keeps its last role line forever, and if that line said leader it would
-		# be counted as a second one. That would report a two-leader consensus
-		# violation that never happened, on a cluster whose real fault is a daemon
-		# that did not come up. A dead node holds no office.
+		# The process first. The log is appended to, so a node that did not come
+		# back up keeps its last role line, and if that line says leader it
+		# would be counted as a second one.
 		ar=0
 		alive_on "$n" || ar=$?
 		if [ "${ar}" -eq 2 ]; then
@@ -451,9 +346,9 @@ count_leaders() {
 			unreadable="${unreadable} ${n}(log)"
 		fi
 	done
-	# The count goes over stdout because the caller captures it in a subshell,
-	# and a variable set inside a subshell dies with it; the unreadable list
-	# rides the second line.
+	# The count goes to stdout because the caller captures it in a subshell,
+	# where a variable would be lost. The nodes that could not be read go in the
+	# second line.
 	printf '%s\n%s\n' "${c}" "${unreadable}"
 	if [ -n "${unreadable}" ]; then
 		return 2
@@ -471,9 +366,7 @@ wait_for_leader() {
 	return 1
 }
 
-# node_alive is gone: liveness is alive_on from common.sh, the three-valued
-# form. The old two-valued probe read an unanswered ssh as a dead node, which
-# is the collapse DEFER-072 counts for OM.kill and OM.partition.
+# Whether a node is running is alive_on, from common.sh.
 
 # ---- client wrappers ---------------------------------------------------------
 
@@ -486,28 +379,20 @@ group_natural() {
 	printf '%s' "$g"
 }
 
-# client_op runs one client operation on host 1 and echoes its output followed by
-# exit=<code>, so a caller reads the outcome from the text.
+# client_op runs one client operation on host 1 and prints its output followed
+# by exit=<code>.
 client_op() {
 	run_on 1 "cd naylamp && NAYLAMP_TLS_CERT=certs/node-${CLIENT_ID}.pem NAYLAMP_TLS_KEY=certs/node-${CLIENT_ID}-key.pem NAYLAMP_TLS_CA=certs/ca.pem ./bin/naylampd client -listen ${PRIV[1]}:${CLIENT_PORT} -group '$(group_natural)' $* ; echo exit=\$?" 2>&1
 }
 
 answered() { printf '%s' "$1" | grep -q 'exit=0$'; }
 
-# manifest_put runs a put and records it under the standing its outcome earns.
-# This is where R1 lives: the line is appended EITHER WAY. An answered write is
-# confirmed and its absence from the log is a lost acknowledged write; an
-# unanswered one is uncertain and neither its presence nor its absence is a
-# verdict. Nothing the client emitted is ever left out of the manifest, because an
-# omitted id that committed would be read as a phantom.
+# manifest_put writes an id and records it (rule R1): confirmed if the write was
+# answered, uncertain if it was not. The line is always added.
 manifest_put() {
 	local id="$1" vec="$2" out
-	# The || true keeps R1 true even when ssh is what failed, since client_op puts
-	# the operation's own outcome in the text and a non-zero status here is the
-	# transport. Every call site today happens to sit in a || list, which already
-	# suppresses errexit for the whole of this function, so the guard buys nothing
-	# right now; it is here so that a bare call site added later cannot silently
-	# reintroduce the omission that turns a committed write into a phantom.
+	# The outcome of the operation is in its text, and a non-zero status here
+	# means that ssh failed. The line below has to be reached in that case too.
 	out="$(client_op -op put -id "${id}" -vec "${vec}" -deadline "${OP_DEADLINE}" || true)"
 	printf '%s\n' "${out}"
 	if answered "${out}"; then
@@ -518,7 +403,7 @@ manifest_put() {
 	return 1
 }
 
-# search_ok reports whether a search returns the wanted id.
+# search_ok says whether a search returns the id asked for.
 search_ok() {
 	local want="$1" out
 	out="$(client_op -op search -vec "$(vec_for "${want}")" -k 3 -deadline "${OP_DEADLINE}")"
@@ -526,8 +411,7 @@ search_ok() {
 	printf '%s' "${out}" | grep -q "id=${want}"
 }
 
-
-# ---- cluster lifecycle -------------------------------------------------------
+# ---- starting and moving the cluster ----
 
 wipe_hosts() {
 	local n
@@ -537,22 +421,18 @@ wipe_hosts() {
 	done
 }
 
-# ensure_leader_off_1 lands leadership on node 2 or 3, bounded, re-reading the role
-# line after every redraw. Node 1 co-locates the client, so partitioning it would
-# cut the client off from the cluster and measure the harness instead of the
-# system. A relocation that never lands aborts with a message that says what to do,
-# rather than proceeding to partition the client's own host.
+# ensure_leader_off_1 restarts the cluster until node 2 or 3 leads, up to a
+# limit, and reads the role lines again after every restart. The client runs on
+# host 1, so cutting node 1 off would cut the client off too.
 ensure_leader_off_1() {
 	local tries=0 L rc=0
 	L="$(find_leader)" || rc=$?
 	while [ -z "${L}" ] || [ "${L}" = 1 ]; do
 		tries=$((tries + 1))
 		[ "${tries}" -le "${RESTART_TRIES}" ] || return 1
-		# ${L:-none} WAS A LIE WHENEVER A HOST COULD NOT BE READ, and this loop is
-		# one of the places where such a note reaches a GREEN artifact: a later
-		# redraw can find a leader, this returns 0, the run goes on and seals with
-		# the sentence already printed. An artifact line gets quoted on its own,
-		# so it has to be true on its own, and none was not.
+		# When a host cannot be read, the note says so. The run can still end
+		# well after it, and "there is no leader" would then be a false line
+		# in its record.
 		if [ "${rc}" -eq 2 ]; then
 			note "the leader could NOT BE NAMED: a node's role line could not be read, which is not the same as there being no leader; redrawing (attempt ${tries} of ${RESTART_TRIES}) to land it on node 2 or 3"
 		elif [ -z "${L}" ]; then
@@ -575,17 +455,10 @@ record_binary_digests() {
 	SAME_BINARY=1
 	FIRST_DIGEST=""
 	for n in "${NODE_IDS[@]}"; do
-		# THE STATUS IS CAUGHT INSTEAD OF KILLING THE RUN, and this is the shape
-		# DEFER-083 settles on in the register. Written bare, this
-		# assignment ended the whole gate the moment a host stopped answering:
-		# run_on returns 255, pipefail makes that the pipeline's status, the
-		# status of an assignment is the status of its substitution, and set -e
-		# kills the script on this line, before the note below can name the host.
-		# Measured on this function extracted verbatim with a run_on that refuses
-		# node 2: rc=255, one line printed, and the caller's end_check never
-		# reached, so its verdict stayed unrecorded rather than failing.
-		#
-		# An unreadable host is not a digest and is not an empty one either.
+		# The status is kept. Under pipefail and set -e an ssh that fails would
+		# end the script on this line, before the note below names the host and
+		# before the caller records its verdict. A host that cannot be read has
+		# no digest, and that is not an empty one either.
 		d="$(run_on "$n" 'sha256sum naylamp/bin/naylampd 2>/dev/null | cut -d" " -f1' 2>/dev/null | tr -dc '0-9a-f')" && rc=0 || rc=$?
 		if [ "${rc}" -ne 0 ]; then
 			note "node ${n} naylampd sha256 could not be read (ssh exited ${rc}); an unreadable host is not a matching build"
@@ -613,30 +486,18 @@ peers_of() {
 	printf '%s' "$g"
 }
 
-# ---- F0: off-cloud ------------------------------------------------------------
+# ---- F0: without the hosts ----
 
 phase_pre() {
 	note "OM.pre: off-cloud preconditions, before any host work is done"
 	begin_check
 
-	# THE ENVIRONMENT IS SANITIZED HERE, and the sealed sweep asked for it by name.
-	# TestClusterDST_Seeded already refuses NAYLAMP_CLUSTER_SEED with a t.Fatalf, so
-	# that one is caught either way and catching it here only names the cause in a
-	# line instead of inside a wall of test output. NAYLAMP_CLUSTER_SEEDS is the one
-	# nothing catches: it replaces the compiled budget outright, and the invocation
-	# below passes no -v, so Go throws away a passing test's output entirely,
-	# t.Logf, os.Stdout and os.Stderr alike. A forty-seed sweep prints `ok` and
-	# passes, and the artifact of a run that sealed two phases would carry no trace
-	# of the substitution.
-	#
-	# GOFLAGS IS ON THE LIST BECAUSE -short IS A SECOND WAY IN. go test honours test
-	# flags from that variable, and a probe test run under GOFLAGS=-short does see
-	# testing.Short() true, which takes the 40 of the short branch while the line
-	# below still reads 500 out of the source and states it. That is worse than a
-	# silent substitution: it is a false number in a sealed artifact, put there by
-	# the check written to prevent one. The header of this file says budgets are
-	# never trimmed to make a run finish sooner, so the refusal belongs at the start
-	# of the run and not in the prose.
+	# These variables can change the size of the sweep, so the run refuses
+	# them. NAYLAMP_CLUSTER_SEEDS sets the number of seeds, and `go test`
+	# without -v prints only ok, so a sweep of forty would look like one of
+	# five hundred. GOFLAGS can hold -short, which has the same effect.
+	# TestClusterDST_Seeded refuses NAYLAMP_CLUSTER_SEED by itself; here the
+	# cause is named in one line.
 	local var
 	for var in NAYLAMP_CLUSTER_SEED NAYLAMP_CLUSTER_SEEDS GOFLAGS; do
 		if [ -n "${!var:-}" ]; then
@@ -644,16 +505,10 @@ phase_pre() {
 		fi
 	done
 
-	# THE BUDGET ITSELF GOES INTO THE ARTIFACT, because the refusals above are only
-	# half an answer: they say nothing was overridden, and the number is still
-	# nowhere in the file. It is read out of the test's own source rather than
-	# restated here, so the two cannot drift apart, and it is anchored to the
-	# function rather than to a line number, because that file holds three
-	# `seeds :=` assignments and line anchors in this repository have already rotted
-	# twice. The awk clears its flag on every func line before setting it on the one
-	# it wants, so the search is bounded by the function body: delete that
-	# assignment and this reads empty and fails, rather than walking on and printing
-	# the 40 that belongs to the next test.
+	# The number of seeds goes into the output, read from the source of the
+	# test, so that both say the same. The search stays inside
+	# TestClusterDST_Seeded: the flag of awk is cleared at every func line. If
+	# that assignment is not found the result is empty and the run fails.
 	local seedsrc seedbudget
 	seedsrc="${REPO_DIR}/engine/naylamp/cluster_dst_test.go"
 	seedbudget="$(awk '/^func /{f=0} /^func TestClusterDST_Seeded\(/{f=1} f && /^[[:space:]]*seeds := [0-9]+$/{print $3; exit}' "${seedsrc}" 2>/dev/null || true)"
@@ -681,43 +536,23 @@ phase_pre() {
 	[ "$(verdict_of OM.pre)" = pass ] || stop "OM.pre failed; the off-cloud preconditions gate the whole run"
 }
 
-# ---- F1: provenance ------------------------------------------------------------
+# ---- F1: which build, and from which commit ----
 
 phase_provenance() {
 	note "OM.provenance: build, deploy, homogeneous fleet, and the commit this run is anchored to"
 	begin_check
 
-	# THE FLEET IS STOPPED HERE, before deploy.sh, and the reason cost half an hour
-	# to diagnose on the 29th of July. A finished run leaves all three daemons
-	# UP: hygiene tears nothing down on purpose, and teardown only deletes iptables
-	# rules. So the next run reaches deploy.sh, which scp's the new binary over
-	# naylamp/bin/naylampd while that exact file is still executing, and the kernel
-	# refuses the write with ETXTBSY, "Text file busy". That is the real error.
-	#
-	# It is not the error the operator reads. sftp-server has no portable status
-	# code for ETXTBSY, so it collapses to the generic SSH_FX_FAILURE and scp
-	# prints its message for that code:
+	# The nodes are stopped before the deploy. A run that ended leaves them up,
+	# and scp cannot write over a binary that is running: the kernel answers
+	# ETXTBSY, and scp prints only
 	#
 	#   scp: dest open "naylamp/bin/naylampd": Failure
 	#
-	# "Failure" reads like a permission problem or a full disk, and sends the
-	# operator to check both. Neither was the cause. The wasted time is not
-	# the minute of scp either: in an `all` run OM.pre has already spent the sealed
-	# cluster DST before reaching here, so every re-diagnosis pays those seven
-	# minutes again before hitting the same wall.
+	# In a whole run the next phase wipes and starts them again anyway. After
+	# `omnibus.sh provenance` alone they stay down.
 	#
-	# Stopping costs nothing that was not already spent. In `all`, phase_serve
-	# follows immediately and opens with cluster.sh stop, wipe_hosts and
-	# cluster.sh start, so every node stopped here was going to be stopped, wiped
-	# and relaunched a few steps later regardless. The one ordering where the
-	# behavior does change is a standalone `omnibus.sh provenance`, which now
-	# leaves the fleet down rather than up; that is the honest state after a
-	# redeploy, since the binary underneath those processes has just been replaced,
-	# and the operability phase starts its own cluster whenever it runs next.
-	#
-	# What this does NOT cover: cluster.sh stop works from the pidfile and sends
-	# TERM, so a daemon with no pidfile or one that ignores TERM still holds the
-	# text segment and deploy.sh still fails the old way.
+	# cluster.sh stop goes by the pid file and sends TERM, so a daemon with no
+	# pid file, or one that ignores the signal, still makes the deploy fail.
 	"${GATE_DIR}/cluster.sh" stop >/dev/null 2>&1 || true
 	note "OM.provenance: the fleet is stopped before deploy, so scp is not writing over a running naylampd"
 
@@ -746,7 +581,7 @@ phase_provenance() {
 	[ "$(verdict_of OM.provenance)" = pass ] || stop "OM.provenance failed; the run cannot be anchored or the fleet is mixed"
 }
 
-# ---- F2: operability, one continuous state, no wipe between arms ---------------
+# ---- F2: failures, on one state, with no wipe between them ----
 
 phase_serve() {
 	note "OM.serve: a wiped three-host cluster forms quorum and serves the public API (item 4.5.1)"
@@ -829,8 +664,8 @@ phase_kill() {
 	fi
 	note "OM.kill: node ${newl} took office ${waited}s after the kill"
 
-	# The ids written here may or may not be answered while the cluster is
-	# recovering, and they carry their own range for that reason.
+	# These ids may or may not be answered while the cluster recovers, so they
+	# have a range of their own.
 	local id
 	for id in "${KILL_IDS[@]}"; do
 		manifest_put "${id}" "$(vec_for "${id}")" || note "OM.kill: id=${id} was not answered during the failover; recorded as uncertain"
@@ -845,14 +680,8 @@ phase_kill() {
 	note "OM.kill: reintegrating node ${L}"
 	"${GATE_DIR}/cluster.sh" start-node "${L}" >/dev/null 2>&1 || true
 	sleep "${HEAL_SETTLE_S}"
-	# THE BRANCH ITSELF WAS THE LIE, and this one is worse than a blank because
-	# the sentence keeps its verb. With node L unreadable, role_of returned the
-	# empty string, the condition went false, and the else printed "rejoined as"
-	# about a node nobody could read. OM.kill's verdict is registered above and
-	# neither note touches it, so a green run carried that sentence into its
-	# artifact, where lines get quoted on their own. The kill itself already
-	# tells an unreadable node from a dead one a few lines up; this block had
-	# forgotten it, which is the same defect twice in one function.
+	# If node L cannot be read, the note says so. "It rejoined as a follower"
+	# would be a false line in the record of a run that passed.
 	local rl rlrc=0 role=""
 	rl="$(leader_role "${L}")" || rlrc=$?
 	role="$(printf '%s' "${rl}" | grep -oE 'role=(follower|candidate|leader)' | tail -1 | cut -d= -f2 || true)"
@@ -913,11 +742,9 @@ phase_partition() {
 	"${GATE_DIR}/partition.sh" heal "${L}" || fail "OM.partition: the partition rules did not clear"
 	sleep "${HEAL_SETTLE_S}"
 
-	# Reconvergence is read from the COUNT of nodes reporting the leader role, not
-	# from the first one found. Exactly one is the property; zero means the cluster
-	# never settled, and two means the healed node never accepted that it had lost
-	# the term, which is the failure this arm exists to catch and which naming only
-	# the first leader would hide.
+	# The cluster has settled when exactly one node says it is the leader. None
+	# means that it did not, and two that the healed node did not accept that it
+	# lost the lead.
 	local lead_after n_leaders cl_out cl_rc=0
 	lead_after="$(find_leader || true)"
 	cl_out="$(count_leaders)" || cl_rc=$?
@@ -938,50 +765,24 @@ phase_partition() {
 	end_check OM.partition
 }
 
-# ---- F3: the Arc 4.8 audit, on the state F2 left, with no wipe -----------------
+# ---- F3: the audit of the state that F2 left ----
 
-# phase_readindex delegates to gate/readindex.sh instead of restating its property
-# here. That script already carries the whole instrument: it lands office where
-# the red needs it, reads the daemon's "readindex ctx=" line as the direct witness
-# that a majority round confirmed, and grades four checks against it: the
-# precondition, the green, the red and the negative control. A second definition
-# of a linearizable read living in this file could only drift away from that one,
-# and drift is not the problem this arm was added to fix. The problem is
-# anchoring: the standalone artifact of the 22nd of July carries no commit
-# anywhere in it, and a run that cannot name its tree is not evidence, which is
-# the same test this gate's own F1 applies to itself. Running the script INSIDE
-# the run puts its verdict under the same sha as the other four.
+# phase_readindex runs gate/readindex.sh, which has the whole check of a
+# linearizable read, instead of writing it again here. Inside this run its
+# verdict belongs to the same commit as the others.
 #
-# IT RUNS BEFORE THE QUIESCE, and it is the only audit arm that does. The other
-# four read cold copies of a stopped cluster, for the reason quiesce_and_copy
-# gives below. A linearizable read needs a cluster that is still answering, so the
-# quiesce does not merely blur this arm, it removes it. First is the only place it
-# can go.
+# It goes before the stop. The other four checks read copies of a stopped
+# cluster, and a read needs one that answers. It uses the data of this run and
+# not the exact cluster that F2 left: readindex.sh restarts it until node 1
+# leads, and the data is on disk.
 #
-# WHAT IT NEEDS IS A LIVE CLUSTER OVER THIS RUN'S DATA, not the exact cluster F2
-# left standing, and the difference is worth stating because the log shows it. The
-# red needs office on node 1 and the election is a coin, so the delegated gate
-# stops and starts all three until it lands there. The data is on disk and a
-# restart replays it, so nothing the audit reads is lost; what is lost is the
-# damage history, since the arm ends up probing a freshly elected cluster plus its
-# own fresh cut rather than the one F2 beat up. Read-index safety is not a claim
-# about post-damage state, so that is no loss to this verdict. It would have been
-# a stronger claim as a fourth arm of F2, and F2 cannot host it: every arm there
-# needs the client to keep reaching the MAJORITY, which is the one thing this arm
-# must deny it.
+# It cuts off node 1, which the other arms never do. They check that the
+# majority goes on serving, so the client must reach the majority. This one
+# checks that a leader that was cut off withholds the read, so the client, which
+# runs on host 1, must reach that leader.
 #
-# IT PARTITIONS NODE 1, which every other arm of this gate refuses to do, and the
-# two rules do not contradict each other. F2 claims the MAJORITY keeps serving, so
-# its client must be able to reach that majority and the cut node must not be the
-# client's own host. This arm claims the ISOLATED LEADER withholds the read, so
-# its client must be able to reach that leader and the cut node must BE the
-# client's host, which is the only way an isolated leader is still reachable at
-# all. Opposite claims, opposite requirements.
-#
-# THE VERDICT IS TAKEN FROM THE FOUR SUB-VERDICTS AND NOT ONLY FROM THE EXIT CODE.
-# Both are read, and a missing sub-verdict counts as a failure rather than as a
-# silence, so the day that script grows or loses a check this arm reds instead of
-# quietly attesting three checks where it used to attest four.
+# The verdict takes the exit status of the script and its four verdicts. One
+# that is missing is a failure.
 phase_readindex() {
 	note "OM.readindex: a linearizable read is served only behind a confirmed majority round, and is withheld when that round cannot complete"
 	begin_check
@@ -990,38 +791,29 @@ phase_readindex() {
 	vec="$(vec_for "${READINDEX_ID}")"
 	note "OM.readindex: handing gate/readindex.sh id=${READINDEX_ID} vec=${vec}, the manifest this run is building, and a redraw budget of ${READINDEX_TRIES}"
 
-	# A rule left standing BEFORE this arm starts is not its failure and does not
-	# count against it: partition.sh heal runs under errexit and gives up on the
-	# first delete that misses, and OM.partition already recorded that with its own
-	# fail. But it has to be cleared here anyway. The delegated gate spends its
-	# whole redraw budget trying to land office on node 1, and a peer that cannot
-	# be reached is exactly what stops office landing anywhere, so the arm would
-	# burn twelve stop and start cycles and then blame the election.
+	# A rule that was there before this arm is not its failure, and
+	# OM.partition already reported it. It has to go all the same: with a peer
+	# that cannot be reached no leader lands on node 1, and readindex.sh would
+	# use up its restarts.
 	stale="$(rules_left)"
 	if [ -n "${stale}" ]; then
 		note "OM.readindex: partition rules were still installed before this arm ran (${stale}); clearing them, since a peer that cannot be reached is what keeps office from landing anywhere"
 		teardown
 	fi
 
-	# How many times this id is already in the manifest, so the check further down
-	# can require the count to have GROWN. Presence alone is not enough: a second
-	# audit in the same working directory would still see the first one's line, and
-	# the check that exists to catch a broken hand-off would be satisfied by the run
-	# before it.
+	# How many lines this id has in the manifest now, to compare it afterwards.
+	# A second audit in the same folder would find the line of the first one.
 	before="$(grep -c "^put ${READINDEX_ID} " "${MANIFEST_LOCAL}" 2>/dev/null || true)"
 	before="${before:-0}"
 
-	# Truncate the evidence file HERE rather than trusting the tee to do it. A tee
-	# that cannot open its output warns and keeps going on this platform, the
-	# producer runs to completion and the status is unaffected, so the sub-verdicts
-	# would be read back out of the PREVIOUS run's file and printed into this run's
-	# artifact as if they were this run's. An unwritable evidence file is a stop.
+	# The file is emptied here. If tee could not open it, tee would warn and go
+	# on, and the verdicts would be read from the file of an earlier run. If it
+	# cannot be written, the run stops.
 	: > "${READINDEX_LOCAL}" || stop "OM.readindex: ${READINDEX_LOCAL} cannot be written, and the sub-verdicts are read back out of it; a run that cannot record this arm must not report it"
 
-	# set +e because this arm reads the failing status instead of being stopped by
-	# it, and PIPESTATUS is taken on the next line before anything can replace it.
-	# The tee is not a convenience for the operator: the sub-verdicts below are read
-	# back out of that file.
+	# The status of the script is read, so set -e is off here, and PIPESTATUS is
+	# taken on the next line, before another command replaces it. The verdicts
+	# are read from the file that tee writes.
 	set +e
 	(
 		export NAYLAMP_READINDEX_ID="${READINDEX_ID}"
@@ -1035,27 +827,18 @@ phase_readindex() {
 
 	local id v why seeded short=""
 	for id in RI.pre RI.green RI.red RI.negative; do
-		# grep -F because the ids carry a dot, and the guard because a check that
-		# never reported leaves no line and grep exits 1, which pipefail would turn
-		# into the end of the run instead of the finding it is.
+		# grep -F because the ids have a dot. A check that did not report leaves
+		# no line, and grep would then exit 1 and end the run instead of being
+		# counted below.
 		v="$(grep -F "verdict ${id} = " "${READINDEX_LOCAL}" | tail -1 | awk '{print $NF}' || true)"
 		note "OM.readindex: sub-verdict ${id} = ${v:-absent}"
 		[ "${v}" = pass ] || short="${short} ${id}(${v:-absent})"
 	done
 
-	# The seed it wrote has to reach the ack oracle, and here is where that is worth
-	# checking. The oracle is read three checks further down; a hand-off that broke
-	# would leave an id on the wire that the manifest never names, which is the
-	# definition of a phantom, and OM.faithful would red on it with nothing in its
-	# message pointing back to this arm. One grep here turns a confusing red into a
-	# named cause. The standing has to be CONFIRMED, not merely present: an uncertain
-	# id has its value unchecked in both directions, so a pass line saying the
-	# faithfulness check reads it as a write this run made would be false of it.
-	#
-	# The count has to land on EXACTLY ONE, which is stricter than growth and is the
-	# invariant the id table above declares: every id is written once by the whole
-	# run. Growth alone passes a second audit in the same working directory, which
-	# would leave two put lines for one id and hand the checker a duplicate.
+	# The write of readindex.sh has to be in the manifest, or its id would read
+	# as one nobody wrote and OM.faithful would fail without saying why. It has
+	# to be there once, because every id is written once, and it has to be
+	# confirmed, because the value of an uncertain one is not checked.
 	local after
 	after="$(grep -c "^put ${READINDEX_ID} " "${MANIFEST_LOCAL}" 2>/dev/null || true)"
 	after="${after:-0}"
@@ -1065,15 +848,10 @@ phase_readindex() {
 	fi
 	note "OM.readindex: the ack oracle holds ${before} -> ${after} lines for id=${READINDEX_ID}, standing ${seeded:-absent}"
 
-	# THE CUT HAS TO BE PROVEN GONE, and this runs BEFORE the verdict rather than
-	# after it, so the verdict accounts for it instead of the artifact carrying a
-	# PASS and a FAIL for the same check. The delegated gate heals node 1 from its
-	# exit trap, but that heal is one ssh whose failure is swallowed, and a single
-	# transient sudo error leaves the node isolated with nothing saying so. What
-	# follows then is a run of reds that all blame something else: the replicas will
-	# not agree, the benchmark takes no sample because every write from the
-	# co-located client is dropped on the way out, and only OM.hygiene at the very
-	# end names the rule.
+	# The cut has to be gone, and this is checked before the verdict.
+	# readindex.sh heals node 1 from its exit trap with one ssh, and if that
+	# fails nothing says so. With node 1 still cut off, the checks that follow
+	# would fail and blame something else.
 	local leftover
 	leftover="$(rules_left)"
 	if [ -n "${leftover}" ]; then
@@ -1083,11 +861,9 @@ phase_readindex() {
 		note "OM.readindex: no host carries a partition rule; the cut this arm installed is gone"
 	fi
 
-	# The anchor is the run's, not this arm's, so it is stated as a fact about the
-	# run and kept out of the verdict. GIT_SHA is set by the provenance phase, which
-	# a bare "omnibus.sh audit" never runs; a pass line carrying "anchored to an
-	# unrecorded head" would be this gate contradicting its own F1 in the one place
-	# an operator reads for reassurance.
+	# The commit belongs to the run and not to this arm. `omnibus.sh audit`
+	# does not run the phase that records it, and then this note says that
+	# there is none.
 	if [ -n "${GIT_SHA}" ]; then
 		note "OM.readindex: this verdict lands under ${GIT_SHA}${GIT_DIRTY}, the head the provenance phase recorded"
 	else
@@ -1107,25 +883,18 @@ phase_readindex() {
 		fail "OM.readindex: the read-index gate did not end all-pass (exit ${rc}); ${why}"
 	fi
 
-	# The arm cut node 1 from both peers and healed it, so node 1 gets the same
-	# rejoin budget OM.partition gives its own healed node before any state is
-	# read. The four checks below compare the three replicas against each other,
-	# and a replica that is merely still catching up is not a divergence.
+	# Node 1 was cut off and healed, so it gets the same time to catch up that
+	# OM.partition gives its own node. A replica that is behind is not one
+	# that differs.
 	note "OM.readindex: letting node 1 rejoin for ${HEAL_SETTLE_S}s before the state is read"
 	sleep "${HEAL_SETTLE_S}"
 
 	end_check OM.readindex
 }
 
-# rules_left prints the node pairs that still carry a partition DROP rule, empty
-# when none does. It asks through ask_on, so the answer carries THREE outcomes
-# rather than two: a bare non-zero status cannot tell a rule that is absent
-# from a host that would not answer, and reading the second as the first is how
-# a swallowed heal stays invisible. A rule present is a finding, an unreadable
-# probe is a finding and not a clean bill. This function carried the first
-# three-valued probe in the tree, written inline; since 25 August 2026 the
-# discrimination lives in one place, in common.sh, and phase_hygiene asks the
-# same way.
+# rules_left prints the pairs of nodes that still have a partition rule, and
+# nothing when there is none. A host that cannot be read is named too, because
+# it is not a host without rules.
 rules_left() {
 	local n x ar found=""
 	for n in "${NODE_IDS[@]}"; do
@@ -1143,11 +912,10 @@ rules_left() {
 	printf '%s' "${found}"
 }
 
-# quiesce_and_copy stops every node and takes a cold copy of each data directory.
-# The tools open storage read-write and truncate a torn tail, so they must never be
-# pointed at an original. Stopping first is what makes the comparison meaningful:
-# replicas caught while running sit at different commit indexes, and a shared
-# prefix read then would measure how far apart they happened to be.
+# quiesce_and_copy stops the nodes and copies the data folder of each one. The
+# tools open the storage for writing and cut a torn tail, so they never work on
+# an original. The nodes have to be stopped, because running replicas are at
+# different points of the log.
 quiesce_and_copy() {
 	sleep "${QUIESCE_SETTLE_S}"
 	"${GATE_DIR}/cluster.sh" stop >/dev/null 2>&1 || true
@@ -1201,13 +969,9 @@ phase_digest() {
 			same=0
 			continue
 		fi
-		# grep EXITS 1 WHEN IT DOES NOT MATCH, and here not matching is a real
-		# outcome rather than an error: the guard above only proved the remote
-		# command exited zero, so what reaches this line is a binary that answered
-		# and printed no digest. Written bare, pipefail carried that 1 out of the
-		# pipeline and set -e ended the phase on this line, with OM.digest left
-		# unrecorded instead of failed. Measured on an output that carried exit=0
-		# and no digest= at all: rc=1 and nothing after it.
+		# grep exits 1 when there is no match, and here that is a result: the
+		# binary answered and printed no digest. Under pipefail and set -e it
+		# would end the phase before the verdict is recorded.
 		d="$(printf '%s' "${out}" | grep -oE 'digest=[0-9a-f]+' | tail -1 | cut -d= -f2)" || d=""
 		[ -z "${first}" ] && first="${d}"
 		if [ -z "${d}" ] || [ "${d}" != "${first}" ]; then
@@ -1245,22 +1009,10 @@ phase_logmatch() {
 		fail "OM.logmatch: two replicas disagree inside the span they share, which lag does not explain"
 	fi
 
-	# THE VERDICT ABOVE IS THREE-WAY AND THE ARCHIVE WAS NOT. The loop pulls nodes 2
-	# and 3; node 1's cold copy is read where it lies, so compare-logs saw three
-	# replicas while gate/out/omnibus-cold held two, and phase_bench opens with a
-	# wipe that removes the third seconds after OM.election. Whoever reads the
-	# evidence later could re-derive the agreement between 2 and 3 and nothing else,
-	# which is the same shape of defect as an artifact that names no commit.
-	#
-	# TWO SEPARATE GUARANTEES KEEP THIS OFF THE VERDICT, and the run needs both. It
-	# reports through note, which does not touch CHECK_FAILED, so a failed pull
-	# cannot turn a passing check into a failing one. It also sits inside an if,
-	# which is what keeps errexit from seeing the non-zero status at all: this file
-	# runs under set -euo pipefail, so a bare call would end the run at the ninth
-	# phase of twelve over a transport error, and an archival copy is not worth the
-	# run that produced it. The if earns its place over the || form the rest of this
-	# function uses, because here both outcomes have something to report: the
-	# artifact says either that all three inputs came home or that only two did.
+	# The copy of node 1 is kept too, so that the three inputs of the check
+	# above are on this machine. The next phase wipes the hosts. A copy that
+	# fails is only noted, because it does not change the verdict, and the `if`
+	# keeps set -e from ending the run over it.
 	if copy_from 1 "naylamp/data.cold" "${COLD_LOCAL}/c1"; then
 		note "OM.logmatch: the cold copy of node 1 is archived beside 2 and 3, so all three inputs to the verdict above leave the hosts"
 	else
@@ -1278,13 +1030,9 @@ phase_election() {
 	mkdir -p "${LOGS_LOCAL}"
 	local n
 	for n in "${NODE_IDS[@]}"; do
-		# The pull must arrive WHOLE or not at all. The old run_on_ok swallowed
-		# the status, so a node that never answered left an empty file
-		# indistinguishable from a node that never led, and an ssh cut mid-cat
-		# left a truncated one that passes any non-empty check: the two shapes
-		# DEFER-072 names for this verdict. read_on proves the stream completed
-		# and accepts only a clean cat; anything else is unreadable, and two
-		# logs out of three is not the cluster.
+		# The log has to arrive whole. read_on accepts it only if the read
+		# ended, so a node that did not answer is not taken for one that never
+		# led, and a log that was cut is not taken for a complete one.
 		if ! read_on "$n" 0 'cat naylamp/logs/node.log' > "${LOGS_LOCAL}/node${n}.txt"; then
 			fail "OM.election: node ${n} log could not be read whole; a partial or missing log cannot defend a no-duplicate-term verdict"
 			end_check OM.election
@@ -1292,17 +1040,14 @@ phase_election() {
 		fi
 	done
 
-	# One line per (node, term) the node claimed office at. The node log is
-	# appended to across restarts, so a leader that was killed and reintegrated,
-	# and every redraw before it, are all still in the one file.
+	# One line for each term in which a node was the leader. The log of a node
+	# is appended to across restarts, so every leader of the run is in it.
 	local claims dup
 	claims="${LOGS_LOCAL}/claims.txt"
 	: > "${claims}"
 	for n in "${NODE_IDS[@]}"; do
-		# A node that never took office produces no match, and grep exits 1 for
-		# that. Under pipefail that would end the run, so the pipeline is guarded:
-		# a node that never led contributes nothing, which is a fact about the run
-		# and not an error in reading it.
+		# A node that never led has no such line, and grep exits 1. That is not
+		# an error, so the status is dropped.
 		grep -h 'role=leader' "${LOGS_LOCAL}/node${n}.txt" 2>/dev/null \
 			| grep -oE 'term=[0-9]+' | cut -d= -f2 | sort -u \
 			| while read -r t; do printf '%s %s\n' "${t}" "${n}" >> "${claims}"; done || true
@@ -1315,11 +1060,8 @@ phase_election() {
 	fi
 
 	note "OM.election: office claims as term/node pairs"
-	# awk, not sed. The claims file is "<term> <node>", and a sed that rewrites the
-	# first space hits the one inside the "gate: " prefix instead of the separator,
-	# which printed the node label empty and left the id stranded at the end of the
-	# line. The evidence file IS the artifact, so a line that reads wrong is a
-	# defect in it even when the verdict above is right.
+	# awk and not sed: a sed that replaces the first space would hit the one of
+	# the "gate: " prefix.
 	sort -n "${claims}" | awk '{printf "gate:   term=%s node=%s\n", $1, $2}'
 
 	dup="$(cut -d' ' -f1 "${claims}" | sort | uniq -d || true)"
@@ -1335,7 +1077,7 @@ phase_election() {
 	end_check OM.election
 }
 
-# ---- F4: the real-infrastructure benchmark -------------------------------------
+# ---- F4: the benchmark ----
 
 phase_bench() {
 	note "OM.bench: real-infrastructure benchmark on a wiped cluster (items 4.5.4 and 4.5.7)"
@@ -1357,17 +1099,13 @@ phase_bench() {
 	while [ "${i}" -lt "${BENCH_SAMPLES}" ]; do
 		i=$((i + 1))
 		bid=$((1000 + i))
-		# The || true is what makes the paragraph below true rather than merely
-		# intended. phase_bench is dispatched bare, so errexit is live in this loop,
-		# and an ssh that failed on its own account would end the run on this line,
-		# after the write may have reached the cluster and before the append below
-		# names it. The operation's own outcome is in the text, not in this status.
+		# The outcome of the operation is in its text. With set -e an ssh that
+		# failed would end the run here, after the write may have reached the
+		# cluster and before the line below records it.
 		out="$(client_op -op put -id "${bid}" -vec "$(vec_for "${bid}")" -deadline "${OP_DEADLINE}" -timing || true)"
-		# R1 applies here too. These ids go on the wire, so they are recorded, and
-		# as uncertain because the benchmark reads no verdict from them. Nothing
-		# audits them today, but a wipe that silently failed would leave them
-		# committed for a later run, and an id on the wire that the manifest never
-		# names is exactly the phantom the three standings exist to prevent.
+		# These ids are sent, so they are recorded (R1), as uncertain because
+		# the benchmark gives no verdict on them. If a wipe failed they would be
+		# in the log of a later run.
 		echo "put ${bid} $(vec_for "${bid}") uncertain" >> "${MANIFEST_LOCAL}"
 		printf '%s\n' "${out}" | grep '^timing ' >> "${samples}" || true
 	done
@@ -1383,9 +1121,9 @@ phase_bench() {
 	note "OM.bench: raw samples"
 	cat "${samples}"
 
-	# Only first-attempt samples are comparable. An operation that spent
-	# re-emission windows measured the client's targeting policy, not the write,
-	# so the two populations are reported apart rather than averaged together.
+	# Only the operations answered at the first attempt measure the write. One
+	# that was sent again also measures how long the client waited, so the two
+	# groups are reported apart.
 	local first_us all_us n_first
 	first_us="$(awk '/status=ok/ && /attempts=1/ {gsub(/elapsed_us=/,"",$4); s+=$4; c++} END{if(c>0) printf "%d", s/c}' "${samples}" || true)"
 	n_first="$(grep -c 'attempts=1' "${samples}" || true)"
@@ -1409,7 +1147,7 @@ phase_bench() {
 	end_check OM.bench
 }
 
-# ---- F5: hygiene ----------------------------------------------------------------
+# ---- F5: hygiene ----
 
 phase_hygiene() {
 	note "OM.hygiene: nothing left behind on the hosts"
@@ -1419,9 +1157,7 @@ phase_hygiene() {
 	for n in "${NODE_IDS[@]}"; do
 		for x in "${NODE_IDS[@]}"; do
 			[ "$x" = "$n" ] && continue
-			# The probe says which of the three it is, through ask_on. The old
-			# two-valued form read an ssh failure as "rule absent" and declared
-			# the host clean over it, the site DEFER-072 names for this verdict.
+			# A host that does not answer is not a host without the rule.
 			ar=0
 			ask_on "$n" "sudo iptables -C INPUT -s ${PRIV[$x]} -j DROP" || ar=$?
 			case "${ar}" in
@@ -1463,16 +1199,10 @@ phase_hygiene() {
 	end_check OM.hygiene
 }
 
-# ---- dispatch ---------------------------------------------------------------
+# ---- main ----
 #
-# There is no default. Running this script bare prints the usage and exits 2,
-# the shape checkquorum.sh uses, and deliberately NOT the shape servicehealth.sh
-# and tls.sh use, which default to all. This gate wipes the data directories on
-# three machines, so a mistyped or argument-less invocation must never be the one
-# that starts a destructive run. servicehealth.sh wipes too and does default to
-# all; the difference here is that a bare run of this gate spends the whole
-# off-cloud phase first, so the wipe arrives long after the operator has stopped
-# watching.
+# There is no default subcommand. This gate wipes the data of three machines, so
+# a call without arguments prints the usage and exits 2.
 usage() {
 	cat >&2 <<'USAGE'
 usage: omnibus.sh <all|pre|provenance|operability|audit|bench|hygiene>
@@ -1517,11 +1247,8 @@ USAGE
 
 cmd="${1:-}"
 
-# The name is validated here, before any banner prints, so an invalid one is
-# rejected without a wall of context. The dispatch below carries its own catch-all
-# for the same names; the two lists are deliberately redundant and both fail
-# CLOSED, so a name added to one and not the other exits 2 rather than falling
-# through the dispatch with an empty verdict set and reporting success.
+# The name is checked here, before anything is printed. The dispatch below has
+# its own list, and a name that is in one and not in the other exits 2.
 case "${cmd}" in
 	pre|provenance|operability|audit|bench|hygiene|all) ;;
 	*) usage; exit 2 ;;
@@ -1536,32 +1263,26 @@ echo "budgets: tick=${TICK_MS}ms window=${ELECTION_TICKS}t/${WINDOW_MS}ms elect=
 echo "grading: Subphase 4.5 grades Phase 4 on operability; Arc 4.8 grades Phase 3 on the invariants this same state admits"
 echo "not claimed: leader completeness and state machine safety are properties of the execution, and a restart replay rebuilds the corrected state, so no hardware gate falsifies them; they remain the seeded simulation's"
 
-# Reachability comes before everything that costs anything, and teardown comes
-# after the off-cloud phase rather than before it. pre touches no host, so it is
-# the one subcommand that runs with the machines switched off.
+# Whether the hosts answer is asked before anything that takes time. The
+# teardown goes after F0. pre touches no host.
 if [ "${cmd}" != pre ]; then
 	require_hosts_reachable
 fi
 
-# require_operability_state refuses an audit that has nothing to audit. The
-# manifest is written by operability and read by the faithfulness check, so its
-# absence means either operability never ran or it ran against a different
-# working directory. Cheap to check, and the alternative is a green verdict over
-# an empty comparison.
+# require_operability_state refuses an audit that has nothing to audit.
+# operability writes the manifest and the audit reads it, so without it either
+# operability did not run or it ran in another folder.
 require_operability_state() {
-	# The predicate is a CONFIRMED line, not merely a non-empty file. The benchmark
-	# appends its own ids as uncertain, so a file that exists proves nothing: a
-	# bench run followed by an audit would pass an emptiness check and then go
-	# green over the cluster bench had just wiped, with every step green for a bad
-	# reason. No confirmed write means no operability workload, whatever else the
-	# file holds.
+	# It looks for a confirmed line and not only for a file. The benchmark adds
+	# its ids as uncertain, so after a bench alone the file exists and the audit
+	# would pass over a cluster that was just wiped.
 	grep -q " confirmed$" "${MANIFEST_LOCAL}" 2>/dev/null || stop "audit: ${MANIFEST_LOCAL} holds no acknowledged write, so the operability phase did not run in this working directory. The audit reads the state operability leaves and the acks it recorded; over a wiped cluster it would attest nothing. Run 'omnibus.sh all', or run operability first."
 }
 
 run_audit() {
 	require_operability_state
-	# The live arm first. Everything under it reads cold copies, and producing
-	# those copies is what stops the cluster.
+	# The read goes first. What follows reads copies, and taking them stops
+	# the cluster.
 	phase_readindex
 	quiesce_and_copy || stop "the cluster could not be quiesced and copied; the rest of the invariant audit reads cold copies only"
 	phase_faithful

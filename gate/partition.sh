@@ -1,23 +1,21 @@
 #!/usr/bin/env bash
-# partition.sh: isolate a node from its two peers with iptables, and heal it;
-# or mute only a node's ack path to the client, and unmute it.
+# partition.sh: isolates a node from its two peers with iptables, and heals it;
+# or mutes only the answers of a node to the client, and unmutes it.
 # Usage: partition.sh <apply|heal|status|mute|unmute> N
 #
-# apply INSERTS the DROP rules at position 1 of INPUT and OUTPUT (-I ... 1),
-# never appends (-A), so they take precedence over any pre-existing rule such as
-# an ESTABLISHED ACCEPT that a default firewall may carry. It drops traffic to
-# and from BOTH peers, so the node is fully isolated. heal deletes the same
-# specifications with -D. Requires passwordless sudo on the host (the EC2 ubuntu
-# user has it). A Security Groups alternative is described in README.md.
+# apply inserts the DROP rules at position 1 of INPUT and OUTPUT and does not
+# append them, so that they go before any rule the host already has, such as an
+# ACCEPT for established connections. It drops the traffic to and from both
+# peers, so the node is fully isolated. heal deletes the same rules with -D. The
+# host needs sudo without a password, which the ubuntu user of an EC2 image has.
+# README.md says how to do the same with the firewall of the provider.
 #
-# mute installs a single OUTPUT rule that drops only the node's replies to the
-# client (destination the client ip, destination port the client
-# port). The destination port is mandatory, because the client shares host 1's ip
-# with node 1, so a rule by ip alone would also cut Raft to node 1; scoping to the
-# client port leaves node to node Raft on 9401 untouched, so the muted node keeps
-# its heartbeats and stays leader while only its ack to the client is lost. That
-# is what makes the muted leader a silent target rather than a failed one. unmute
-# deletes that one rule and is idempotent.
+# mute adds one OUTPUT rule that drops only the answers of the node to the
+# client. The rule names the port of the client as well as its ip, because the
+# client shares host 1 with node 1, and a rule by ip alone would also cut Raft
+# to node 1. The muted node keeps its heartbeats and stays leader, and only its
+# answers to the client are lost, so the client sees a target that is silent and
+# not one that is down. unmute deletes that rule, and can be run more than once.
 set -euo pipefail
 
 GATE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

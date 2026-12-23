@@ -1,69 +1,49 @@
 #!/usr/bin/env bash
-# checkquorum.sh: prove on the three real hosts the red/green pair of the leader
-# quorum check. It isolates the leader from its two peers with partition.sh apply
-# and reads the outcome from each node's role log:
+# checkquorum.sh: checks on the three hosts that a leader that reaches no
+# majority steps down. It cuts the leader off from its two peers with
+# `partition.sh apply` and reads what happens from the role log of each node.
 #
-#   red    with the old binary (pre-quorum-check, commit d19bb19) an isolated
-#          leader stays a mute leader: its last role line stays role=leader and no
-#          new role transition appears, so it holds its term with no way to recover.
-#          That standing phenomenon is the verdict CQ.red.
-#   green  with the new binary (HEAD 8f01feb) the same isolation makes the old
-#          leader step down to role=follower leader=0 within the bound (CQ.demote),
-#          the majority elects a new leader while the partition is still live
-#          (CQ.elect), and after heal the old leader rejoins as a follower of that
-#          new leader (CQ.rejoin). A healthy cluster with no partition never
-#          degrades (CQ.negative), the negative control that keeps the instrument
-#          honest.
+#   red    with a binary from before the quorum check (commit d19bb19), the
+#          leader that is cut off stays leader: its last role line is still
+#          role=leader and no new one appears (CQ.red)
+#   green  with a binary that has the check (commit 8f01feb), the old leader
+#          goes to role=follower leader=0 within the bound (CQ.demote), the
+#          majority elects another one while the partition is still there
+#          (CQ.elect), and after the heal the old leader comes back as a
+#          follower of the new one (CQ.rejoin). With no partition the leader
+#          does not step down (CQ.negative)
 #
 # Usage: checkquorum.sh <red|green>
 #
-# The two subcommands are separate on purpose: red runs against the old binary and
-# green against the new one, so an operator deploys the old binary, runs red, then
-# deploys the new binary and runs green. This script never builds or deploys; it
-# assumes cluster.sh start has run and a leader has been elected, the same
-# precondition tls.sh carries.
+# The operator deploys the older binary and runs red, then deploys the newer one
+# and runs green. This script builds and deploys nothing. It needs a cluster
+# that cluster.sh has started and that has a leader.
 #
-# TERM NOTE. Whether a term field is in the log depends on the build, so this
-# script never reads one. The daemon began printing role=, leader= and term=
-# together in dca7e2b; both binaries this gate is pointed at are older than that,
-# the red arm's d19bb19 and the green arm's 8f01feb, so neither prints a term at
-# all. And even on a current daemon a term is only ever visible AT a role or
-# leader transition, because node.go deliberately does not log a term that
-# advances on its own (see the comment on that condition). So a term-keyed check
-# would read nothing on the pinned builds and, on a newer one, would still be
-# reading transitions with extra steps.
+# No verdict reads a term. The log shows one only on a change of role or leader,
+# and the two binaries named above do not print it at all. What is needed comes
+# from the changes:
 #
-# Term equality and term growth are therefore derived from the role and leader
-# transitions, which name both facts unambiguously:
-#   same term    the isolated leader drops to role=follower leader=0. It is cut
-#                off from both peers, so it cannot have heard a higher term; the
-#                only path from leader to follower under isolation is the quorum
-#                check calling becomeFollower at the same term with leader None.
-#                Adopting a higher-term leader would instead read leader=<id>.
-#   higher term  a new role=leader appears on a different node. A node becomes
-#                leader only by winning an election, which increments the term, so
-#                a new leader is at a term above the old leader's.
-# A literal term field is worth having in the evidence and is not what these
-# verdicts read. A run against a daemon at dca7e2b or later prints one on every
-# role line; the verdicts are unchanged by its presence or absence, which is what
-# lets the same assertions grade an old binary and a new one.
+#   same term    the leader that is cut off goes to role=follower leader=0. It
+#                hears neither peer, so it cannot have heard of a higher term,
+#                and only the quorum check makes it step down. After a message
+#                from a leader with a higher term it would read leader=<id>
+#   higher term  a new role=leader on another node. A node becomes leader only
+#                by winning an election, and that raises the term
 #
-# BOUND. The nodes tick every 10ms (cluster.sh launches naylampd with -tick 10ms;
-# the flag default is also 10ms). With ElectionTicks=10 a window is 100ms, and the
-# two-window hysteresis plus the boundary window degrades in about 30 ticks, near
-# 300ms; the simulation measured about 22 ticks. SETTLE_S waits well above three
-# times that bound, widened for ssh and log-flush latency on real hosts.
+# The bound: a tick is 10 ms and ElectionTicks is 10, so a window is 100 ms. The
+# two windows of the check and the one in which the cut falls make about 30
+# ticks, near 300 ms. SETTLE_S is far longer, to leave room for ssh and for the
+# log to be written.
 #
-# It adds no engine code and no wire surface. Any isolation this run installs is
-# healed from the exit trap on every path.
+# Whatever isolation this run installs is healed by the exit trap on every path.
 set -euo pipefail
 
 GATE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=common.sh
 source "${GATE_DIR}/common.sh"
 
-# Timing. BOUND_MS is the expected degrade time from the tick period and the
-# election window; the waits are derived from it so the numbers are explicit.
+# BOUND_MS is the time the step-down is expected to take, from the tick and the
+# election window. The waits below are far above it.
 TICK_MS=10
 ELECTION_TICKS=10
 HYST_WINDOWS=2
@@ -75,9 +55,10 @@ ELECT_TIMEOUT_S=15     # poll budget for the majority to elect a new leader
 CONVERGE_TIMEOUT_S=30  # poll budget for reconvergence after heal
 POLL_S=1
 
-# Verdict registry, the same mechanism tls.sh uses. record_verdict is called once
-# per check. EXPECTED is the set the subcommand must pass; COMPLETED is set only
-# after the last check; CHECK_FAILED is the per-check flag fail() raises.
+# The registry of verdicts, as in tls.sh. record_verdict is called once per
+# check. EXPECTED is the set the subcommand must pass. COMPLETED is set
+# only after the last check. CHECK_FAILED is the flag that fail() raises
+# within a check.
 VERDICTS=" "
 EXPECTED=""
 COMPLETED=0
@@ -106,9 +87,9 @@ end_check() {
 	fi
 }
 
-# emit_final_verdict prints one line per expected check and returns 0 only when the
-# run completed and every expected check registered pass. Side effect free, so the
-# trap owns the exit code and the local demonstration can exercise it.
+# emit_final_verdict prints one line per expected check and returns 0 only when
+# the run completed and every expected check passed. It has no side effects; the
+# trap sets the exit code.
 emit_final_verdict() {
 	[ -z "${EXPECTED}" ] && return 0
 	local id v bad=""
@@ -182,36 +163,26 @@ leader_role() {
 role_of() { leader_role "$1" | grep -oE 'role=(follower|candidate|leader)' | tail -1 | cut -d= -f2 || true; }
 leaderfield_of() { leader_role "$1" | grep -oE 'leader=[0-9]+' | tail -1 | cut -d= -f2 || true; }
 
-# role_line_count prints how many role lines a node has logged. The daemon logs a
-# role line only on a change, so a count that does not move across the wait proves
-# the node never changed role. That is what rules out a leadership flap (leader
-# lost and regained), not just a final still-leader. It returns 2 when the count
-# cannot be read: the old form collapsed an unanswered ssh to the empty string,
-# and two empty strings compare equal, which passed the no-flap check on data
-# nobody read (DEFER-072). grep exits 1 when the log has no role line yet, a
-# valid 0; any other read failure is not.
+# role_line_count prints how many role lines a node has logged. The daemon logs
+# one only on a change, so a count that does not move during the wait shows that
+# the node did not lose the lead and win it back. It returns 2 when the count
+# cannot be read: two empty strings would compare equal, and the check would
+# pass on data nobody read. grep exits 1 when there is no role line yet, which
+# is a valid 0.
 role_line_count() {
 	local c
 	c="$(read_on "$1" "0 1" 'grep -cE "role=" naylamp/logs/node.log 2>/dev/null')" || return 2
 	printf '%s' "${c}" | tr -dc '0-9'
 }
 
-# find_leader answers with THREE values, and the third is the point: 0 it prints
-# the id of the node whose last role line reports leader, 1 no node reports it
-# and every host was read, 2 no node reports it AND at least one host could not
-# be read. A follower's last line is role=follower, so only a current leader
-# matches. The contract is written here and not only inside the body, because a
-# header that describes a return contract wrongly is what aligns a caller
-# against something that is not there.
+# find_leader gives one of three answers. 0: it prints the id of the node whose
+# last role line says leader. 1: every host was read and none says it. 2: none
+# says it, and at least one host could not be read.
 find_leader() {
 	local n rl unread=0
 	for n in "${NODE_IDS[@]}"; do
-		# THE ROLE LINE IS READ WITH ITS THIRD VALUE. leader_role here has gone
-		# through read_on since before the others did, so it has been returning 2
-		# for an unreadable host all along, and this loop was throwing that 2 away
-		# in a command substitution: an unreadable node and a follower produced the
-		# same answer. This file was cited as the model the other four copied, and
-		# it carried the defect the copy was meant to close.
+		# leader_role returns 2 for a host that cannot be read, which is not the
+		# same as a follower.
 		if ! rl="$(leader_role "$n")"; then
 			echo "gate: find_leader: node ${n} could not be read and is skipped; that is not the same as not being leader" >&2
 			unread=1
@@ -219,27 +190,19 @@ find_leader() {
 		fi
 		case "${rl}" in *role=leader*) printf '%s' "$n"; return 0 ;; esac
 	done
-	# AND THE THIRD VALUE IS CARRIED OUT, not just announced. A loop that skipped
-	# an unreadable node and then returned the same 1 as a loop that read all
-	# three left the caller unable to tell "there is no leader" from "one of the
-	# three could not be looked at", which is the DEFER-072 collapse one floor up
-	# from the one this function already closed.
+	# "There is no leader" and "one of the three could not be read" are
+	# different answers, and the caller has to know which one it got.
 	if [ "${unread}" -eq 1 ]; then
 		return 2
 	fi
 	return 1
 }
 
-# Liveness is alive_on from common.sh, the three-valued form; the local
-# node_alive is gone. Its reason stands: this is what tells a mute leader apart
-# from a crash, because a healthy mute leader changes no role and a crashed
-# process leaves the same static signature; only a live pid separates the two.
-# The old probe also returned the ssh 255 of a dead transport as "dead", the
-# DEFER-072 collapse in the closed direction, and unreadable now gets named.
+# alive_on, from common.sh, tells a leader that is cut off from one that
+# crashed. Neither writes a new role line, so only the pid tells them apart.
 
-# partition_installed confirms the DROP rules toward BOTH peers are present on a
-# node in BOTH directions, so a red or a demote is never read off an apply that
-# silently did not take.
+# partition_installed checks that the DROP rules toward both peers are there, in
+# both directions, so that no verdict is read after an apply that did not take.
 partition_installed() {
 	local n="$1" x
 	for x in "${NODE_IDS[@]}"; do
@@ -250,19 +213,10 @@ partition_installed() {
 	return 0
 }
 
-# cluster_converged reports whether exactly one node is leader and every node's
-# leader field names it, the shape of a settled cluster.
-# cluster_converged answers with THREE values, and the third is why this was
-# rewritten: 0 exactly one node reports leader and all three name it, 1 that is
-# not what the fleet reports, and 2 a host could not be read so the question was
-# not answered. It used to go through role_of and leaderfield_of, which flatten
-# an unreadable host to the empty string, so an unreadable node made this return
-# 1, "not converged", about a fleet that may well be converged. That 1 travelled
-# up through wait_converged into a note that ASSERTS the cluster did not
-# reconverge, in a run whose only verdict is registered before it: a false line
-# inside a green artifact, which is the shape DEFER-072 is about. The reads go
-# through leader_role, which carries the third value, and each node is read ONCE
-# for both fields rather than twice.
+# cluster_converged gives one of three answers. 0: exactly one node says it is
+# leader and all three name it. 1: the fleet says something else. 2: a host
+# could not be read, so the question was not answered. Each node is read once
+# for both fields.
 cluster_converged() {
 	local n L="" leadcount=0 rl role lf
 	local -a lines=()
@@ -283,12 +237,10 @@ cluster_converged() {
 	return 0
 }
 
-# wait_converged polls cluster_converged until it holds or the budget runs out.
-# wait_converged carries cluster_converged's third value out to its callers, and
-# it does NOT give up on the first unreadable answer: it keeps polling to the
-# budget, because a host that is unreadable now may answer on the next turn, and
-# only reports 2 if the budget ran out with a read still missing. So 1 means the
-# fleet said it is not converged and 2 means nobody could tell.
+# wait_converged polls cluster_converged until it holds or the time runs out. An
+# unreadable answer does not end it, because the host may answer on the next
+# turn. It returns 1 when the fleet said that it has not converged, and 2 when
+# the last read was still missing.
 wait_converged() {
 	local timeout="$1" start now rc unread=0
 	start=$(date +%s)
@@ -335,12 +287,9 @@ wait_role_leader() {
 	done
 }
 
-# assert_stays_leader waits over a settle window and passes only if the node is
-# still leader with no new role line, the shared no-degrade check of red and the
-# negative control. Every read it makes is three-valued now: an unread count, an
-# unread role or an unreadable host is named as unreadable, and none of them can
-# pass, because two empty strings comparing equal is the DEFER-072 collapse and
-# not evidence of a quiet leader.
+# assert_stays_leader waits, and passes only if the node is still leader and has
+# no new role line. red and the negative control both use it. A count, a role or
+# a host that cannot be read is named as unreadable and does not pass.
 assert_stays_leader() {
 	local node="$1" seconds="$2" id="$3" why="$4" before after counts_ok=1
 	before="$(role_line_count "${node}")" || counts_ok=0
@@ -376,18 +325,15 @@ LEADER=""
 BASE_COUNT=0
 
 # precondition (F0) requires a converged cluster of three with one leader, and
-# captures the baseline. The baseline is the leader id and its role-line count
-# rather than a term, because the term is not read from the log at all; see the
-# header for why, and for how equality and growth come from the transitions.
+# records the leader and its count of role lines. The header says why it
+# records no term.
 precondition() {
 	note "F0 precondition: cluster of three healthy, one leader elected, baseline captured"
 	local n
 	for n in "${NODE_IDS[@]}"; do
-		# Liveness is asserted alongside the role line, not inferred from it. The
-		# node log is appended to rather than truncated at launch, so a host whose
-		# daemon failed to come up still carries the role line of an earlier run
-		# and would satisfy a check that only asks whether a line exists. Reading
-		# the pid says whether the process is there now.
+		# The role line does not say that the node is running. The log is
+		# appended to, so a host whose daemon did not start still has the lines
+		# of an earlier run. The pid says whether the process is there.
 		local alive_rc=0
 		alive_on "$n" || alive_rc=$?
 		if [ "${alive_rc}" -eq 2 ]; then
@@ -396,12 +342,8 @@ precondition() {
 		if [ "${alive_rc}" -eq 1 ]; then
 			stop "F0: node ${n} is not running; run cluster.sh start and wait until cluster.sh status shows a leader"
 		fi
-		# AND THE ROLE LINE IS READ WITH ITS THIRD VALUE TOO, which is what made
-		# the branch further down nearly unreachable: role_of flattens an
-		# unreadable host to the empty string, so a host that is ALIVE with an
-		# unreadable log stopped the run HERE, saying it has no role line yet,
-		# about a node nobody could read. alive_on above already separates dead
-		# from unreadable; this line did not, one probe later.
+		# A host that is alive and whose log cannot be read is not a host
+		# without a role line.
 		local rl0 rl0rc=0
 		rl0="$(leader_role "$n")" || rl0rc=$?
 		if [ "${rl0rc}" -ne 0 ]; then
@@ -423,8 +365,8 @@ precondition() {
 	note "F0: no verdict here reads a term field; a term is printed only by a daemon at dca7e2b or later, and only at a role or leader transition, so term equality and growth are read from the transitions themselves, which grades an old binary and a new one alike, see the header"
 }
 
-# f1_red (old binary): isolate the leader, hold for the settle window, and require
-# it to still be a mute leader; then heal and note reconvergence.
+# f1_red (old binary): isolates the leader, waits, and requires it to be leader
+# still; then heals and notes whether the cluster converged again.
 f1_red() {
 	local L="${LEADER}"
 	note "F1 red: isolating leader node ${L} from its two peers with the OLD binary (pre-quorum-check d19bb19)"
@@ -434,20 +376,14 @@ f1_red() {
 	assert_stays_leader "${L}" "${SETTLE_S}" CQ.red "node ${L} is still role=leader with no new role transition after ${SETTLE_S}s of isolation; without the quorum check the isolated leader holds its term as a mute leader, the phenomenon the fix removes"
 	note "F1: healing node ${L}"
 	"${GATE_DIR}/partition.sh" heal "${L}"
-	# AND THE ELSE OF THIS IF WAS THE WIDE PATH, not the narrow one: with a host
-	# unreadable, wait_converged always answers something other than 0, so the
-	# branch a reader lands in is the one below and not the one just above. The
-	# first version of this fix rewrote only the then, which left the lie exactly
-	# where it was and moved a comment on top of it.
+	# There are three answers, and each gives a note of its own. None is a
+	# verdict: CQ.red is already recorded, so a wrong note would stay in the
+	# record of a run that passed.
 	local wc=0
 	wait_converged "${CONVERGE_TIMEOUT_S}" || wc=$?
 	if [ "${wc}" -eq 0 ]; then
-		# THE WORD none WAS A LIE WAITING FOR AN UNREADABLE HOST, and this note is
-		# the clearest case of the class because it decides no verdict at all:
-		# CQ.red is already registered by assert_stays_leader above, so a run that
-		# ends GREEN carries this sentence into its artifact, and an artifact line
-		# gets quoted on its own. "leader is node none" read alone says there is no
-		# leader when there is one nobody could read.
+		# find_leader can answer 2 here as well, and "no leader" would
+		# then be false.
 		local nl nlrc=0
 		nl="$(find_leader)" || nlrc=$?
 		if [ "${nlrc}" -eq 0 ]; then
@@ -505,13 +441,8 @@ f3_green() {
 	note "F3: healing node ${L}"
 	"${GATE_DIR}/partition.sh" heal "${L}"
 	begin_check
-	# THE THIRD LAMP GETS READ HERE TOO. Collapsed into the && chain, a 2 from
-	# wait_converged came out as this fail, which ASSERTS the node did not
-	# reintegrate when the only thing that happened is that a host went unread.
-	# The run is red either way and a red seals nothing, so this does not block;
-	# it is fixed because a verdict line gets quoted on its own and this one
-	# pointed at the cluster instead of at the silent host. assert_stays_leader,
-	# three functions up, already had the right shape.
+	# A 2 from wait_converged means that a host could not be read, and not that
+	# the node failed to come back.
 	local rj=1
 	if [ -n "${newleader}" ] && wait_role_leader "${L}" follower "${newleader}" "${CONVERGE_TIMEOUT_S}"; then
 		rj=0
@@ -528,8 +459,8 @@ f3_green() {
 	end_check CQ.rejoin
 }
 
-# f4_negative (new binary, healthy cluster): the current leader must not degrade
-# with no partition, the instrument's validity check.
+# f4_negative (new binary, healthy cluster): with no partition the leader must
+# not step down.
 f4_negative() {
 	local hl
 	note "F4 negative control: healthy cluster, no partition; the leader must not degrade"
