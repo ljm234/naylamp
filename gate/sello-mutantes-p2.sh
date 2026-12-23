@@ -1,50 +1,22 @@
 #!/usr/bin/env bash
-# Mutation sweep over the seal of gate/p2.sh (DEFER-098).
+# sello-mutantes-p2.sh: tests the tests of gate/p2.sh. It puts one mistake at a
+# time in a copy of gate/, runs gate/p2-iron-test.sh there, and says which rows
+# fail. A mistake that makes no row fail is a decision that nobody checks.
 #
-# WHAT IT MEASURES. Each mutant rewinds ONE decision of the seal and the bench
-# gate/p2-iron-test.sh is run against the mutated tree. What it publishes is which rows
-# FALL: a mutant that knocks down no row is a decision the bench does not
-# watch, and that is the whole question.
+# The copy is made without gate/out. The working tree is not touched.
 #
-# THE MUTATED TREE IS A COPY AND NOT THE WORKING ONE. gate/ is copied WITHOUT gate/out,
-# which is 183 MiB of artifacts, and the bench creates its own inside the copy.
-#
-# IT LIVES IN THE TREE AND NOT IN THE WORKSPACE, and the first version had it the other way.
-# The argument for keeping it out was that this is not a guard but the
-# instrument that MEASURES a guard, and that is still true; what did not hold
-# is the conclusion. A new file in the workspace trips the hard rule of
-# DEFER-079, which asks for an earlier copy of everything touched and cannot tell
-# a new file from an old one nobody copied; its own comment says so. And
-# the argument of substance is better than the one of form: the sentence "the mutants bite" is worth nothing if whoever reads it cannot derive it again. Here it can,
-# against the same tree, with one command.
-#
-# IT IS NOT A CI STEP, and this is decided by measuring and not by habit. WHAT IT COSTS
-# IS PRINTED BY THE SWEEP ITSELF on its last line, which is why there is no figure
-# written here: a clock figure kept in a comment goes stale as soon as
-# a mutant is added or the bench grows a row, and both have happened to this one
-# in a single day. It would fit in a pipeline easily. What does not fit is its SHAPE: each
-# mutant matches an EXACT STRING of gate/p2.sh and stops if it does not find it
-# exactly once, which is what makes it honest by hand and poisonous in a pipeline. Any
-# legitimate edit of those lines would turn the branch red with a message about the
-# sweep and not about the change, and a CI that goes red for working gets switched off. It
-# is run by hand when the seal is touched, which is exactly when its answer matters.
+# It is not a step of CI and is run by hand after a change in p2.sh. Each
+# mistake is found by the exact text it replaces, so any edit of those lines
+# needs an edit here, and CI would fail over a change that is right. The last
+# line says how long it took.
 #
 # Usage:
 #   bash gate/sello-mutantes-p2.sh <repository path> <parent directory>
 set -uo pipefail
 
-# THE DELETE DOES NOT TAKE ITS PATH FROM AN ARGUMENT, and the first version of this script did:
-# it did `rm -rf -- "$2"` on whatever it was handed. That is clause 23 broken in the
-# most expensive place, because the way out of that clause is that a path that can do
-# harm is written literally or VALIDATED before the command. Here the second is done and
-# on top of that it is blunted: the second argument is a PARENT directory that has
-# to exist already, and the workshop is a child of it with a name this script chooses and
-# that carries its pid inside. What is deleted is always that path built by the
-# script, never the one it is given, and it is checked to be so before deleting it.
-#
-# AND IT REFUSES OUT LOUD WITHOUT ARGUMENTS instead of dying with a `$1: unbound
-# variable`, which is what it did. A script that breaks with the shell's raw error
-# does not say what to do, and its exit status is confused with that of a measurement.
+# What is removed is a folder that this script makes inside the one it is given,
+# with a name of its own and the pid. The folder that is given has to exist and
+# is not touched. Without arguments it prints the usage.
 if [ "$#" -lt 2 ]; then
 	cat >&2 <<'USO'
 usage: bash gate/sello-mutantes-p2.sh <repository path> <parent directory for the workshop>
@@ -71,28 +43,15 @@ esac
 rm -rf -- "${PADRE}/naylamp-sello-mutantes-$$"; mkdir -p "${TALLER}/gate/out"
 for f in "${REPO}"/gate/*.sh "${REPO}"/gate/*.txt; do cp "${f}" "${TALLER}/gate/"; done
 cp "${REPO}/go.work" "${TALLER}/" 2>/dev/null || true
-# AND THE ENGINE SOURCES, which until 2026-09-09 did not come along. The
-# workshop carried `gate/` and nothing else, and that was enough while the bench only looked at
-# itself. It stopped being enough as soon as a row entered that CASTS a literal against the
-# object that produces it: row 17db pulls `LITERAL_LIDER` out of `caliente()` and looks for it in
-# `engine/`, and in a workshop without `engine/` that column comes out `no` ALWAYS. The symptom
-# was immediate and ugly: `17db` appeared in the falling-row list of EVERY
-# mutant, including the ones that touch nothing of its own, which means the sweep was
-# measuring a bench running in a broken tree and calling it a bite. Only the
-# `.go` files are copied; nothing is compiled here.
+# The sources of the engine go too, because row 17db looks in engine/ for the
+# text that p2-preflight.sh waits for. Nothing is compiled.
 (cd "${REPO}" && find engine -name '*.go' -print0) | while IFS= read -r -d '' g; do
 	mkdir -p "${TALLER}/$(dirname "${g}")"
 	cp "${REPO}/${g}" "${TALLER}/${g}"
 done
 
-# THE IDS HAVE TO BE UNIQUE, AND IT IS CHECKED BEFORE SPENDING EIGHTEEN MINUTES.
-# On 2026-09-09 four mutants were added choosing `M51`, `M52` and
-# `M53`, which already existed -two as mutants and one as a HALF-. Nothing failed: the
-# sweep ran all eight and published its report with THREE PAIRS OF HOMONYMOUS LINES,
-# each pair saying different things and with no way to know which was which. A report
-# like that is not re-derivable, which is the only thing this script produces. The guard is
-# STATIC and runs before copying anything, because the failure is known by reading the file
-# and making it wait until the end would cost the whole run to say the same thing.
+# Each mistake has a name of its own. This is checked before anything is copied,
+# because two with the same name could not be told apart in the report.
 IDS_REPES="$(grep -oE '^(mutante|mitad) M[0-9a-z]+' "$0" | awk '{print $2}' | sort | uniq -d | tr '\n' ' ')"
 if [ -n "${IDS_REPES%% }" ] && [ -n "${IDS_REPES}" ]; then
 	echo "sello-mutantes: there are repeated mutant ids and the report could not be read: ${IDS_REPES}" >&2
@@ -110,18 +69,11 @@ echo
 
 CONTROL=0; MUTANTES=0; MUDOS=0; MITADES=0; MITADES_MAL=0
 corre() {
-	# NO PATH FROM THIS MACHINE IN HERE, and the first version carried one: the
-	# toolchain directory of whoever wrote it, glued to the PATH. A script
-	# committed with a machine's path inside is a script that only runs on that
-	# machine and does not say so. Measured: gate/p2-iron-test.sh does not invoke go once, so
-	# the inherited PATH is enough; and if it ever did, failing by saying "go: no
-	# such file" is better than running with the wrong toolchain in silence.
+	# The bench runs with the PATH as it is. It does not need go.
 	bash "${TALLER}/gate/p2-iron-test.sh" 2>/dev/null
 }
 control() {
-	# THE CONTROL RESTORES EVERY SCRIPT and not only p2.sh, since the sweep
-	# can mutate more than one: otherwise the last mutant of the preflight would stay
-	# mounted and the control would measure a tree that is not the repository's.
+	# Every script is restored, because a mistake can be in more than one.
 	for f in "${REPO}"/gate/*.sh; do cp "${f}" "${TALLER}/gate/"; done
 	cp "${REPO}/gate/p2.sh" "${TALLER}/gate/p2.sh"
 	local n salida
@@ -136,10 +88,7 @@ control() {
 	printf 'CONTROL   unmutated: %s rows failing, and the bench reaches its summary\n' "${n}"
 	echo
 }
-# THE MUTATION IS APPLIED IN ONE PLACE, and before it lived copied inside `mutante`.
-# When `mitad` entered, a second copy of the same heredoc would have been needed, and two
-# copies of a predicate are two places to fix it: the class this record
-# pursues by name. It is moved out to a function and both call it.
+# One function applies the mistakes, for `mutante` and for `mitad`.
 aplica_mutacion() {
 	/usr/bin/python3 - "$1" "$2" "$3" <<'FINDELPYTHON'
 import sys
@@ -166,15 +115,9 @@ open(p, 'w', encoding='utf-8').write(s[:antes] + nuevo + s[despues:])
 FINDELPYTHON
 }
 
-# A THIRD OUTCOME, and it enters on 2026-09-08 because the two that were there were not
-# enough to tell the truth. A property can be defended by TWO
-# independent guards, and then a mutant that removes ONLY ONE comes out silent without
-# that meaning nobody watches it: it means the other one stops it. Counting it as
-# FAILING is clause 15 again, an instrument that answers the opposite of
-# what happens. `mitad` declares that case: it is EXPECTED silent, and what is a finding is
-# that it BITES, because then the defence was not double and the prose that says so is
-# wrong. The half that really breaks the property, removing both, goes separately and as an
-# ordinary mutant.
+# `mitad` is for a decision that two checks protect. Removing one of them must
+# not make a row fail, because the other one stops it, and it is reported if it
+# does. The mistake that removes both goes apart, as an ordinary one.
 mitad() {
 	local etiqueta="$1" viejo="$2" nuevo="$3" glosa="$4" salida caidas
 	local objeto="${5:-p2.sh}"
@@ -202,13 +145,8 @@ mitad() {
 
 mutante() {
 	local etiqueta="$1" viejo="$2" nuevo="$3" caidas
-	# THE FIFTH ARGUMENT IS THE FILE, and by default it is gate/p2.sh, which is where
-	# almost everything this sweep measures lives. It enters on 2026-09-09 with
-	# the five iron blockers: two of them, the deployment and the starting
-	# state of the hosts, live in gate/p2-preflight.sh, and a sweep that only knows how
-	# to mutate one file can say nothing about their rows. The mutated file is RESTORED
-	# when each mutant finishes, so that one does not take the next one
-	# down with it.
+	# The fifth argument is the file, p2.sh by default. Two of the decisions are
+	# in p2-preflight.sh. The file is restored after each mistake.
 	local objeto="${5:-p2.sh}"
 	MUTANTES=$((MUTANTES + 1))
 	for f in "${REPO}"/gate/*.sh; do cp "${f}" "${TALLER}/gate/"; done
@@ -288,12 +226,8 @@ mutante M11 '	[ "${SELLO_ESCRITO_AQUI}" -eq 1 ] || return 0
 	[ -f "${OUT_LOCAL}/SEALED" ] || return 0' '	[ -f "${OUT_LOCAL}/SEALED" ] || return 0' \
 'completa_el_sello without the clause 30 flag'
 
-# M12 ENTERS THROUGH A READER, and its finding was this: of the three rejection rows,
-# row 17p was backed by no mutant, so it was written by anticipation and
-# the prose said the opposite. This mutant backs it: it removes the branch that
-# tells "nothing could be written beside it" apart from the other negatives, so that a
-# directory without permission falls into the branch below and the function confesses the wrong
-# cause.
+# M12 takes out the branch for a folder that cannot be written, so the message
+# gives another cause. Row 17p sees it.
 mutante M12 '	if [ ! -s "${OUT_DIR}/p2-${RUN_ID}/SEALED.a-medias" ]; then
 		rm -f -- "${OUT_DIR}/p2-${RUN_ID}/SEALED.a-medias"
 		echo "gate: the seal could not be completed; it keeps the verdicts the hygiene phase wrote" >&2
@@ -301,23 +235,14 @@ mutante M12 '	if [ ! -s "${OUT_DIR}/p2-${RUN_ID}/SEALED.a-medias" ]; then
 	elif [ "${vistas}" -eq 0 ]; then' '	if [ "${vistas}" -eq 0 ]; then' \
 'the branch that separates "nothing could be written beside it" from the other negatives is removed'
 
-# M18 REWINDS THE GRAVEST DEFECT THIS PASS FOUND, and a bench did not find it:
-# a reader reading the script found it. The bare `ask_on` followed by
-# `rc_a=$?` killed phase_hygiene_fierro on the first round under `set -e`, so
-# the seal sweep never ran on iron. Only row 17r can see it,
-# because it is the only one that runs the whole phase instead of calling the seal's
-# functions one by one.
+# M18 puts back an ask_on whose status ends the phase under set -e. Only row 17r
+# runs the whole phase and sees it.
 mutante M18 '		rc_a="$(ask_on "$n" '"'"'pid=$(cat naylamp/naylampd-mutante.pid 2>/dev/null); [ -n "${pid}" ] && kill -0 "${pid}"'"'"'; echo $?)"' \
 '		ask_on "$n" '"'"'pid=$(cat naylamp/naylampd-mutante.pid 2>/dev/null); [ -n "${pid}" ] && kill -0 "${pid}"'"'"'
 		rc_a=$?' \
 'the ask_on of the first loop of the iron hygiene is a bare command again'
 
-# M13 AND M14 CLOSE THE LAST TWO ROWS NO MUTANT TOUCHED of those that are
-# reachable. The ones left with no mutant behind them are said in the header of the
-# bench and are all the DESCRIPTIVE half of a pair: 17c and 17d are the "after" and
-# the "before" of 17b and 17e, 17h asserts the absence of remains on the happy path,
-# where nothing is left behind, and 17f measures the byte by byte identity of `expected:`,
-# which is not reachable from outside the function and is declared in writing.
+# M13 and M14: the two messages of veredicto_del_sello.
 mutante M13 '		fail "P2.hygiene: p2 iron artifacts under gate/out with no SEALED file, which make clean will refuse to sweep:${sin}"' \
 '		note "P2.hygiene: p2 iron artifacts under gate/out with no SEALED file:${sin}"' \
 'the sweep NAMES the unsealed artifacts but stops turning the phase red'
@@ -327,8 +252,8 @@ mutante M14 '	if [ "${ES_FIERRO}" -eq 1 ] && [ ! -e "${OUT_LOCAL}/SEALED" ] \
 '	if [ "${ES_FIERRO}" -eq 1 ]; then' \
 'the "this run did not seal" line fires without asking whether there is a seal or whether there was anything to seal'
 
-# M15 TO M17 ENTER THROUGH THE SAME READER THAT MEASURED THE SILENT DECISIONS: three guards
-# written that no row knocked down. Each one now has its row and its mutant.
+# M15 to M17: the message for a run without its own seal, and the two checks of
+# the seal that is written.
 mutante M15 '	if [ "${ES_FIERRO}" -eq 1 ] && [ ! -e "${OUT_LOCAL}/SEALED" ] \
 		&& [ -d "${OUT_LOCAL}" ] && [ -n "$(ls -A "${OUT_LOCAL}" 2>/dev/null | grep -vx RUNNING)" ]; then
 		fail "P2.hygiene: this run wrote an artifact and did not seal it, so make clean will refuse to sweep gate/out until somebody seals it by hand"
@@ -345,9 +270,7 @@ mutante M17 '	if [ ! -s "${OUT_LOCAL}/SEALED" ]; then
 	fi' '	:' \
 'seal_artifact announces the seal without checking that it was written'
 
-# M19 TO M23: THE CAP ON REHEARSAL ARTIFACTS, which enters on
-# 2026-09-08 with the decision of whoever commissions it. Each one rewinds a different half and the
-# row that catches it is written beside it.
+# M19 to M23: how many rehearsals are kept.
 mutante M19 '		[ "${nombre}" = "${propio}" ] && continue' '		:' \
 'the cap can take away the artifact of the run IN PROGRESS'
 
@@ -357,18 +280,10 @@ mutante M20 '		[ "${n}" -le "${CONSERVA_ENSAYOS}" ] && continue' '		[ "${n}" -le
 mutante M21 '	[ "${ES_FIERRO}" -eq 1 ] && { printf '"'"'0'"'"'; return 0; }' '	:' \
 'the rehearsal sweep runs on an iron run too'
 
-# M22 HAS TO REMOVE BOTH GUARDS AT ONCE, and the two earlier versions
-# removed one each and both came out SILENT. That was not a hole: the
-# property "the cap never touches an iron artifact" is defended by TWO
-# INDEPENDENT guards, the `ls` pattern that decides what is looked at and the `case` that decides
-# what is deleted, and with either of the two standing iron survives. Widening the
-# pattern alone leaves the `case` refusing with its warning; removing the `case` alone leaves the
-# pattern bringing not one iron name into the loop. **A mutant coming out silent
-# because ANOTHER guard stops it is not the same as coming out silent because nobody looks**, and the
-# only way to separate the two things is a mutant that removes them together. This one
-# removes them, and row 17x falls. The two silent versions are named here instead of
-# deleted, because the useful conclusion is that this property has a double defence and that
-# is only known by having measured it.
+# M22: two checks keep the output of a run on the hosts from being removed, the
+# pattern that lists the folders and the `case` that looks at each name. With
+# either one left it survives, so each half alone changes nothing, and M22c
+# removes both.
 mitad M22 '	for nombre in $(cd "${OUT_DIR}" 2>/dev/null && ls -dt p2-local-[0-9]*Z-[0-9]* 2>/dev/null); do
 		d="${OUT_DIR}/${nombre}"
 		[ -d "${d}" ] || continue' '	for nombre in $(cd "${OUT_DIR}" 2>/dev/null && ls -dt p2-[0-9a-z]*Z-[0-9]* 2>/dev/null); do
@@ -423,9 +338,7 @@ mutante M22c '	for nombre in $(cd "${OUT_DIR}" 2>/dev/null && ls -dt p2-local-[0
 mutante M23 '		[ -d "${OUT_DIR}/p2-local-${id}" ] && continue' '		:' \
 'the fleet is retired even though its artifact is still there'
 
-# M24 TO M27: THE MARKER OVER THE CAP, which enters on 2026-09-09
-# after measuring that the cap was taking away a live run. Each one rewinds one
-# of the four decisions and the row that catches it is written beside it.
+# M24 to M27: a run that is alive is not removed.
 mutante M24 '		case "$(marcador_de "${d}")" in
 			vivo)
 				echo "gate: NOT removing ${d}: its run is still alive, marker and live pid inside" >&2
@@ -453,10 +366,8 @@ mutante M26 '	if kill -0 "${pid}" 2>/dev/null || ps -p "${pid}" >/dev/null 2>&1;
 mutante M27 '	[ -f "${d}/RUNNING" ] || { printf '"'"'sin-marcador'"'"'; return 0; }' '	[ -f "${d}/RUNNING" ] && { printf '"'"'vivo'"'"'; return 0; }' \
 'the predicate becomes the FILE and not the process: an orphan marker blocks the cap forever'
 
-# M28 TO M37: THE FIVE IRON BLOCKERS, each rewound to the shape it
-# had when an external reader found them. Two of them live in
-# gate/p2-preflight.sh, which is why this sweep learned to mutate more than one
-# file.
+# M28 to M37: what a run on the hosts prints, where its client runs, and the
+# steps of p2-preflight.sh.
 mutante M28 '	if [ "${ES_FIERRO}" -eq 1 ]; then
 		banner_fierro
 	else
@@ -475,11 +386,8 @@ mutante M30 '		out="$(run_on 1 "cd naylamp && NAYLAMP_TLS_CERT=certs/node-${CLIE
 '		out="$("${BIN}" client -listen "${PRIV[1]}:${MUT_CLIENT_PORT_FIERRO}" -group "${mgroup}" -dim "${DIM}" -op put -id 7 -vec "$(vec_for 7)" </dev/null 2>&1)"' \
 'the mutant client runs on this laptop again, against an address this machine does not have'
 
-# M31 REWINDS THE DEFECT AND DOES NOT BREAK THE FILE, which is what the first
-# version did: it cut the python heredoc in half and left the quotes
-# unmatched, so the bench died of syntax. That counts as detection in this
-# sweep, and it is fine that it counts, but it is not what this was meant to measure: a mutant
-# has to leave a script that RUNS and does what it did before, not one that does not start.
+# M31 leaves a script that still runs. A mistake that broke the syntax would
+# stop the bench and show nothing about the row.
 mutante M31 '	ask_on "${n}" "python3 -c \"
 import os
 d = os.path.dirname('"'"'${TESTIGO_REMOTO}'"'"') or '"'"'.'"'"'
@@ -517,9 +425,8 @@ mutante M37 '			'"'"'sudo -n test -w /proc/sysrq-trigger'"'"' >/dev/null 2>&1; t
 '			'"'"'true'"'"' >/dev/null 2>&1; then' \
 'the sudo of the cut stops being exercised before the cut' p2-preflight.sh
 
-# M38 TO M44: WHAT THE SECOND ROUND OF THE EXTERNAL READER UNCOVERED. Two of these
-# rewind defects the previous fix introduced, which means this sweep
-# now also watches what the house broke while fixing itself.
+# M38 to M44: the manifest, the range of ids of the writer, and the waits
+# after a cut.
 mutante M38 '    if estado == INCIERTO:
         continue' '    pass' \
 'the live set stops looking at the state again: the uncertain lines are demanded present and the run comes out red saying the engine lost an acked write'
@@ -545,9 +452,8 @@ mutante M43 '	if [ "${acks_en_vuelo}" -gt 0 ]; then' '	if true; then' \
 mutante M44 '	wait ${pids_corte_rojo}' '	wait' \
 'phase_red_fierro waits again with a bare wait behind its cut'
 
-# M45 TO M49: THE THIRD ROUND OF THE EXTERNAL READER. The first of these rewinds a
-# defect introduced by the fix of the SECOND round, which means this sweep
-# now watches three layers of fixes over fixes.
+# M45 to M49: the order of the verdicts in the phase of the cut, and the checks
+# of p2-preflight.sh.
 mutante M45 '	end_check P2.cut.fired
 
 	veredicto_en_vuelo' '	veredicto_en_vuelo
@@ -564,8 +470,8 @@ mutante M47 '		ok "the fleet elected a leader, and host ${quien} wrote it with $
 '		ok "the fleet elected a leader, read from host 1"' \
 'the leader message stops saying which of the three was read' p2-preflight.sh
 
-# M50 TO M53: THE FOURTH LAYER. The first three rewind what the third round
-# of the reader found; the last one rewinds the guard of the class.
+# M50 to M53: the writer that runs while the cut happens, and the marker
+# of a live run.
 mutante M50 '	veredicto_en_vuelo' '	# the verdict goes away from here' \
 'the phase stops calling the in-flight verdict: P2.cut.envuelo is not registered and the iron list misses it'
 
@@ -581,27 +487,15 @@ mutante M52 '	if [ -n "${PID_EN_VUELO:-}" ]; then
 	fi' '	:' \
 'the trap stops killing the in-flight writer, which survives the abort writing behind the seal'
 
-# M53 IS EXPECTED SILENT AND ITS REASON LIVES IN ANOTHER FILE, which is what ties the two
-# instruments together. Its place, `escribe_running` inside `phase_build`, is DECLARED
-# in gate/sitio-test.sh with this reason written: exercising phase_build would be
-# cross-compiling and deploying binaries inside a bench that exists so as not to
-# power on anything. So it is not that nobody looks: it is that looking there costs more than
-# that bench can spend, and it is said where it is read.
+# M53 is expected to make no row fail. The bench does not run phase_build, which
+# would build and copy binaries, and gate/sitio-test.sh declares that call for
+# the same reason.
 mitad M53 '	escribe_running
 	if [ "${ES_FIERRO}" -eq 1 ]; then' '	if [ "${ES_FIERRO}" -eq 1 ]; then' \
 'phase_build stops writing the RUNNING marker: its place is DECLARED exempt in gate/sitio-test.sh'
 
-# ---- THE FOUR THAT THE FOURTH ROUND LEFT UNBACKED ------------------------------
-#
-# THE CENSUS FOUND THEM AND NOT I. After closing the fourth round the list of
-# rows some mutant knocks down was crossed against the new rows, and FOUR did not appear:
-# 17db, 17ic, 17ib and 17ie. And the IDS WERE CHOSEN BADLY the first time: M51, M52 and
-# M53 already existed, two as mutants and one as a HALF, so the report came out
-# with three pairs of homonymous lines and no way to know which was which. They go as
-# M54, M55 and M56, behind the highest there was. A row with no mutant behind it is a row nobody has
-# seen turn red, which is an unchecked assertion. And the crossing paid off at
-# once: row 17ic came out green because of its OWN PROSE, because the comment that explains
-# the fix CITES the broken shape and the grep matched the citation instead of the code.
+# M47b and M54 to M56: one mistake for each of the rows 17db, 17ic, 17ib
+# and 17ie.
 
 mutante M47b "	local LITERAL_LIDER='role=leader'" \
 "	local LITERAL_LIDER='became leader'" \
@@ -619,10 +513,9 @@ mutante M56 '	if [ "${acks_en_vuelo}" -gt 0 ]; then' \
 '	if [ "${acks_en_vuelo}" -gt 999 ]; then' \
 'the in-flight verdict never reaches pass, even with acks'
 
-# M57 AND M58: CONDITION TWO OF 2026-09-09. Each takes -durable out of one of the two
-# verify-log calls of gate/p2.sh, and the row of the bench that has to fall is 17ja for
-# the first and 17jb for the second: without the flag the copy is audited for what its
-# hard state calls committed, and not for what it holds on disk.
+# M57 and M58 take -durable out of one of the two calls to verify-log. Row 17ja
+# sees the first and row 17jb the second: without the flag a copy is judged by
+# what it calls committed and not by what it has on disk.
 mutante M57 '-manifest "${MANIFEST}" -dim "${DIM}" -durable' \
 '-manifest "${MANIFEST}" -dim "${DIM}"' \
 'P2.recover.faithful audits what the hard state calls committed: a correct replica cut right after an ack verifies unfaithful'

@@ -1,58 +1,32 @@
 #!/usr/bin/env bash
-# p2-preflight.sh: the list that runs BEFORE the Phase 2 iron session, so that
-# nobody reads prose with three VMs billing.
+# p2-preflight.sh: what has to be checked before and after a run of gate/p2.sh
+# on the hosts, so that a run does not stop on something that could have been
+# seen before renting them.
 #
-# It is PART of section 10.11 of the Phase 2 gate proposal turned into an order,
-# and the word is part and not all, because an earlier version of this line said
-# all and a reader counted. Of that section's five points this script covers the
-# TLS material, the sysrq bit and the eight ports; the mutant binary rides inside
-# the rehearsal of step 5 with no check of its own. The proposal lives in the
-# workspace and never in this repository; where the two disagree the proposal is
-# the one that argues and this one is the one that answers.
+#   cold    with the hosts off. The tree is clean and signed, CI is green, the
+#           TLS material has time left, the ports are free, nothing of an
+#           earlier run is alive, no snapshot is left, and the rehearsal of
+#           p2.sh passes
+#   hot     with the three hosts on. They answer, they allow the restart by
+#           sysrq, their disks have a snapshot from today, the binary is
+#           deployed, the data is empty, and the cluster has a leader
+#   cierre  at the end. It turns the three off, reads that they are off, removes
+#           the snapshots, and counts that none is left
 #
-# AND POINT 5, THE FLEET, IS NOW COVERED IN PART, WHICH THESE LINES DENIED UNTIL
-# 2026-09-07. They said it was not covered at all, naming the region and
-# deallocate among the things left out, and that same day the script gained a
-# written REGION used in every create and a `cierre` subcommand that deallocates
-# the three and reads that they came back deallocated. A reader measured the
-# contradiction. What is still NOT covered: the SKU, the static addresses, and
-# powering on one at a time.
-#
-# THREE SUBCOMMANDS, AND THE SPLIT IS THE WHOLE POINT. `cold` runs with the fleet
-# POWERED OFF; `hot` needs the three machines up and takes the three OS disk
-# snapshots the iron session may not run without; `cierre` shuts the three down,
-# retires those snapshots and counts that zero remain. Everything that can be
-# answered before spending is answered before spending, so a run that was going
-# to die on a precondition dies on this laptop instead of on the fleet. `cold`
-# refuses to report ready if anything fails, and the session does not power
-# anything on until it does.
-#
-# WHY IT EXISTS AT ALL, measured on 2026-09-06: gate/out/certs had been expired
-# since 2026-08-11 and nobody had noticed, because gate/p1.sh does not use TLS and
-# never looks. The Phase 2 gate does, and that would have surfaced with the fleet
-# already up. That check is item 1 here and it is first for that reason.
-#
-# WHAT IT DOES AND DOES NOT DO, and the first version of these two lines said "it
-# reads", which is false. `cold` RUNS the rehearsal, so it builds binaries, starts
-# eight replicas on loopback, writes their data and kills them. What it does not do
-# is power on a VM or deploy anything, and `cold` writes nothing to Azure at all;
-# `hot` and `cierre` DO write to Azure, creating and deleting snapshots and
-# deallocating machines, and that is said here because the two halves used to be
-# described as if neither touched anything. And it writes in three places, not one:
-# under gate/out, under the system temp directory (the mutant tree the rehearsal's
-# red phase copies, and one snapshot file), and in Go's build cache. The temporary
-# ones clean themselves up; saying they do not exist would be another matter.
+# cold does not turn on a machine and writes nothing to the cloud. It does run
+# the rehearsal, which builds binaries, starts replicas on loopback and writes
+# under gate/out and the temporary folder. hot and cierre do write to the
+# cloud: they make and remove snapshots, and turn machines off. Turning them on
+# is done by hand.
 set -euo pipefail
 
 GATE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-# THE LIFETIME MARGIN DEMANDED OF THE TLS MATERIAL LIVES IN ONE PLACE, and not for
-# looks: if this script and the other two that read the same thing carried
-# different numbers there would be a DEAD WINDOW, a stretch in which the
-# preflight refuses to start and the documented remedy, re-minting, leaves the
-# certificates exactly as they were. A file missing here is a failure and not a
-# default value: with no margin there is no check to make, and assuming one would
-# be inventing it.
+# The margin that the TLS material must have left is in cert-margen.sh, because
+# three scripts look at it. If they had different numbers, there would be a
+# stretch in which this script refuses to start and building again, which is the
+# remedy, leaves the certificates as they are. A missing file is a failure:
+# without the margin there is nothing to check.
 if [ ! -r "${GATE_DIR}/cert-margen.sh" ]; then
 	echo "gate: ${GATE_DIR}/cert-margen.sh is missing, and the TLS material margin lives there" >&2
 	exit 2
@@ -70,27 +44,19 @@ CERT_DIR="${OUT_DIR}/certs"
 
 NODE_IDS=(1 2 3)
 CLIENT_ID=90
-# The eight loopback ports the rehearsal binds, four for the sane fleet and four
-# for the mutant one. They are the same eight literals as gate/p2.sh:1048 and
-# :1064; if this list and that one drift apart, the preflight stops measuring what
-# the rehearsal actually binds.
+# The eight loopback ports of the rehearsal, four for the real nodes and four
+# for the mutant. They are the ones gate/p2.sh uses.
 PUERTOS=(19401 19402 19403 19490 19411 19412 19413 19500)
 
-# THE FLEET, with the region WRITTEN and not inherited. The group `naylamp-gate` lives in
-# westus2 and all of its content in centralus, measured with `az group show` on
-# 2026-09-07, so an `az ... create` that does not pass -l inherits the group's and
-# comes out with RequestDisallowedByAzure by subscription policy. In the single-VM
-# test that cost the first snapshot attempt and was free; on iron it would cost
-# with all three billing. That is why the region is here and in every create.
+# The hosts, with their region written out. The group is in another region than
+# its content, and a command that did not name one would take the one of the
+# group, which the policy of the subscription refuses.
 GRUPO=NAYLAMP-GATE
 REGION=centralus
 VMS=(naylamp-1 naylamp-2 naylamp-3)
 SNAP_SUFIJO=osdisk-antes-del-gate-p2
-# The FAMILY is wider than this session's suffix on purpose: the single-VM arm of
-# 2026-09-07 left `naylamp-1-osdisk-antes-de-sysrq`, with another suffix, and a
-# label that says "zero gate snapshots" has to count it. The previous version
-# counted only `ends_with(SNAP_SUFIJO)` and promised more than it
-# measured.
+# The names of the snapshots are looked for by this shorter text, so that one
+# made with another ending is found too.
 SNAP_FAMILIA=osdisk-antes-de
 
 FALLOS=0
@@ -115,18 +81,10 @@ mal()  {
 }
 dato() { printf '          %s\n' "$*"; }
 
-# `az` is not on the PATH of every session on this machine and the session may have
-# expired. The two things are told apart from "there are no snapshots", the same way
-# the `lsof` step tells "nobody is listening" apart from "it could not be asked".
-# EVERY `az` read goes with `|| true` and is judged by its CONTENT, never by its
-# direct exit status. Under `set -euo pipefail`, an assignment by command
-# substitution inherits the rc of `az`, and a token expiring midway, a throttling 429
-# or a transient `ResourceNotFound` kill the whole script WITHOUT printing anything.
-# In `cierre` that death falls AFTER the `deallocate` and BEFORE retiring the
-# snapshots, so it leaves three snapshots billing and not one line to say so. Measured
-# on 2026-09-07: `az vm show` over a VM that does not exist returns rc=3 and the next
-# line never runs. The `ssh` reads of this same script already carried it; the
-# `az` ones did not, and that was an oversight and not a decision.
+# az_lee runs an az command that only reads. It never ends the script: with set
+# -e, a session that expired half way would stop `cierre` after turning the
+# machines off and before removing the snapshots, without a word. What it
+# printed is what is judged.
 az_lee() { "${AZ}" "$@" 2>/dev/null || true; }
 
 AZ=""
@@ -140,7 +98,7 @@ hay_az() {
 }
 nombre_snap() { printf '%s-%s' "$1" "${SNAP_SUFIJO}"; }
 
-# ---- the COLD half: the fleet powered off, zero cost -------------------------
+# ---- cold: with the hosts off ----
 
 frio() {
 	echo "PHASE 2 IRON SESSION PREFLIGHT, COLD half"
@@ -164,8 +122,8 @@ frio() {
 		dato "they are signed or retired before powering on; this script does not do it"
 	fi
 	[ "${firma}" = G ] && ok "the signature on HEAD verifies" || mal "git log -1 --format='%G?' returns [${firma}] and not G"
-	# CI green is asked for if gh is there and there is network; if not, it is said that it
-	# was not checked, instead of hiding it. A step that cannot run is not a green step.
+	# CI is looked at when gh is there and the network answers. If not, the step
+	# says that it was not checked, which is not a pass.
 	if command -v gh >/dev/null 2>&1 || [ -x /opt/homebrew/bin/gh ]; then
 		local GH concl
 		GH="$(command -v gh || echo /opt/homebrew/bin/gh)"
@@ -201,11 +159,8 @@ frio() {
 	fi
 
 	paso "The EIGHT loopback ports the rehearsal binds"
-	# "nobody is listening" IS TOLD APART FROM "it could not be asked", and the first
-	# version did not: `lsof` returns 1 with the port free and also fails with 127
-	# if it is not installed, and the `if` was false in both cases, so without
-	# `lsof` this check said "the eight are free" without having looked. It is the
-	# same distinction the CI step three steps above makes.
+	# lsof exits 1 when a port is free, and 127 when it is not installed, so
+	# whether it is there is asked first.
 	if ! command -v lsof >/dev/null 2>&1; then
 		mal "lsof is not on this machine, so the ports were NOT checked, and that is not green"
 	else
@@ -220,14 +175,10 @@ frio() {
 	fi
 
 	paso "Nothing from the rehearsal alive from a previous run"
-	# The snapshot is taken to a file with a command that does NOT carry the pattern
-	# inside it, and is filtered afterwards; and the filter is anchored to the binary
-	# path. It is clause 24, and the reason is that a substring predicate finds
-	# itself. What this form does NOT see is a daemon started by bare name, and that
-	# is said because here the false negative is the grave failure.
-	# The snapshot carries the pid, and it is read BEFORE being deleted: the first
-	# version counted the replicas and threw the evidence away before printing the
-	# message, so it said how many there were without saying which ones.
+	# The list of processes goes to a file and is filtered afterwards, so that
+	# the filter does not find itself. It looks for the path of the binary, so a
+	# daemon started by its bare name would not be seen. The pids are read
+	# before the file is removed.
 	local instantanea vivos quienes
 	instantanea="$(mktemp -t naylamp-p2-pre)"
 	ps -Ao pid,args > "${instantanea}"
@@ -242,14 +193,8 @@ frio() {
 	fi
 
 	paso "No snapshot from a previous session left un-retired"
-	# The iron session creates THREE and retires them when shutting down. One that
-	# survives is a session that did not close, and its storage is still being billed.
-	# It is looked at in COLD because here looking costs nothing.
-	# THE FAILURE IS HARD AND NOT A WARNING, and the previous version left it in
-	# `dato`, which does not touch the counter: `cold` printed READY TO POWER ON in
-	# the same run where it had just written "that is not green". And the same
-	# precondition is hard in `hot`, with all three billing, so the script denied its
-	# own header: what can be answered before spending is answered before spending.
+	# A run makes three snapshots and removes them at the end. One that is left
+	# comes from a run that did not close, and it is still being paid for.
 	if ! hay_az; then
 		mal "az is not there or its session expired, so neither the snapshots nor the close can run, and that is not green"
 		dato "it is fixed with: az login"
@@ -266,11 +211,8 @@ frio() {
 
 	paso "The localhost rehearsal, GREEN over the tree that is about to be gated"
 	dato "running NAYLAMP_P2_LOCAL=1 ./gate/p2.sh all, about two minutes"
-	# The extension is .txt and not .log on purpose, and the reason is cleanliness: the
-	# Makefile's `clean` rule sweeps what is in gate/out except `certs` and except
-	# the `*.log` files, so a preflight log would pile up forever. This is
-	# diagnostic and not evidence, so it is named so that the sweep that already
-	# exists takes it away, instead of writing a new sweep.
+	# The output is a .txt so that `make clean` removes it. It keeps
+	# the .log files.
 	local log rc
 	log="${OUT_DIR}/preflight-$(date -u '+%Y%m%dT%H%M%SZ').txt"
 	mkdir -p "${OUT_DIR}"
@@ -282,17 +224,15 @@ frio() {
 	if [ "${rc}" -eq 0 ] && grep -q 'all rehearsal checks passed' "${log}"; then
 		ok "the rehearsal closes green: $(grep -c 'gate: verdict .* = pass' "${log}") verdicts in pass and $(grep -c 'gate: NOT RUN' "${log}") declared NOT RUN"
 	else
-		# The failure NAMES the red verdict, which is one grep away, instead
-		# of sending somebody to look at a file.
+		# The message names the verdicts that failed.
 		local rojos
 		rojos="$(grep -oE 'gate: verdict [A-Za-z0-9.]+ = (fail|none)' "${log}" | awk '{print $3}' | tr '\n' ' ' || true)"
 		mal "the rehearsal did NOT close green, rc=${rc}; not in pass: ${rojos:-none recorded}"
 		dato "the detail is in $(basename "${log}")"
 	fi
 
-	# D4: THE REHEARSAL STARTS EIGHT REPLICAS AND KILLS THEM, so the leak check of
-	# the previous step goes stale the moment this step runs. It is looked at again,
-	# because this script watches a leak that it can itself produce.
+	# The rehearsal starts eight replicas and stops them, so the processes are
+	# looked at again.
 	paso "And nothing alive AFTER the rehearsal, which is what this script may have left"
 	local ins2 v2 q2
 	ins2="$(mktemp -t naylamp-p2-pre)"
@@ -302,23 +242,8 @@ frio() {
 	rm -f -- "${ins2}"
 	[ "${v2}" -eq 0 ] && ok "the rehearsal left no replica alive" || mal "${v2} replicas alive after the rehearsal, pids: ${q2}"
 
-	# THE SUMMARY DOES NOT DIVIDE TWO CLASSES, and the first version did: it counted
-	# FAILURES, which are calls to mal(), over STEPS, which are calls to paso(). The
-	# two figures do not share a denominator because a single step can record several
-	# reasons: the ports step calls mal() inside a loop and with all eight
-	# occupied records eight reasons on its own.
-	#
-	# AND NO CARDINAL GOES HERE ANY MORE, which is the correction of the ninth pass of
-	# 2026-09-07 and the third this sentence needs. The two before it declared how
-	# many sites call mal() in this file: the first said "fourteen inside loops",
-	# which did not give fourteen by either of its halves, and the second said 19 and
-	# 13, which was the count of 6 September left un-recounted while the file grew;
-	# fixing it the same day gave 31 and 14, and by the end of the pass they were 34
-	# and 16, because the corrections themselves add calls. A figure of the file
-	# written INSIDE the file goes stale every time somebody touches it, and whoever
-	# wants it counts it:
-	#   grep -oE '(^|[^A-Za-z_])mal "' gate/p2-preflight.sh | wc -l
-	# It is clause 11 of the protocol, the cardinal glued to its own list.
+	# The summary counts steps and failures apart, because one step can record
+	# several failures.
 	echo
 	echo "COLD HALF SUMMARY"
 	echo "    checks: ${#PASOS_NOMBRE[@]}, with failure: ${PASOS_MAL}, reasons recorded: ${FALLOS}"
@@ -337,7 +262,7 @@ frio() {
 	return "$(( FALLOS > 0 ? 1 : 0 ))"
 }
 
-# ---- the HOT half: it demands the three up -----------------------------------
+# ---- hot: with the three hosts on ----
 
 caliente() {
 	echo "PHASE 2 IRON SESSION PREFLIGHT, HOT half"
@@ -350,9 +275,8 @@ caliente() {
 	local hosts h i=0
 	IFS=',' read -r -a hosts <<< "${NAYLAMP_GATE_HOSTS}"
 
-	# THE NUMBER OF HOSTS IS COUNTED, and it was not assumed: with a single entry in
-	# the variable, the previous version printed "host 1 answers" and closed with the
-	# preconditions met, with the fleet billing.
+	# The number of hosts is counted. With one address in the variable the rest
+	# of this half would pass.
 	paso "The variable carries THREE hosts"
 	if [ "${#hosts[@]}" -eq 3 ]; then
 		ok "three hosts: ${hosts[*]}"
@@ -363,10 +287,8 @@ caliente() {
 	paso "The three hosts answer"
 	for h in "${hosts[@]}"; do
 		i=$((i + 1))
-		# ConnectTimeout bounds the CONNECTION and not the execution: a host that accepts TCP
-		# and hangs in the shell would leave this blocked with the fleet paying. The
-		# two live-server guards put the bound that was missing, which is what
-		# clause 24 of the protocol demands: a wait carries a bound.
+		# ConnectTimeout limits only the connection. The other two options end a
+		# session that accepts it and then hangs.
 		if ssh -i "${NAYLAMP_GATE_KEY}" -o BatchMode=yes -o ConnectTimeout=10 \
 			-o ServerAliveInterval=5 -o ServerAliveCountMax=3 \
 			-o StrictHostKeyChecking=accept-new "${NAYLAMP_GATE_USER}@${h}" true 2>/dev/null; then
@@ -378,12 +300,9 @@ caliente() {
 
 	paso "The sysrq reboot bit on the three, which is what makes the cut cut"
 	dato "Ubuntu documents 176 by default, and that is a quotation and not a measurement of these machines"
-	# THE VALUE IS NOT A PURE BITMASK, and the first version of this guard treated it
-	# as if it were. /proc/sys/kernel/sysrq is 0 for DISABLED, 1 for ALL the
-	# functions enabled, and only above 1 is a bitmask. With sysrq=1 the reboot is
-	# allowed and 1 & 128 gives 0, so the old predicate would have said "WITHOUT the
-	# reboot bit" over a host that does cut, and with all three billing. The 1 is
-	# checked separately and first.
+	# The value is not a plain mask: 0 allows nothing, 1 allows
+	# everything, and above 1 it is a mask whose bit 128 is the restart.
+	# So 1 is looked at first.
 	i=0
 	for h in "${hosts[@]}"; do
 		i=$((i + 1))
@@ -408,23 +327,10 @@ caliente() {
 		esac
 	done
 
-	# THE THREE SNAPSHOTS, AND THEY ARE NOT OPTIONAL. The decision is from 2026-09-07
-	# and comes from a measurement that is NOT this script's, which is why it goes with
-	# its source: the single-VM test run read `Total Regional vCPUs: 6 de 6` and is
-	# archived in corridas/naylamp-sysrq-1vm-20260907T0013Z.txt. This script reads no
-	# quota anywhere, and the previous version of this comment attributed that reading
-	# to itself. What the figure says is that a rescue VM did not fit that day. The gate cuts all THREE at once, so
-	# none is left healthy to look from, nor room to raise one. The snapshot
-	# is the only thing that gives the fleet back under which the Phase 1 artifacts
-	# were sealed. The single-VM test had margin this session does not have.
-	#
-	# AND THEY GO WITH THEIR REGION WRITTEN, for what the constants block says.
-	#
-	# WHAT THESE SNAPSHOTS ARE AND WHAT THEY ARE NOT: they are taken with the three
-	# POWERED ON, so they are crash-consistent and not application-consistent, which is
-	# exactly what one would want to restore after a cut. The one from the 7 September
-	# test was taken with the machine off and was clean; this one is not, and that is
-	# said here instead of being discovered the day something has to be restored.
+	# The three snapshots are needed, because the cut hits the three machines at
+	# once and none is left to look at the others from. The machines are on when
+	# they are taken, so a snapshot is like the disk after a power cut and not
+	# like one after a clean shutdown.
 	paso "The THREE OS disk snapshots, before gating anything"
 	if ! hay_az; then
 		mal "az is not there or its session expired, so the snapshots were NOT taken, and without them there is no gating"
@@ -432,12 +338,8 @@ caliente() {
 		local v disco snap hechos=0
 		for v in "${VMS[@]}"; do
 			snap="$(nombre_snap "${v}")"
-			# "IT ALREADY EXISTS" IS NOT "IT IS GOOD", and the previous version took it on
-			# trust with `--query name`, which succeeds with any snapshot that exists,
-			# whether it is ten minutes or a week old and whether it is `Succeeded` or
-			# `Failed`. With the `cold` guard dodged, that path reached `hechos=3` without
-			# having taken one, and the gate cuts the three trusting old disks. The state
-			# and the date are read, and only one that is good and from today counts.
+			# A snapshot that exists counts only if it finished well and
+			# is from today.
 			local estado_snap fecha_snap salida_snap
 			estado_snap="$(az_lee snapshot show -g "${GRUPO}" -n "${snap}" --query provisioningState -o tsv)"
 			fecha_snap="$(az_lee snapshot show -g "${GRUPO}" -n "${snap}" --query timeCreated -o tsv)"
@@ -466,9 +368,8 @@ caliente() {
 		[ "${hechos}" -eq 3 ] || mal "there are ${hechos} snapshots out of 3, and the decision is that the THREE go"
 	fi
 
-	# THE GAP 10.11 NAMES AND NOBODY COVERED: time passes between running build.sh
-	# and starting the run, and the material lasts 24 h from the moment it is minted.
-	# Here it is looked at again with the fleet already up, the last useful moment.
+	# Time has passed since the certificates were made, so they are
+	# looked at again.
 	paso "The TLS material, RE-READ now that the fleet is up"
 	local id2 caduca=0
 	for id2 in "${NODE_IDS[@]}" "${CLIENT_ID}"; do
@@ -482,31 +383,13 @@ caliente() {
 		dato "that date has to be LATER than the expected end of the run, and nobody has timed a Phase 2 one"
 	fi
 
-	# ---- B3 AND B4: THE GAP THIS SCRIPT NAMED AND DID NOT COVER -------------------
+	# ---- what a run needs on the hosts ----
 	#
-	# THE THREE STEPS THAT FOLLOW ENTER ON 2026-09-09, and an external reader brought
-	# them: the section 10 design was handed to that reader with a single condition,
-	# that it could run nothing. Its finding: `hot` did not deploy, did not clean and
-	# did not raise the fleet, and yet the header of `gate/p2.sh` states that the
-	# fleet arrives up, "which is what gate/p2-preflight.sh hot
-	# leaves behind". Both things could not be true at once and the one that failed
-	# was the statement.
+	# gate/p2.sh compares the binary of the hosts byte for byte with the one it
+	# builds, and the certificates last a day, so both are deployed again here.
 	#
-	# WHAT IT COST, measured against the script and not assumed. `P2.pre.identity` on
-	# iron compares `sha256sum naylamp/bin/naylampd` of the hosts, BYTE BY BYTE, with
-	# the binary that same run has just cross-compiled: without a fresh
-	# deployment it can never match. And the TLS material lasts 24 h from minting,
-	# so whatever is on the hosts from another session is expired and the fleet does
-	# not elect a leader. The run died in `pre` with the three VMs on and its three
-	# snapshots taken, and spent the ONLY re-run that section 10.12
-	# authorises for an infrastructure red on a step that was missing from the list.
-	# THE TOOL THE WITNESS IS SEEDED WITH, checked here and not
-	# discovered at the cut. Since 2026-09-09 the witness is
-	# synchronised with `python3`, because no shell command can ask for a DIRECTORY
-	# fsync and `dd conv=fsync` only reaches the file. The script REFUSES if it is not
-	# there, instead of falling back to the global `sync` of before, which is the
-	# instrument that annuls what it measures. If it is missing, it is better to know
-	# here, with the three up and nothing cut, than at the instant of the cut.
+	# python3 is needed because the canary has to sync a file and its folder,
+	# and no shell command syncs a folder.
 	paso "python3 on the three, which is what the witness uses to sync file and directory"
 	i=0
 	for h in "${hosts[@]}"; do
@@ -521,13 +404,10 @@ caliente() {
 		fi
 	done
 
-	# THE SUDO OF THE CUT, EXERCISED BEFORE THE CUT. It is the lesson section 10.13
-	# paid for and wrote with these words, "sudo is exercised HERE and not at the
-	# cut", and the iron gate had not inherited it: `corta_en` throws the output and
-	# the state away on purpose, because its oracle is the boot id, so a host where
-	# `sudo` asks for a password does not cut and is discovered in `P2.cut.fired` with
-	# the load already made. It is asked with `-n`, which is what fails instead of
-	# waiting for a password nobody is going to type.
+	# The cut runs `sudo -n`. gate/p2.sh throws away the output and the
+	# status of that command, because the machine dies while it answers, so a
+	# host where sudo asks for a password would only be seen after the cut.
+	# It is tried here.
 	paso "sudo WITHOUT a password and /proc/sysrq-trigger writable on the three"
 	i=0
 	for h in "${hosts[@]}"; do
@@ -549,43 +429,14 @@ caliente() {
 		mal "deploy.sh failed; without it, P2.pre.identity cannot match the binary fingerprint and the fleet does not elect a leader with expired certificates"
 	fi
 
-	# B4: THE STARTING STATE, AND IT IS A PRECONDITION AND NOT A TOLERANCE.
+	# The folders have to be empty. An entry of an earlier run would read as an
+	# id nobody wrote, and a data-mutante left behind would make it look as if
+	# the mutant had lost nothing. They are counted, cleaned and counted again.
 	#
-	# `gate/omnibus.sh` and `gate/servicehealth.sh` do `rm -rf data logs` before
-	# running; `gate/p2.sh` did it nowhere, and on iron it retires only
-	# `data-mutante` and the witness, and at the end. What that cost is the worst
-	# a dirty state can cost: `verifylog` calls a ghost every committed id
-	# that this run's manifest did not emit, and the manifest is
-	# 33 operations. Any commit from a previous session comes out as a ghost in the
-	# THREE cold copies, `P2.recover.faithful` goes red, and section 10.12 says
-	# that a PROPERTY red is NEVER re-run. The session would close with an
-	# artifact that says the engine lost fidelity when what was there was
-	# old state. The conclusion inverted and without a remedy.
+	# find -mindepth 1 counts entries. `ls -A` with several folders prints a
+	# line for each one even when they are empty.
 	#
-	# IT IS MEASURED, CLEANED AND MEASURED AGAIN, in that order, and all three are
-	# said. Cleaning without measuring first hides where one started; measuring
-	# without cleaning leaves the operator manual work the eve of an expensive run;
-	# and cleaning without measuring again is exactly the tolerance this decision forbids.
-	# IT IS COUNTED WITH `find -mindepth 1` AND NOT WITH `ls -A`, and this is a correction
-	# from the third reader round. POSIX forces `ls` to print a
-	# `directory:` header per operand when there is more than one, so `ls -A a b c` gives
-	# THREE lines over THREE COMPLETELY EMPTY directories. Measured on this machine:
-	# three. With that, `antes` was 3 over a flawless host, it was cleaned, `despues`
-	# was 3 again, and the step closed with the most expensive message in the design over a
-	# healthy fleet, with all three on and billing. **And it was blind in the other
-	# direction too**: clean gave 3 and dirty gave 3+N, and both fell into the same
-	# red, so the step that declared itself "a precondition and not a tolerance"
-	# distinguished nothing. `find -mindepth 1` counts ENTRIES and gives zero over empty.
-	#
-	# AND `data-mutante` WITH THEM, which this morning's fix left out and a reader
-	# brought in the second round. The whole reasoning applies to it just the same: a
-	# `data-mutante` surviving from another run already carries its committed `id 7`,
-	# so `phase_red_fierro` would read `perdidas=0` and publish that the mutant WITHOUT
-	# a barrier did not lose its acked write on any host, which means the green of the
-	# healthy fleet attests nothing. It is the same red wearing the face of a property
-	# red, over the only control of the whole session. With it go also the mutant
-	# binary, its pid and the witness, which are the other three things a run leaves
-	# on the hosts and that only a hygiene that had reached the end would retire.
+	# The binary, the pid file and the canary of the mutant go too.
 	paso "naylamp/data, naylamp/logs and naylamp/data-mutante EMPTY on the three, checked and not assumed"
 	i=0
 	for h in "${hosts[@]}"; do
@@ -627,13 +478,8 @@ caliente() {
 		fi
 	done
 
-	# B3, SECOND HALF: THE FLEET UP, AND WITH A LEADER.
-	#
-	# Starting is not forming a cluster. `cluster.sh start` launches the three daemons;
-	# what decides whether the run can begin is that they ELECT A LEADER, and that is
-	# what is measured, because the symptom of an expired certificate or of crossed
-	# identities is not a dead daemon, it is a cluster that never elects and that is
-	# slow to diagnose with all three billing.
+	# And a leader. The daemons can start and never elect one, for example with
+	# expired certificates.
 	paso "The fleet UP on the three, and with a leader"
 	if "${GATE_DIR}/cluster.sh" start >/dev/null 2>&1; then
 		ok "cluster.sh start did not fail"
@@ -656,31 +502,10 @@ caliente() {
 	else
 		mal "there are ${vivos} daemons alive out of 3"
 	fi
-	# THE THREE ARE ASKED, AND WITH A BOUND, and the first version asked only host
-	# 1 and without waiting. Both halves were brought by a reader in the third round
-	# and both are expensive. **Only the node that WINS writes that line**, so from a
-	# cold start of three, host 1 wins roughly one time in three,
-	# and the other two thirds produced a red naming the wrong cause
-	# -expired TLS material or crossed identities- over a healthy fleet with the
-	# three powered on. And there was no wait: the `grep` ran glued to the `cluster.sh
-	# start`, whose only pause is one `sleep 1` per node, so even with host 1 winning
-	# the line might not be there yet. Clause 24 unpaid, in the step that was
-	# added precisely to pay it.
-	# AND THE LITERAL IS THE ONE THE ENGINE WRITES, which until the fourth round it was not.
-	# This wait matched `became leader`, a phrase that DOES NOT EXIST in engine/: the
-	# daemon writes `role=%v leader=%v term=%d`, that is `role=leader` in the one
-	# that wins and `role=follower` in the other two. With the wrong literal the `case`
-	# never matched, the 40 turns ran out every time, and the step closed with `mal`
-	# naming expired TLS material over a healthy fleet that had elected a leader
-	# in one second. Twenty seconds of waiting and a false diagnosis, with the three
-	# VMs billing. The shape of the defect is clause 22 turned around:
-	# a guard that declares itself exercised by its INTENT and not by the object it
-	# matches. checkquorum.sh already matched `role=leader` from its first day, so
-	# the house had the right literal written next door.
-	#
-	# IT GOES IN A VARIABLE SO THAT IT CAN BE CAST: the iron bench pulls it out of
-	# here and looks for it in engine/, so renaming the engine's line turns a row
-	# red instead of leaving this wait lying for another twenty seconds.
+	# The three hosts are asked, up to a limit, because only the node that wins
+	# writes that line. The text is the one the daemon logs. It is in a
+	# variable so that gate/p2-iron-test.sh can read it from here and look for
+	# it in engine/.
 	local LITERAL_LIDER='role=leader'
 	local espera=0 quien=""
 	while [ "${espera}" -lt 40 ]; do
@@ -726,17 +551,14 @@ caliente() {
 	return "$(( FALLOS > 0 ? 1 : 0 ))"
 }
 
-# ---- the SHUTDOWN, which was prose and now runs -------------------------------
+# ---- cierre: at the end ----
 
 cierre() {
 	echo "PHASE 2 IRON SESSION CLOSE"
 	echo "date: $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
 	echo "It shuts the three down, retires the three snapshots and checks that ZERO remain."
 
-	# The warning goes INSIDE a step, and not before one exists: the previous
-	# version came out with "checks: 0, with failure: 0, reasons recorded: 1", which
-	# means the run that most needs to shout that nothing was shut down was the one
-	# that said it worst.
+	# Inside a step, so that the summary counts it.
 	paso "az available, which is what shutting down and retiring need"
 	if ! hay_az; then
 		mal "az is not there or its session expired: NOTHING was shut down and NOTHING was retired, and the three are still billing"
@@ -760,8 +582,7 @@ cierre() {
 		fi
 	done
 
-	# IT IS READ, not assumed. On 2026-08-26 the shutdown was taken for granted and
-	# somebody had to go and check it afterwards.
+	# It is read, and not assumed.
 	paso "And it is READ that the three were left deallocated"
 	for v in "${VMS[@]}"; do
 		estado="$(az_lee vm show -d -g "${GRUPO}" -n "${v}" --query powerState -o tsv)"
@@ -769,11 +590,8 @@ cierre() {
 			|| mal "${v} says [${estado}] and not [VM deallocated]"
 	done
 
-	# WHAT IS RETIRED IS WHAT THE COUNT COUNTS, and not a list of three names. The
-	# previous version walked `VMS` and counted with a wider pattern, so a
-	# snapshot of the family with another name was detected by `cold`, seen again by
-	# step 4 here, and NOBODY deleted it: the remedy the script names did not retire
-	# what the script detects. Now `az` is asked which ones there are and those are deleted.
+	# The snapshots to remove are the ones that the count finds, and not a
+	# list of names.
 	paso "Retire the snapshots of the gate family"
 	local snap listado
 	listado="$(az_lee snapshot list -g "${GRUPO}" --query "[?contains(name,'${SNAP_FAMILIA}')].name" -o tsv)"
@@ -782,8 +600,8 @@ cierre() {
 	else
 		while IFS= read -r snap; do
 			[ -n "${snap}" ] || continue
-			# The name comes from `az` and not from here, so its shape is validated before
-			# deleting by it. No delete command runs against a free string.
+			# The name comes from az, so its form is checked before
+			# anything is removed.
 			case "${snap}" in
 				*"${SNAP_FAMILIA}"*) ;;
 				*) mal "the name [${snap}] is not of the family this script deletes by"; continue ;;

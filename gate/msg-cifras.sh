@@ -1,48 +1,21 @@
 #!/bin/sh
-# msg-cifras.sh: the step that re-derives a message's figures from the raw that
-# sustains them, BEFORE signing. It is not a hook and it cannot be one: the hook
-# does not know which raw backs a message, and whoever signs does.
+# msg-cifras.sh: the totals that a commit message gives are the ones of the runs
+# it stands on. It is run by hand before signing. A hook could not do it,
+# because only the author knows which run a message quotes.
 #
-# WHY IT EXISTS, and the case is measured. The message of 29b40a7 published the
-# total of its own bench TWICE and both times wrong, "Forty-one rows, fifteen of
-# them red, zero failing" and "Forty-nine rows, nineteen red, zero failing",
-# while the bench that same commit adds measures 53 rows, 22 red, 0 failing. The
-# two figures came from runs that had already been retired. Nobody re-read the
-# message against the file, and it went to shared history.
+# What it checks is one thing: when a run is named, its own total has to be in
+# the message. The other figures of the message are not compared with it,
+# because a message can also speak of a part of the rows or of an earlier stage.
 #
-# THE FIRST DESIGN WAS THROWN AWAY, and the reason belongs here because it is the
-# reason this one is shaped like this. A checker over DIGITS finds nothing in
-# that message: the wrong figures are spelled in English words. Measured on it,
-# a digit scan returns 26 lines, all of them dates, ports, an RFC number and row
-# indices, and neither of the two defects. So this reads number WORDS as well as
-# digits, in English and in Spanish, which is what the two registers of this
-# project actually use.
-#
-# THE SECOND DESIGN WAS THROWN AWAY TOO. It flagged every counted figure in the
-# message that did not match the raw. Measured over the three messages of
-# 2026-09-07 it produced false positives at once: a message legitimately says
-# "three rows now" about a subset and "the bench goes to 23 rows" about an
-# earlier stage of the same work. A guard that reds on correct prose gets
-# switched off, so it does not decide which mention is the total.
-#
-# WHAT IT DOES DECIDE, and it is one thing, precise and true: IF YOU NAME A RAW
-# AS SUSTAINING THIS MESSAGE, THE RAW'S OWN TOTAL HAS TO BE IN THE MESSAGE. Not
-# every number in the message has to be in the raw; the raw's total has to be in
-# the message. On 29b40a7 the raw's total is 53 rows and the message never says
-# 53, so it refuses and prints both. On ae8e5f9 the raw's total is 25 rows and
-# the message says "the bench to 25 rows", so it passes even though the same
-# message also says 23 about an earlier stage.
-#
-# And the rule is self-consistent: name the raws whose totals the message quotes,
-# and no others. A raw the message was never going to quote is not a raw that
-# sustains it.
+# The figures are read as digits and as words, in English and in Spanish, up to
+# ninety nine.
 #
 # Usage:
-#   gate/msg-cifras.sh <message file> <raw> [raw...]
+#   gate/msg-cifras.sh <message file> <run> [run...]
 #
-# Exit: 0 nothing to re-derive, or every named raw's total is in the message
-#       1 a named raw's total is NOT in the message; both are printed
-#       2 the step was skipped or could not run, which is NOT a pass
+# Exit: 0 nothing to compare, or the total of every named run is in the message
+#       1 the total of a named run is not in the message; both are printed
+#       2 the step was skipped or could not run, which is not a pass
 
 set -eu
 
@@ -60,10 +33,8 @@ if [ ! -r "${MENSAJE}" ]; then
 	COMPLETO=1; exit 2
 fi
 
-# The reader of counted figures, shared by the message and the raws. Two orders
-# are read because the two registers of this project write them differently:
-# "53 filas" and "filas: 24" are both totals, and an extractor that only knew one
-# of them would be blind to half the evidence it is pointed at.
+# The reader of figures, the same for the message and for the runs. It takes
+# both orders, "53 filas" and "filas: 24".
 LECTOR='
 function valor(t,   a, b, p) {
 	t = tolower(t)
@@ -159,11 +130,9 @@ BEGIN {
 }'
 
 CAJA="$(mktemp -d "${TMPDIR:-/tmp}/msg-cifras.XXXXXX")"
-# THE COMPLETION FLAG, and it weighs more here than in a bench: an EXIT trap
-# SWALLOWS the exit status when the script dies under `set -e` or `set -u`,
-# measured in this machine's `/bin/sh`, which is bash 3.2. A guard dying halfway
-# exited ZERO, that is, saying it PASSES. Preserving `$?` inside the trap does
-# not fix it, because by then it is already 0; the flag does, and in every shell.
+# COMPLETO becomes 1 before every normal exit. In some shells an exit trap hides
+# the status of a script that ended under set -e, and a check that died half way
+# would read as a pass.
 COMPLETO=0
 limpia_y_cierra() {
 	if [ "${COMPLETO}" -ne 1 ]; then
@@ -175,8 +144,7 @@ limpia_y_cierra() {
 }
 trap limpia_y_cierra EXIT
 
-# Only the body git keeps, for the same reason msg-shas.sh cuts it: a figure
-# inside a comment or inside the diff of `git commit -v` is not a claim.
+# Only the part of the message that git keeps, as in msg-shas.sh.
 MARCA="$(git config --get core.commentChar 2>/dev/null || true)"
 case "${MARCA}" in ''|auto) MARCA='#' ;; esac
 awk -v m="${MARCA}" '
@@ -187,15 +155,9 @@ awk -v m="${MARCA}" '
 
 awk "${LECTOR}" "${CAJA}/cuerpo" | sort -u > "${CAJA}/del-mensaje"
 
-# A MESSAGE THIS STEP CANNOT READ IS NOT A MESSAGE WITHOUT FIGURES, and the
-# difference decides. If no raw was named there is nothing to compare against and
-# an empty reading is genuinely nothing to do. But if a raw WAS named, the author
-# is asserting that this message quotes that raw's total, and an empty reading
-# means the extractor did not understand what the message says: hundreds in
-# either language, a register it does not carry, a shape nobody foresaw. Passing
-# there is the fail-open this step exists to avoid, and it was open: with the
-# Spanish table rewound, a message written entirely in Spanish numerals yielded
-# nothing and the step said OK.
+# No figure was found. With no run named, there is nothing to compare. With one
+# named, the message should quote its total, so this means that the reader did
+# not understand it, and it is refused.
 if [ ! -s "${CAJA}/del-mensaje" ]; then
 	if [ "$#" -eq 0 ]; then
 		echo "msg-cifras: OK, the message states no counted figure and no raw was named, so there is nothing to re-derive"
@@ -207,8 +169,7 @@ if [ ! -s "${CAJA}/del-mensaje" ]; then
 	COMPLETO=1; exit 1
 fi
 
-# The step cannot be skipped in silence. A message WITH figures and no raw named
-# is the exact state that put two retired totals into shared history.
+# A message with figures and no run named is refused.
 if [ "$#" -eq 0 ]; then
 	echo "msg-cifras: REFUSED, the message states counted figures and no raw was named" >&2
 	echo "msg-cifras: what the message claims:" >&2
@@ -217,21 +178,16 @@ if [ "$#" -eq 0 ]; then
 	COMPLETO=1; exit 2
 fi
 
-# The anchor for a raw's own total, written out rather than guessed. These are
-# the three shapes the benches of this tree print, and a raw that matches none
-# of them is refused instead of silently contributing nothing.
+# The three forms in which the scripts of this tree print their total. A run
+# that has none of them is refused.
 ANCLA='^[[:space:]]*(RESULTADO|RESUMEN|resumen|filas)[[:space:]]*:'
 
 fuera=0
 : > "${CAJA}/todos-los-totales"
 
 for crudo in "$@"; do
-	# A RETIRED RUN IS NOT EVIDENCE, and this is the hole that mattered most:
-	# the defect this step exists for was two totals taken from runs that had
-	# already been retired, and the first version cleared the guilty message with
-	# rc 0 when pointed at the very file the wrong figures came from. Clause 27
-	# of the protocol puts the word RETIRADA in the NAME, so the name is where
-	# this reads it.
+	# A run that was withdrawn does not count. Its file has the word RETIRADA
+	# in the name.
 	case "${crudo}" in
 		*RETIRADA*|*retirada*|*Retirada*)
 			echo "msg-cifras: REFUSED, ${crudo} is a RETIRED run and a retired run is not evidence" >&2

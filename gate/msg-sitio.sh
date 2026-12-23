@@ -1,38 +1,25 @@
 #!/bin/sh
-# msg-sitio.sh: the message file is where the convention puts it, and the
-# argument the signing command will consume resolves to exactly ONE file.
+# msg-sitio.sh: the file of a commit message is where it should be, and the
+# argument given resolves to one file.
 #
-# WHY IT EXISTS, and the case is from 2026-09-08. A commit message was written
-# to `<repo>/mensajes/01`. The convention of this house is
-# `<workspace>/mensajes/NN-nombre-commit-msg.txt`, OUTSIDE the repository. The
-# signing command takes its message through a glob over the convention
-# directory; that glob matched nothing, the `-F` argument came out empty, and
-# `git commit` failed. HEAD did not move and the three files stayed staged.
+# Messages are kept outside the repository, in
+# <workspace>/mensajes/NN-name-commit-msg.txt, and `git commit -F` takes them
+# through a pattern. If the file is somewhere else the pattern matches nothing,
+# and the shell hands an empty argument to git.
 #
-# THE FAILURE SURFACES WHERE THE ARGUMENT IS CONSUMED, NOT WHERE IT WAS MADE,
-# which is the whole reason this is a separate step. Nothing complains when a
-# file is written to the wrong path: the write succeeds. The break appears
-# later, in another command, as an empty expansion, and an empty expansion is
-# the one shape a shell hands over without a word.
-#
-# AND THE SECOND HALF IS WORSE THAN THE FIRST. A `mensajes/` directory inside
-# the repository is a trap even when nobody is signing: a `git add -A` commits
-# it as an ordinary file, and a commit message becomes tree content forever.
-# `.gitignore` now carries `/mensajes/`, which makes that impossible; this check
-# exists because ignoring it SILENTLY would hide the path mistake that broke the
-# signing in the first place. Ignored is not the same as absent, and this says
-# so out loud.
+# A folder named mensajes inside the repository is refused too. `git add -A`
+# would commit it. .gitignore covers it, and this says that it is there.
 #
 # Usage:
-#   gate/msg-sitio.sh '<path or glob>'      quote it: the expansion is ours
+#   gate/msg-sitio.sh '<path or pattern>'    quoted, so that it is expanded here
 #
-# On success it prints the single resolved path on stdout, so it can also be
-# used inline. On failure it prints nothing on stdout, so an inline use gets an
-# empty argument and fails loudly rather than committing something else.
+# It prints the path on stdout when all is well, and nothing otherwise, so a
+# command that takes it from here gets an empty argument and fails.
 #
-# Exit: 0 exactly one file, at the convention path, and no trap in the repo
-#       1 the argument does not resolve to one file there, or the trap is set
-#       2 the check could not run, which is NOT a pass
+# Exit: 0 one file, in the right folder, and none inside the repository
+#       1 the argument gives none or several, or the repository holds a folder
+#         named mensajes
+#       2 the check could not run, which is not a pass
 
 set -eu
 
@@ -41,12 +28,8 @@ if [ "$#" -eq 0 ]; then
 	COMPLETO=1; exit 2
 fi
 if [ "$#" -gt 1 ]; then
-	# MORE THAN ONE ARGUMENT IS NOT A USAGE ERROR, it is the answer. It means the
-	# caller left the pattern unquoted and the shell already expanded it into
-	# several words, which is the same "matches more than one" this guard exists
-	# to refuse. The first version returned 2 here, the code reserved for "could
-	# not run", so a reader could not tell a broken invocation from a real
-	# verdict.
+	# More than one argument means that the pattern was not quoted and the shell
+	# expanded it. That is the case of several files, and it is refused as such.
 	echo "msg-sitio: REFUSED, the pattern was expanded by the caller into $# files and the signing takes one" >&2
 	for a in "$@"; do echo "msg-sitio:     ${a}" >&2; done
 	echo "msg-sitio:   quote the pattern so the expansion is counted here" >&2
@@ -57,11 +40,7 @@ GATE_DIR="$(cd "$(dirname "$0")" && pwd)"
 RAIZ="$(cd "${GATE_DIR}/.." && pwd)"
 CONVENCION="$(cd "${RAIZ}/.." && pwd)/mensajes"
 
-# THE TRAP FIRST, because it bites even when nobody is signing.
-# AT ANY DEPTH, and the first version only looked at the root. Measured by a
-# reader: `gate/mensajes/01` is invisible to a root-only check AND is not covered
-# by a `/mensajes/` line in .gitignore, so it is at once unseen here and
-# committable by `git add -A`, which is the exact outcome this refuses to allow.
+# The folder inside the repository goes first, at any depth.
 TRAMPA="$(find "${RAIZ}" -name mensajes -not -path '*/.git/*' 2>/dev/null | head -n 1)"
 if [ -n "${TRAMPA}" ]; then
 	echo "msg-sitio: REFUSED, ${TRAMPA} exists INSIDE the repository" >&2
@@ -77,18 +56,12 @@ if [ ! -d "${CONVENCION}" ]; then
 	COMPLETO=1; exit 1
 fi
 
-# THE EXPANSION IS OURS AND IT GETS COUNTED, which is what was not done. A glob
-# that matches nothing looks exactly like one that matches one, and the shell
-# hands it over without a word. Here it is counted before being handed on.
+# The pattern is expanded here and the files are counted.
 PATRON="$1"
 CAJA="$(mktemp -d "${TMPDIR:-/tmp}/msg-sitio.XXXXXX")"
-# THE COMPLETION FLAG, and it weighs more here than in a bench: an EXIT trap
-# SWALLOWS the exit status when the script dies under `set -e` or `set -u`,
-# measured in this machine's `/bin/sh`, which is bash 3.2. A guard dying halfway
-# exited ZERO, that is, saying it PASSES. Measured before writing this: with an
-# undefined variable placed before a single token is looked at, rc 0. Preserving
-# `$?` inside the trap does not fix it, because by then it is already 0; the flag
-# does, and in every shell.
+# COMPLETO becomes 1 before every normal exit. In some shells an exit trap hides
+# the status of a script that ended under set -e, and a check that died half way
+# would read as a pass.
 COMPLETO=0
 limpia_y_cierra() {
 	if [ "${COMPLETO}" -ne 1 ]; then
@@ -100,16 +73,10 @@ limpia_y_cierra() {
 }
 trap limpia_y_cierra EXIT
 
-# The candidates are filtered by EXISTENCE, so that a pattern matching nothing
-# cannot slip through as its own literal text, which is what a shell does by
-# default.
-# AN EMPTY IFS FOR THE EXPANSION, and no intermediate file, and both by
-# measurement. With the default IFS, `for c in ${PATRON}` splits on spaces BEFORE
-# the glob expands, so a file named "01-with space-...txt" counted as two and a
-# literal path carrying a space was refused while the same file by glob passed.
-# And counting by writing lines into a file breaks on a newline inside the name:
-# one single file counted as two, and the message said "matches 2 files" with one
-# in front of it.
+# Only files that exist count, because a pattern that matches nothing stays
+# as its own text. IFS is empty, so that a name with a space is one name,
+# and nothing goes through a file, so that a line feed in a name does not
+# count as two.
 IFS_ANTES="${IFS-}"
 IFS=""
 n=0
@@ -139,20 +106,15 @@ if [ "${n}" -gt 1 ]; then
 	COMPLETO=1; exit 1
 fi
 
-# A SYMLINK IS REFUSED, naming its target. `-f` follows the link, so a link
-# sitting in the convention directory and pointing anywhere at all passed: the
-# checks below judged the LINK's path while the signing would read the TARGET's
-# content. Measured by a reader with a link into the working tree, which is the
-# very thing the trap check exists to stop.
+# A symbolic link is refused. What is checked here is its path, and git would
+# read what it points to.
 if [ -h "${UNICO}" ]; then
 	echo "msg-sitio: REFUSED, ${UNICO} is a symbolic link, pointing at $(readlink "${UNICO}" 2>/dev/null || echo '?')" >&2
 	echo "msg-sitio:   the checks here judge the path and the signing reads the target; put the file itself here" >&2
 	COMPLETO=1; exit 1
 fi
 
-# AND IT HAS TO BE READABLE, not merely to exist. `-f` is an existence test, and
-# the header promises "the argument the signing will consume": a file that
-# cannot be read cannot be consumed. Measured with mode 000: it passed.
+# The file has to be readable, and not only to exist.
 if [ ! -r "${UNICO}" ]; then
 	echo "msg-sitio: REFUSED, ${UNICO} exists but cannot be read" >&2
 	COMPLETO=1; exit 1
@@ -160,8 +122,7 @@ fi
 
 ABS="$(cd "$(dirname "${UNICO}")" && pwd)/$(basename "${UNICO}")"
 
-# AND IT HAS TO BE WHERE THE CONVENTION SAYS, not merely somewhere readable. A
-# message inside the working tree is the trap above under another name.
+# And it has to be in the folder of the messages.
 case "${ABS}" in
 	"${CONVENCION}"/*) ;;
 	*)
@@ -171,16 +132,10 @@ case "${ABS}" in
 		;;
 esac
 
-# THE "INSIDE THE WORKING TREE" BRANCH WAS REMOVED, and the reason is worth more
-# than the branch was. It could not be reached: to get here the case above has
-# already required ABS to start with <workspace>/mensajes/, and the working tree
-# is <workspace>/<repo>, a sibling. A reader proved it by deleting the branch and
-# watching no row go red. Dead code that looks like a defence is worse than no
-# defence, because it is counted as one.
+# There is no check here for a path inside the repository, because the one above
+# already rules it out.
 
-# The name: NN-<something>-commit-msg.txt. This warns and does not refuse,
-# because what breaks the signing is the place and not the name, and a rule that
-# refuses on shape where the defect is of place gets switched off.
+# The name: NN-<something>-commit-msg.txt. Another name only gives a warning.
 case "$(basename "${ABS}")" in
 	[0-9][0-9]-*-commit-msg.txt) ;;
 	*)

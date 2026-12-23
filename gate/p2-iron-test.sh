@@ -1,68 +1,41 @@
 #!/usr/bin/env bash
-# p2-iron-test.sh: the bench for the iron path of gate/p2.sh.
+# p2-iron-test.sh: tests the part of gate/p2.sh that runs on the hosts,
+# without hosts.
 #
-# It fires the predicates the iron cut turns on, from BOTH sides: the shape that
-# is in the tree today, and a mutant that rewinds each decision to what it was
-# before 2026-09-07. A row that only passes on the good shape proves nothing; the
-# pair is what says the decision lives in code and not in prose.
+# It checks each decision from both sides: the function of the script as it is,
+# and the same decision with a mistake in it. A row that only passes on the good
+# form would not show that the code decides anything.
 #
-# THE DANGEROUS OBJECT HERE IS THE STUB ssh, and it is built so it cannot
-# fabricate. It answers only for the documentation-range fleet (RFC 5737) that
-# this file sets, only under NAYLAMP_RED_ARM=1, and it runs the remote commands
-# for real inside fake home directories. gate/common.sh already refuses a
-# documentation address unless NAYLAMP_RED_ARM is set, so a real gate that found
-# this stub in front of the real ssh would die at its first probe.
+# The hosts are folders on this machine, and a stub of ssh runs the remote
+# commands in them for real. The stub cannot be taken for the real ssh: it
+# answers only for the addresses this file sets, which are reserved for
+# documentation (RFC 5737), and only with NAYLAMP_RED_ARM=1. gate/common.sh
+# refuses such an address without that variable, so a real gate that found the
+# stub in its PATH would stop at its first question.
 #
-# The workspace is gate/out/banco-iron-p2, a literal path, rebuilt from scratch every
-# run and removed when the rows are green. It is swept by make clean either way,
-# and that is true because of the name: see the block beside the definition.
+# The work folder is gate/out/banco-iron-p2. It is made again on every run and
+# removed when every row passes.
 set -uo pipefail
 
-# WHO THIS BENCH IS, said on its FIRST line of output and in a form that is not
-# prose. It comes in on 2026-09-08. The sweep that reviews the archive of
-# corridas/ classified each capture by looking in the BODY for the text of some of
-# its rows, and that has two measured holes: the text of a row gets rewritten,
-# and then the captures of that bench stop existing for the sweep with nobody
-# noticing; and a WRITTEN report that cites a few rows is counted as a run,
-# which is how four analyses of the archive ended up counted as captures. A
-# citation always lives in the middle of a file, never on its first line, so
-# this line tells a run apart from a citation of a run.
+# The first line names the bench, which tells a saved run from a text that
+# quotes its rows.
 echo "BANCO: p2-iron-test"
 
 . "$(dirname "$0")/entorno.sh"
 
 GATE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# THE WORKSHOP IS NOT CALLED p2-SOMETHING, and the old name, gate/out/p2-iron-test, was a
-# defect measured by a reader. The `make clean` guard refuses by SHAPE,
-# `p[0-9]-* ! p[0-9]-local-*`, so that name matched it: while the bench
-# was running, a `make clean` in another terminal refused, and a killed bench left a
-# directory that the guard protects and that nothing can seal. The header of this
-# file said "It is swept by make clean either way", which was FALSE with that
-# name and is true with this one. From the day this bench goes into CI, which is today,
-# that stops being a nuisance confined to this machine.
+# The name does not begin with p2-. `make clean` keeps the folders whose name
+# has the form of a real run, and this one has to be removed.
 BANCO="${GATE_DIR}/out/banco-iron-p2"
 
 FALLAS=0
 ROJAS=0
 FILAS=0
-# THE COMPLETION FLAG, and it comes in on 2026-09-08 with this bench: the
-# day it starts running in CI. An EXIT trap swallows the exit status when
-# the script dies halfway, so an aborted bench reads as a green step. This one
-# had the trap and not the flag, that is, exactly the half that is needed for the
-# failure to be silent.
-#
-# THE COUNT IS RE-DERIVED AND NOT RECITED, because the first version of this
-# comment said "the other three benches" and "a fourth place", and both figures
-# were false; a reader caught them by counting. On 2026-09-08 gate/ held EIGHT benches and SEVEN already
-# carried the flag: this was the only one without it. And in ci.yml FOUR bench
-# steps already ran, not three, so this is the FIFTH. The command that re-derives it is
-# `grep -c "ABORTADO antes del resumen" gate/*-test.sh` file by file, and
-# `grep 'run: ./gate/' .github/workflows/ci.yml` for the steps.
+# COMPLETO becomes 1 at the end. The exit trap would hide the status of a bench
+# that died half way, and with this flag it says so and fails.
 COMPLETO=0
-# A ROW MAY NOT APPLY ON THIS MACHINE, and then it is not counted as a row.
-# It is the same shape as gate/sello-test.sh: counting it as OK would publish a pass
-# that nobody ran, and counting it as FAILING would turn CI red for the absence of something
-# that the environment cannot give. It is declared, counted separately, and its reason is printed.
+# A row that cannot run on this machine is not counted. It is reported
+# with its reason.
 OMITIDAS=0
 no_aplica() {
 	OMITIDAS=$((OMITIDAS + 1))
@@ -84,46 +57,25 @@ roja() {
 	fila "${id}" "${quiero}" "${tengo}" "RED ${porque}"
 }
 
-# THE NAME OF THIS FUNCTION IS NOT ACCIDENTAL AND THE TRAP IS REGISTERED AFTER
-# SOURCING p2.sh. The first version called it al_salir, which is exactly the
-# name that gate/p2.sh gives to its own, so on sourcing it the definition from p2.sh
-# OVERWROTE this bench's own and the trap ended up calling the one from p2.sh: the bench was not
-# swept, its directory stayed in gate/out, and the artifact with an iron
-# name that rows 15 to 17 create stayed as well, where `make clean` refuses
-# to touch it for carrying no seal. Four of them stayed until the
-# measured cleanup at the close found them. A bench that dirties what the gate
-# protects is worse than one that fails.
+# The name is not al_salir and the trap is set after sourcing p2.sh, because
+# p2.sh has a function with that name, and it would replace this one.
 barre_el_banco() {
 	local rc=$?
 	set +e
-	# The artifact with an iron name that this bench creates is ALWAYS removed, with
-	# its literal path and the run id inside, whether it fails or not: if it stayed, `make clean`
-	# would refuse to sweep gate/out whole until somebody sealed it by hand.
-	# THE TRAP LOOKS AT ARTEFACTO_REAL AND NOT AT OUT_LOCAL, and this is a correction of
-	# 2026-09-08 that a reader brought in by killing the bench on purpose. The rows
-	# of the seal MOVE OUT_LOCAL, OUT_DIR and RUN_ID to fake workshops to set up
-	# their cases, and put them back by hand when they finish. An `exit` inside one of those
-	# windows left the trap comparing the fake path against the real one:
-	# the guard did not match, "NO retiro" was printed naming the WRONG path, and the
-	# real iron artifact stayed in gate/out with its SEALED inside and with no
-	# `closed:` line. That is, a FABRICATED artifact that reads as a killed iron
-	# run, and that `make clean` never sweeps for carrying a seal. Measured: the
-	# bench killed halfway through the block 17n-17q left
-	# gate/out/p2-<run id>/{RUNNING,hygiene.log,SEALED}.
+	# The folder of the run that p2.sh names here is always removed. Its name is
+	# the one of a real run, so `make clean` would keep it.
 	#
-	# ARTEFACTO_REAL is set ONCE, right after sourcing p2.sh, and no row
-	# touches it. The shape guard stays, because what justifies an `rm -rf` is not
-	# where the variable came from but that the path has been checked before it is used.
+	# The trap looks at ARTEFACTO_REAL, which is set once, and not at OUT_LOCAL,
+	# which the rows of the seal point elsewhere. The form of the path is
+	# checked before it is removed.
 	if [ -n "${ARTEFACTO_REAL:-}" ] && [ "${ARTEFACTO_REAL}" = "${GATE_DIR}/out/$(basename "${ARTEFACTO_REAL}")" ] \
 		&& [ "$(basename "${ARTEFACTO_REAL}" | cut -c1-3)" = "p2-" ]; then
 		rm -rf -- "${GATE_DIR}/out/$(basename "${ARTEFACTO_REAL}")"
 	elif [ -n "${ARTEFACTO_REAL:-}" ]; then
 		echo "p2-iron-test: NO retiro ${ARTEFACTO_REAL}: no es la ruta que este banco sabe borrar" >&2
 	fi
-	# AND THE FAKE WORKSHOPS LIVE INSIDE THE BENCH, so they go away with it; but
-	# first the write permission has to be given back, because row 17p puts a
-	# directory in mode 500 and a bench killed between that chmod and its reversal leaves a
-	# tree that neither `rm -rf` nor `make clean` can remove. Measured by a reader.
+	# Row 17p takes the write permission from a folder. It is given back first,
+	# or nothing could remove it.
 	[ -d "${BANCO}" ] && chmod -R u+w "${BANCO}" 2>/dev/null
 	if [ "${COMPLETO}" -ne 1 ]; then
 		echo "p2-iron-test: ABORTADO antes del resumen; lo impreso arriba NO es un resultado" >&2
@@ -143,12 +95,11 @@ mkdir -p "${BANCO}/bin" "${BANCO}/casa" "${BANCO}/estado"
 : > "${BANCO}/llave"
 chmod 600 "${BANCO}/llave"
 
-# ---- the ssh and scp stub -----------------------------------------------------
+# ---- the stubs of ssh and scp ----
 #
-# Each fake host has its own home. The stub translates the address to the
-# home and runs the command inside it, for real. A host marked "muerto" does not
-# answer and exits 255, which is what ssh does when the transport drops, and it is
-# the case that tells NO apart from UNREADABLE.
+# Each host has a home folder. The stub turns the address into that folder and
+# runs the command inside it. A host marked "muerto" does not answer and exits
+# 255, as ssh does when the connection fails.
 cat > "${BANCO}/bin/ssh" <<'SSHFIN'
 #!/usr/bin/env bash
 if [ "${NAYLAMP_RED_ARM:-}" != 1 ]; then
@@ -173,19 +124,13 @@ esac
 casa="${BANCO_CASA}/${n}"
 [ -f "${BANCO_ESTADO}/${n}.muerto" ] && exit 255
 cd "${casa}" || exit 255
-# The absolute kernel paths are rewritten to the fake home: it is the only
-# way for the primitives to be exercised AS THEY ARE WRITTEN, reading
-# /proc/sys/kernel/..., instead of with a version of the script adapted to the bench.
+# /proc is turned into a folder of the host, so that the functions run as they
+# are written.
 orden="$*"
 orden="${orden//\/proc\//${casa}/proc/}"
-# A NODE CAN FAIL AT ARMING ALONE, and it has to be possible to ask for it. The seeding of the
-# canary and its arming are two different trips and the gate treats them differently: without
-# seeding the phase leaves before doing anything, and without arming the node is noted and the phase goes on.
-# To exercise the second path the arming has to be denied LETTING the seeding through,
-# and that is why breaking the file will not do: that breaks the seeding first. The arming
-# is the only trip that makes a `>>` on the canary; the seeding uses python with
-# O_TRUNC. That shape is matched and not a length, which would change the day somebody
-# moves TESTIGO_COLA.
+# A host can be told to fail when the canary is armed and not when it is made,
+# which are two trips. The first is the only one that adds to the file with
+# `>>`, so it is recognized by that.
 if [ -f "${BANCO_ESTADO}/${n}.no-arma" ]; then
 	case "${orden}" in *">> naylamp/testigo-corte.bin"*) exit 1 ;; esac
 fi
@@ -229,8 +174,7 @@ chmod +x "${BANCO}/bin/scp"
 
 for n in 1 2 3; do
 	mkdir -p "${BANCO}/casa/${n}/naylamp/data" "${BANCO}/casa/${n}/naylamp/logs" "${BANCO}/casa/${n}/naylamp/bin"
-	# The two kernel readings go by their ABSOLUTE path, so the fake
-	# home keeps them under its own prefix and the stub rewrites /proc to point there.
+	# The two values that are read from /proc.
 	mkdir -p "${BANCO}/casa/${n}/proc/sys/kernel/random"
 	printf '176\n' > "${BANCO}/casa/${n}/proc/sys/kernel/sysrq"
 	printf 'aaaa-bbbb-cccc-000%s\n' "${n}" > "${BANCO}/casa/${n}/proc/sys/kernel/random/boot_id"
@@ -256,29 +200,26 @@ echo
 
 # shellcheck source=p2.sh
 source "${GATE_DIR}/p2.sh" >/dev/null 2>&1
-# Only NOW, with p2.sh already loaded and its names in place, is the trap armed.
-# The iron artifact of THIS run, captured before any row
-# can move OUT_LOCAL. It is the only thing the trap deletes under gate/out.
+# The trap is set now, with the functions of p2.sh already defined.
+# ARTEFACTO_REAL is the folder of this run, taken before a row moves OUT_LOCAL.
 ARTEFACTO_REAL="${OUT_LOCAL}"
 trap barre_el_banco EXIT
 echo "-- loaded in iron mode: ES_FIERRO=${ES_FIERRO}, artifact $(basename "${ARTEFACTO_REAL}") --"
 echo
 
-# ---- 1 to 5: the sysrq reading, which is not a flat mask ----------------------
+# ---- 1 to 5: the value of sysrq, which is not a plain mask ----
 fila 1  "yes" "$(sysrq_permite_reinicio 176 && echo yes || echo no)" "sysrq=176, the actual value on naylamp-1, allows the reboot"
 fila 2  "yes" "$(sysrq_permite_reinicio 1   && echo yes || echo no)" "sysrq=1 enables every function"
 roja 3  "no" "$(sysrq_permite_reinicio 0   && echo yes || echo no)" "sysrq=0 does NOT allow it: the cut would be a no-op and every green below would lie"
 roja 4  "no" "$(sysrq_permite_reinicio 16  && echo yes || echo no)" "sysrq=16 is a mask WITHOUT bit 128, and reading it as a flat bitmask would accept it"
 roja 5  "no" "$(sysrq_permite_reinicio 'cat: /proc/sys/kernel/sysrq: Permission denied' && echo yes || echo no)" "an answer that is not a number is NOT a permission"
 
-# ---- 6 to 8: lineas_listening returns ONE line, always ------------------------
+# ---- 6 to 10: lineas_listening gives one line, always ----
 FLEET="${BANCO}/flota"; mkdir -p "${FLEET}"
 printf 'starting\nnothing here\n' > "${FLEET}/node1.log"
 printf 'starting\nlistening on x\n' > "${FLEET}/node2.log"
-# The predicate is "the value does NOT carry a newline inside". Counting with wc -l
-# over an output without a final newline gives 0 and not 1, and the first version of these
-# rows wrote it that way: a predicate that does not measure what its text says, inside
-# the bench written to catch exactly that.
+# Counts the line feeds inside a value. `wc -l` would give 0 for a value of one
+# line, because it has no line feed at its end.
 saltos_en() { printf '%s' "$1" | tr -cd '\n' | wc -c | tr -d ' '; }
 fila 6 "0" "$(saltos_en "$(lineas_listening 1)")" "a log that exists WITHOUT the line: ZERO newlines inside the value (the defect put one in)"
 fila 7 "0" "$(lineas_listening 1)" "and its value is 0"
@@ -286,25 +227,22 @@ fila 8 "1" "$(lineas_listening 2)" "a log with the line: 1"
 fila 9 "0" "$(lineas_listening 9)" "a log that does not exist: 0"
 fila 10 "1" "$( set +e; [ "$(lineas_listening 1)" -gt 0 ] >/dev/null 2>&1; echo $? )" "the comparison returns 1, which is FALSE; it used to return 2, which is a syntax error disguised as false"
 
-# ---- 11 and 12: entry_log_bytes has a third outcome, UNREADABLE ---------------
+# ---- 11 and 12: entry_log_bytes says when a segment cannot be read ----
 mkdir -p "${FLEET}/node1/data"
 head -c 100 /dev/zero > "${FLEET}/node1/data/raft-1.log"
 head -c 50  /dev/zero > "${FLEET}/node1/data/raft-2.log"
 fila 11 "150" "$(entry_log_bytes 1)" "adds up the readable segments"
-# The unreadable file is set up with a CIRCULAR symbolic link and not with chmod
-# 000: the first version used chmod and rows 12 and 33 came out green for the
-# wrong reason, because stat reads METADATA and not content, so a file
-# without read permission still gives its size. A loop of links makes
-# stat fail for real, which is what these rows want.
+# The segment that cannot be read is a link to itself. With mode 000 stat would
+# still give the size, because it does not read the content.
 mkdir -p "${FLEET}/node2/data"
 ln -sf "raft-1.log" "${FLEET}/node2/data/raft-1.log"
 roja 12 "2" "$( entry_log_bytes 2 >/dev/null 2>&1; echo $? )" "a segment that stat cannot read returns 2, and not a silently short total"
 
-# ---- 13 and 14: the iron artifact is called p2-, which is what make clean protects
+# ---- 13 and 14: the name of the output of a run on the hosts ----
 fila 13 "p2" "$(basename "${OUT_LOCAL}" | cut -d- -f1)" "on iron the artifact is p2-<run id>, that is, the one the Makefile guard requires to be sealed"
 fila 14 "1" "$(printf '%s' "$(basename "${OUT_LOCAL}")" | grep -c '^p2-[0-9]')" "and NOT p2-local-, which is the one make clean sweeps without asking"
 
-# ---- 15 to 17: the RUNNING marker knows the iron name -------------------------
+# ---- 15 to 17: the marker RUNNING, with that name ----
 mkdir -p "${OUT_LOCAL}"
 escribe_running
 fila 15 "1" "$(grep -c "^run: $(basename "${OUT_LOCAL}")\$" "${OUT_LOCAL}/RUNNING")" "the marker carries the iron name inside"
@@ -317,45 +255,31 @@ roja 17 "1" "$(retira_running 2>&1 | grep -c 'NOT removed')" "and with a third n
 OUT_LOCAL="${GUARDA_OUT}"
 rm -f -- "${OUT_LOCAL}/RUNNING"
 
-# ---- 17a to 17u: THE SEAL OF THE IRON ARTIFACT, DEFER-098 ---------------------
+# ---- 17a to 17u: the seal ----
 #
-# WHY THESE ROWS LIVE HERE AND NOT IN gate/p2-guard-test.sh. That bench runs
-# the REHEARSAL, and the rehearsal never seals: seal_artifact returns on its first
-# line with ES_FIERRO other than 1, which is deliberate, because a p2-local- is
-# swept by any make clean and a seal inside would be the evidence mark
-# put on what is not one. A bench that cannot see the object does not prove it,
-# and this file already carries that lesson written further up. Here p2.sh is loaded
-# in iron mode, so the object exists: OUT_LOCAL is a real p2-<run id>.
-#
-# AND THEY FIRE FROM BOTH SIDES, which is what this bench says about itself on its
-# first line. Each decision of the seal is measured in today's shape and in the shape
-# it would have without it, because a row that only passes on the good shape does not
-# tell "the decision is in the code" apart from "the decision is in the prose".
+# They are here and not in gate/p2-guard-test.sh because that one runs the
+# rehearsal, which never seals. Here p2.sh is loaded for the hosts, and
+# OUT_LOCAL is a real p2-<run id>.
 RUN_STARTED=1
 SUBCOMANDO=all
 ARRANCO_A="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
 EXPECTED="P2.build P2.hygiene"
 VERDICTS=" P2.build=pass "
 
-# The sweep returns the count of those it visited glued to the list of those that do not
-# carry a seal, so the question "does it name ME" is asked by the name and not
-# by the count: another p2-<run id> in gate/out would move the count and say nothing
-# about this artifact.
+# The question is whether the search names this output, and not how many it
+# finds, because gate/out may hold others.
 esta_en_el_barrido() {
 	case " $(artefactos_de_fierro_sin_sello) " in
 		*" $(basename "${OUT_LOCAL}") "*) printf 'yes' ;;
 		*) printf 'no' ;;
 	esac
 }
-# Counts the words of one line of the seal. grep -c exits 1 when it counts
-# zero, which here is a value and not an error, and that is why the text is read and never the
-# exit status.
+# Counts the words of a line of the seal. grep -c exits 1 for a count of zero,
+# which here is a value.
 palabras_de() { sed -n "s/^$1:  *//p" "${OUT_LOCAL}/SEALED" | tr ' ' '\n' | grep -c . ; }
 
-# THE STATE OF ROW 17a IS SET UP HERE AND IS NOT INHERITED, and a reader measured what
-# it cost: the row demands that the artifact have ONLY the marker inside, and that
-# state was left by rows 15 to 17, not by it. One extra file in any row
-# before it and 17a flips with nobody noticing. Now it redoes it from scratch.
+# Row 17a needs a folder with the marker and nothing else, so it is
+# made again here.
 rm -rf -- "${OUT_LOCAL}"
 mkdir -p "${OUT_LOCAL}"
 escribe_running
@@ -371,8 +295,8 @@ fila 17c "yes|no" "$([ -e "${OUT_LOCAL}/SEALED" ] && echo yes || echo no)|$(esta
 
 roja 17d "0|1|2" "$(grep -c '^closed:' "${OUT_LOCAL}/SEALED")|$(palabras_de verdicts)|$(palabras_de expected)" "the partial seal carries no closed line and holds FEWER verdicts than the expected line lists, which is the shape a killed run and a complete one shared in gate/p1.sh until 2026-09-08"
 
-# The run reaches its end: the hygiene emits the verdict that was missing and the
-# trap finishes the seal. It is the sequence of al_salir, without the trap.
+# The run ends: hygiene gives the verdict that was missing and the trap
+# finishes the seal.
 record_verdict P2.hygiene pass
 completa_el_sello
 fila 17e "1|2|2" "$(grep -c '^closed:' "${OUT_LOCAL}/SEALED")|$(palabras_de verdicts)|$(palabras_de expected)" "once finished, it carries ONE closed line and as many verdicts as the expected line lists: a complete run and a killed one no longer have the same shape"
@@ -382,19 +306,12 @@ completa_el_sello
 fila 17g "1|1" "$(grep -c '^closed:' "${OUT_LOCAL}/SEALED")|$(grep -c '^verdicts:' "${OUT_LOCAL}/SEALED")" "two passes leave only ONE closed line and only ONE verdicts line: finishing a seal that is already finished does not duplicate it"
 fila 17h "0" "$(ls -1 "${OUT_LOCAL}" | grep -c '^SEALED\.a-medias$')" "and no SEALED.a-medias survives inside an artifact that the seal protects from make clean"
 
-# 17i HAS TWO HALVES AND THE FIRST VERSION HAD ONLY ONE, which is a finding
-# of a reader: measured only by the echo, a p2.sh with the flag line removed and
-# its echo left in place would shout "THIS run did not write it" on the second normal
-# call of EVERY run, which is the ordinary case, and the row stayed green. The
-# missing half is that one: with the flag set, the second call is SILENT.
+# 17i looks at both cases. A seal that this run did not write is reported and
+# left alone, and the second call of the same run says nothing.
 roja 17i "0|1|1" "$(seal_artifact 2>&1 | grep -c 'did not write it')|$( SELLO_ESCRITO_AQUI=0; seal_artifact 2>&1 | grep -c 'did not write it')|$(grep -c '^closed:' "${OUT_LOCAL}/SEALED")" "with the flag set the second call of the run says NOTHING, and without it a seal this run did not write is reported out loud and left untouched: the flag of clause 30, and one is enough here because no subcommand of gate/p2.sh adopts the id of another run"
 
-# 17u: A SEAL THAT COULD NOT BE WRITTEN IS NOT ANNOUNCED AS WRITTEN, and this row
-#      comes in with the guard that makes it possible. Measured on this machine's bash 3.2, a
-#      `{ ...; } > file` group whose destination cannot be created prints
-#      its error, returns 1 and does NOT trigger `set -e`, so the flag went to 1 and
-#      the console said "sealed the artifact" with no file in existence. The row
-#      demands the three things: there is no seal, the flag is still at zero, and it is said.
+# 17u: a seal that could not be written is not announced. There is no file, the
+# flag stays at zero, and a message says so.
 GUARDA_OUT="${OUT_LOCAL}"
 OUT_LOCAL="${BANCO}/artefacto-sin-permiso"
 rm -rf -- "${OUT_LOCAL}"; mkdir -p "${OUT_LOCAL}"
@@ -424,23 +341,19 @@ printf 'expected:    P2.build\nverdicts:    P2.build=pass\n' > "${OUT_LOCAL}/SEA
 roja 17j "1|0" "$(completa_el_sello 2>&1 | grep -c 'is not p2-')|$(grep -c '^closed:' "${OUT_LOCAL}/SEALED")" "and under a name that is not p2-<run id> it refuses OUT LOUD and does not finish it, instead of writing a closed line inside a file whose owner it does not know"
 OUT_LOCAL="${GUARDA_OUT}"
 
-# ---- 17k and 17l: THE ORDER, measured by its effect and not by its text ------
+# ---- 17k and 17l: the order ----
 #
-# The rows above call seal_artifact and the sweep separately, so they would
-# stay green with the two lines swapped inside
-# veredicto_del_sello. These two call the whole function, which is where the order
-# lives: sealing first and sweeping afterwards is what makes the sweep include the
-# seal the run has just written. With the two lines the other way round, the sweep
-# would name the artifact and 17k would come out red.
+# These two call veredicto_del_sello whole, which seals first and looks
+# afterwards. With the two the other way round, the search would name the output
+# of this run and 17k would fail.
 rm -f -- "${OUT_LOCAL}/SEALED"
 SELLO_ESCRITO_AQUI=0
 CHECK_FAILED=0
 veredicto_del_sello
 fila 17k "sellado|verde" "$([ -e "${OUT_LOCAL}/SEALED" ] && echo sellado || echo sin-sello)|$([ "${CHECK_FAILED}" -eq 0 ] && echo verde || echo rojo)" "veredicto_del_sello seals and THEN sweeps: the artifact comes out sealed and the phase does not turn red because of it"
 
-# And the other half: a run that does NOT manage to seal itself. It is set up by taking
-# the precondition RUN_STARTED away from seal_artifact, and not by editing the script: the
-# object this row measures is the sweep, not the reason why there was no seal.
+# A run that cannot seal itself. RUN_STARTED at 0 makes seal_artifact
+# return at once.
 rm -f -- "${OUT_LOCAL}/SEALED"
 SELLO_ESCRITO_AQUI=0
 CHECK_FAILED=0
@@ -450,51 +363,32 @@ roja 17l "sin-sello|rojo" "$([ -e "${OUT_LOCAL}/SEALED" ] && echo sellado || ech
 RUN_STARTED=1
 CHECK_FAILED=0
 
-# ---- 17m: and the TWO red lines do not say the same thing, so there are two ---
+# ---- 17m: two causes, two messages ----
 #
-# veredicto_del_sello can turn red for two causes and they have different
-# remedies: that THIS run did not manage to seal itself, which is a defect of the gate,
-# or that under gate/out an artifact of ANOTHER run has been left unsealed, which is
-# fixed by sealing it or sweeping it by hand. Without this row the first check
-# would be implied by the sweep, because the sweep also names the artifact of
-# this run, and a guard that no row can tell apart from another is decoration.
-# Here they are told apart: with this run's own sealed and something foreign unsealed,
-# the "this run" line does NOT come out, and the sweep's DOES.
+# veredicto_del_sello fails when this run did not seal itself, and also when the
+# output of another run has no seal. Here this run is sealed and another is not,
+# so only the second message comes out.
 #
-# THE FOREIGN ARTIFACT IS NOT CREATED under gate/out, and that is the expensive part
-# of this row. A p2-<run id> without a seal there would make `make clean` refuse
-# forever if this bench died before removing it, and barre_el_banco only knows how to
-# delete its own. OUT_DIR is moved to the bench's workshop, which is what the sweep
-# reads, so the fake directory is born and dies inside what the trap already sweeps.
+# The other output is made in the work folder and not in gate/out, where `make
+# clean` would keep it.
 SELLO_ESCRITO_AQUI=0
 seal_artifact
 GUARDA_OUTDIR="${OUT_DIR}"
 OUT_DIR="${BANCO}/gate-out-de-mentira"
 mkdir -p "${OUT_DIR}/p2-20200101T000000Z-1"
 printf 'from another run, and without a seal\n' > "${OUT_DIR}/p2-20200101T000000Z-1/manifest.txt"
-# THE OUTPUT IS COLLECTED IN A FILE AND NOT IN A SUBSTITUTION, and the first version
-# used `$( )`. That runs in a SUBSHELL, so the `fail` inside did not reach the parent's
-# CHECK_FAILED and the line that came after it, setting it back to zero, was a
-# no-op that read as if it mattered. A reader measured it. With the file, the color
-# of the phase is readable and the row can demand it.
+# The messages go to a file. In a command substitution the function would run in
+# a subshell, and CHECK_FAILED would not reach this shell.
 CHECK_FAILED=0
 veredicto_del_sello 2> "${BANCO}/17m.err"
 OUT_DIR="${GUARDA_OUTDIR}"
 roja 17m "0|1|rojo" "$(grep -c 'this run wrote an artifact' "${BANCO}/17m.err")|$(grep -c 'p2-20200101T000000Z-1' "${BANCO}/17m.err")|$([ "${CHECK_FAILED}" -eq 0 ] && echo verde || echo rojo)" "with the artifact of this run sealed and a FOREIGN artifact unsealed, the line about THIS run is not printed, the sweep names the foreign one and the phase turns red: here it is the sweep that turns it red, and that is why the two red guards are not the same"
 CHECK_FAILED=0
 
-# ---- 17s: the guard that NO mutant knocked down ------------------------------
+# ---- 17s: the message for a run without its own seal ----
 #
-# A READER BROUGHT IT BY MEASURING: deleting the line that says "this run wrote an
-# artifact and did not seal it" whole, the bench stayed at 0 failing. 17l turns
-# red anyway because in its setup the artifact is INSIDE gate/out and the
-# sweep names it; 17m only checked that the line does NOT come out. So that guard
-# was written, it was the only one that names the run in progress, and nobody watched
-# it.
-#
-# THE ONLY SETUP IN WHICH ONLY IT CAN TURN RED: OUT_DIR in an EMPTY workshop, and
-# the run's artifact OUTSIDE that workshop, with content and without a seal. That way
-# the sweep has nothing to name and what stays red is that line or nothing.
+# OUT_DIR is an empty folder and the output of the run is outside it, so the
+# search finds nothing and only that message can fail the check.
 GUARDA_OUTDIR="${OUT_DIR}"; GUARDA_OUT="${OUT_LOCAL}"
 OUT_DIR="${BANCO}/taller-vacio"; mkdir -p "${OUT_DIR}"
 OUT_LOCAL="${BANCO}/artefacto-fuera-del-taller"
@@ -507,30 +401,16 @@ roja 17s "1|0|rojo" "$(grep -c 'this run wrote an artifact' "${BANCO}/17s.err")|
 OUT_DIR="${GUARDA_OUTDIR}"; OUT_LOCAL="${GUARDA_OUT}"
 CHECK_FAILED=0
 
-# ---- 17n to 17p: THE THREE NEGATIVES, and why they are needed -----------------
+# ---- 17n to 17p: when the seal cannot be finished ----
 #
-# THE ROWS ABOVE ALL TAKE THE HAPPY PATH, and that was measured rather
-# than assumed: removing the whole condition that decides whether the rewrite is
-# published, those that existed then stayed green. It is the same measurement that
-# gate/sello-test.sh had to make on p1.sh, and the conclusion is the same: a bench that
-# only walks the good path does not prove the guard, it proves the path. These three
-# force a negative by three different routes and all three demand the same thing,
-# which is the only thing that makes the negative useful: the seal survives BYTE FOR
-# BYTE, no leftover stays beside it, and the function says so out loud.
+# Three ways to stop completa_el_sello. In each one the seal has to stay byte
+# for byte the same, nothing may be left beside it, and a message has to say so.
 #
-# THE WORKSHOP IS MOVED, and with it OUT_DIR and RUN_ID, because completa_el_sello only
-# acts on ${OUT_DIR}/p2-${RUN_ID} and these rows need seals that are deliberately
-# broken. Being born inside the bench's workshop, none of them can be left in
-# gate/out if this dies halfway.
+# The seals are made in the work folder. completa_el_sello works on
+# ${OUT_DIR}/p2-${RUN_ID}, so both variables are set for these rows.
 #
-# WHAT THESE THREE DO NOT REACH, declared and not hidden: the half of the guard
-# that compares `expected:` byte for byte is NOT reachable from outside the function.
-# The loop copies verbatim every line that is neither `verdicts:` nor `closed:`, so
-# no valid input can make that line come out different. What measures it is
-# gate/sello-test.sh, which EXTRACTS the function from p1.sh and mutates it; its twin here
-# is covered by the other half of the same condition, the line count, which
-# row 17n does reach. The day that half needs a row of its own, the place is
-# an extraction bench and not a mutation from outside.
+# The comparison of the line `expected:` cannot fail from outside, because the
+# loop copies that line. gate/sello-test.sh tests it on the function of p1.sh.
 GUARDA_OUTDIR="${OUT_DIR}"; GUARDA_RUNID="${RUN_ID}"; GUARDA_OUT="${OUT_LOCAL}"
 OUT_DIR="${BANCO}/sellos"
 RUN_ID="20260908T100000Z-1"
@@ -538,7 +418,7 @@ OUT_LOCAL="${OUT_DIR}/p2-${RUN_ID}"
 SELLO_ESCRITO_AQUI=1
 VERDICTS=" P2.build=pass P2.hygiene=pass "
 
-# siembra_sello <closed lines it already carries> [sin-verdicts]
+# siembra_sello <closed lines it already has> [sin-verdicts]
 siembra_sello() {
 	rm -rf -- "${OUT_LOCAL}"
 	mkdir -p "${OUT_LOCAL}"
@@ -559,28 +439,20 @@ siembra_sello() {
 huella_del_sello() { md5 -q "${OUT_LOCAL}/SEALED" 2>/dev/null || md5sum "${OUT_LOCAL}/SEALED" | cut -d' ' -f1; }
 restos_al_lado() { ls -1 "${OUT_LOCAL}" 2>/dev/null | grep -c '^SEALED\.a-medias$' ; }
 
-# 17n: TWO closed inside. The rewrite throws both away and puts one, so it comes out
-#      with ONE LINE FEWER; the count catches it and nothing is published.
+# 17n: with two `closed:` lines the new text has one line fewer, and it is
+# not published.
 ANTES_17N="$(siembra_sello 2)"
 SALIDA_17N="$(completa_el_sello 2>&1)"
 roja 17n "${ANTES_17N}|0|1" "$(huella_del_sello)|$(restos_al_lado)|$(printf '%s' "${SALIDA_17N}" | grep -c 'did not match the seal it came from')" "a rewrite that LOSES lines while the expected line stays intact is caught by the count: the seal comes out identical byte for byte, with no leftovers and with its warning"
 
-# 17o: without a verdicts line there is nothing to rewrite, and saying nothing would
-#      leave the seal described as one from a run that did not reach its end.
+# 17o: with no line `verdicts:` there is nothing to finish.
 ANTES_17O="$(siembra_sello 0 sin-verdicts)"
 SALIDA_17O="$(completa_el_sello 2>&1)"
 roja 17o "${ANTES_17O}|0|1" "$(huella_del_sello)|$(restos_al_lado)|$(printf '%s' "${SALIDA_17O}" | grep -c 'has no verdicts line')" "a seal with no verdicts line is left EXACTLY as it is and this is reported, instead of being treated as finished in silence"
 
-# 17p: with no write permission beside the seal nothing can be written, not
-#      even a note inside the seal itself, and the confession is the only thing
-#      left. Mode 500: read and enter yes, create no.
-# 17p ASKS FIRST WHETHER MODE 500 REALLY DENIES, and a reader brought that half while
-#      thinking about CI. Running as root, and a job with `container:` runs as root, the
-#      mode 500 does NOT deny writing: the row would fail with a fingerprint mismatch
-#      and no explanation, red for the environment and not for the object. It is probed, and
-#      if the probe writes, the row declares itself NOT APPLICABLE out loud instead of
-#      running a check that cannot turn red. Today's job runs as `runner`, so
-#      today it applies; the day that changes, this line will say so and not a red.
+# 17p: with no permission to write beside the seal, only a message can say so.
+# The row first looks whether mode 500 really stops writing. It does not for
+# root, and then the row does not apply.
 ANTES_17P="$(siembra_sello 0)"
 chmod 500 "${OUT_LOCAL}"
 if ( : > "${OUT_LOCAL}/.sonda-17p" ) 2>/dev/null; then
@@ -593,27 +465,14 @@ else
 	roja 17p "${ANTES_17P}|0|1" "$(huella_del_sello)|$(restos_al_lado)|$(printf '%s' "${SALIDA_17P}" | grep -c 'nothing could be written beside it')" "with no write permission beside it, the seal comes out intact, with no leftovers, and the function confesses that this seal now looks like one from a run that did not reach its end"
 fi
 
-# 17t: THE LAST LINE WITHOUT A NEWLINE. The loop of completa_el_sello carries a
-#      `|| [ -n "${linea}" ]` whose absence nobody watched, measured by a
-#      reader. Without it, `read` returns false on a last line that does not end in
-#      a newline and the loop THROWS IT AWAY; and the `closed:` added compensates
-#      exactly the one lost, so the line count gives its approval and the seal is
-#      published with one line missing. Today the seals are written by seal_artifact
-#      with `echo`, but the Makefile invites writing one by hand and the guard that
-#      should stop it is exactly the one that lets itself be fooled.
+# 17t: a last line without a line feed is kept. `read` returns false on it, and
+# without the second half of the condition of the loop it would be lost.
 rm -rf -- "${OUT_LOCAL}"; mkdir -p "${OUT_LOCAL}"
 printf 'Phase 2 iron gate artifact, sealed by gate/p2.sh.\nexpected:    P2.build P2.hygiene\nverdicts:    P2.build=pass\nthe last line, and it ends WITHOUT a newline' > "${OUT_LOCAL}/SEALED"
 completa_el_sello >/dev/null 2>&1
 roja 17t "1|1" "$(grep -c 'the last line, and it ends WITHOUT a newline' "${OUT_LOCAL}/SEALED")|$(grep -c '^closed:' "${OUT_LOCAL}/SEALED")" "the last line without a newline survives the rewrite: without that half of the loop condition it is lost, and the closed line that is added hides the loss from the count"
 
-# 17q: THE CLAUSE 30 FLAG, on its own, and it is the row that weighs the most among the
-#      seventeen rows 17a to 17q. 17i measures the half that lives in seal_artifact, which REFUSES to
-#      write over another run's seal; this one measures the half of completa_el_sello that
-#      refuses to FINISH IT. It was needed because the mutant sweep measured it: with
-#      that guard taken out whole, NO row fell. It is the only one that separates
-#      finishing YOUR seal from putting a closed on another run's, and in gate/p1.sh
-#      it is exactly the door through which `p1.sh hygiene <run id>` would have
-#      overwritten nineteen verdicts with two.
+# 17q: completa_el_sello does not finish a seal that this run did not write.
 ANTES_17Q="$(siembra_sello 0)"
 SELLO_ESCRITO_AQUI=0
 completa_el_sello
@@ -624,73 +483,35 @@ rm -rf -- "${BANCO}/sellos"
 OUT_DIR="${GUARDA_OUTDIR}"; RUN_ID="${GUARDA_RUNID}"; OUT_LOCAL="${GUARDA_OUT}"
 CHECK_FAILED=0
 
-# ---- 17r: THE IRON HYGIENE PHASE REACHES ITS END UNDER set -e ----------------
+# ---- 17r: phase_hygiene_fierro runs to its end under set -e ----
 #
-# THE MOST EXPENSIVE ROW OF THIS BLOCK AND THE ONE THAT WEIGHS THE MOST, brought by a
-# reader reading the script and not the bench. `ask_on` has THREE exits, 0 yes, 1 no, 2
-# unreadable, and in step 1 of phase_hygiene_fierro the NORMAL answer is 1: the step above
-# has just killed those daemons. Written as a bare command followed by `rc_a=$?`, that
-# 1 is a failure in the eyes of `set -e`, which is the mode
-# gate/p2.sh runs in, and IT KILLED THE PHASE ON THE FIRST PASS OF THE LOOP. Everything
-# below was dead code on iron: steps 2, 3 and 4, the seal sweep that this whole block
-# exists to test, the PASS line and `end_check` itself. So the sentence
-# "the seal is written from the hygiene phase, before the sweep" was FALSE on the path
-# of iron, and none of the rows above could see it, because they all
-# call the seal functions DIRECTLY.
-#
-# HOW IT IS MEASURED, and it is the only form that separates the two: the phase is run
-# WHOLE with `set -e` in place, against the fake fleet, and it must reach its LAST
-# line, which is that of the seal sweep. With the bare command back, the phase does not
-# print a single line and this row falls.
-#
-# WHAT THIS ROW DOES NOT SAY: nothing about whether steps 2 and 3 do their job well
-# against real hosts. Only that the phase is walked whole instead of dying on the
-# first pass of its loop, which is what was broken.
+# ask_on answers 1 for a no, which is the normal answer in its first step. If
+# that status were not handled, set -e would end the phase there. The row runs
+# the whole phase against the stub hosts and looks for its last line.
 mkdir -p "${ARTEFACTO_REAL}"
-# THE OUTPUT GOES TO A FILE AND NOT TO A SUBSTITUTION, and NO `|| true` touches the
-# phase. The two previous versions of this line made the same defect that the row
-# measures, each in its own way, and both were caught with the mutant in place:
-#
-#   1. `$( set -e; phase || true )`: a command to the left of `||` runs with
-#      errexit SUPPRESSED, the suppression entering the body of the function, so the
-#      `set -e` inside was worth nothing and the row came out green with the defect.
-#   2. `SALIDA="$( set -e; phase )"` bare, here it does abort, but it kills the BENCH:
-#      this file SOURCES gate/p2.sh, whose line 55 sets `set -euo pipefail`,
-#      so from that line the bench runs with inherited errexit. A failed substitution
-#      took the whole bench down with it and the row was not even printed.
-#
-# The form below separates the three things: an explicit subshell with its own
-# `set -e`, which is not in a condition context and therefore suppresses nothing; the
-# output to a file, which survives the death of the subshell; and a `set +e` around it,
-# which keeps the death of the subshell from taking the bench with it.
+# The phase runs in a subshell with its own set -e and writes to a file. After
+# `||`, or as the condition of an `if`, set -e has no effect inside the
+# function. The set +e around it keeps this bench going if the subshell ends,
+# because sourcing p2.sh turned set -e on here too.
 set +e
 ( set -e; phase_hygiene_fierro ) > "${BANCO}/17r.out" 2>&1
 set -e
 roja 17r "1" "$(grep -c 'p2 iron artifacts under gate/out' "${BANCO}/17r.out")" "phase_hygiene_fierro is walked WHOLE under set -e and reaches its last line, the seal sweep: with a bare ask_on, the normal 'no' of the loop that asks whether a mutant daemon is still alive killed the phase on its first pass, and everything below it was dead code on iron"
 CHECK_FAILED=0
 
-# ---- 17v to 17z: THE CAP ON THE REHEARSAL ARTIFACTS --------------------------
+# ---- 17v to 17z: how many rehearsals are kept ----
 #
-# WHY THESE ROWS ARE HERE AND NOT IN gate/p2-guard-test.sh, with the measurement that
-# decides it. That bench is the red arm of the rehearsal and would be the natural place; the
-# problem is the price. To test a cap of FIVE there have to be SIX
-# artifacts, and there each one comes out of a whole run of the rehearsal, which is a cost
-# on the ORDER OF MINUTES per artifact: six of them are a cost counted in TENS of
-# minutes, to measure a condition that here is set up with one `mkdir` per artifact. The clock of that
-# run, with its three axes, is in ../corridas/naylamp-signing-readiness-20260916T1629Z.txt. One row goes
-# there, the end to end one, which asks what this bench cannot: that
-# after eighteen real rehearsals the cap held.
+# Each one needs several outputs of rehearsals, and here they are made with
+# mkdir instead of running one for each. gate/p2-guard-test.sh checks the same
+# over real ones.
 #
-# AND A FAKE gate/out IS SET UP. The sweep deletes directories, so a row that
-# ran it against the real gate/out would take down the artifacts of this machine to
-# prove that it knows how to take them. OUT_DIR is moved to the bench's workshop,
-# which the trap already sweeps.
+# They are made in the work folder, because the function removes folders.
 GUARDA_OUTDIR="${OUT_DIR}"; GUARDA_OUT="${OUT_LOCAL}"; GUARDA_FIERRO="${ES_FIERRO}"
 OUT_DIR="${BANCO}/techo"
 ES_FIERRO=0
 
-# siembra_ensayos <how many>: creates artifacts with increasing timestamps and with
-# content, and returns the name of the last one, which acts as the run in progress.
+# siembra_ensayos <how many>: makes outputs with increasing dates and prints the
+# name of the last one, which stands for the current run.
 siembra_ensayos() {
 	local i=1 n="$1" nombre
 	rm -rf -- "${BANCO}/techo"; mkdir -p "${OUT_DIR}"
@@ -698,8 +519,7 @@ siembra_ensayos() {
 		nombre="p2-local-2026090${i}T000000Z-${i}00"
 		mkdir -p "${OUT_DIR}/${nombre}"
 		printf 'manifest of run %s\n' "${i}" > "${OUT_DIR}/${nombre}/manifest.txt"
-		# The order by date is what the sweep uses, and `ls -dt` looks at mtime, so
-		# it is fixed by hand instead of trusting the order in which they were created.
+		# The function goes by date, so the date is set by hand.
 		touch -t "20260${i}010000" "${OUT_DIR}/${nombre}"
 		i=$((i + 1))
 	done
@@ -707,24 +527,21 @@ siembra_ensayos() {
 }
 cuenta_ensayos() { ls -1d "${OUT_DIR}"/p2-local-[0-9]*Z-[0-9]* 2>/dev/null | wc -l | tr -d ' '; }
 
-# 17v: SEVEN artifacts and the one of the run in progress is one of them. FIVE remain
-#      plus its own, and the one that goes is the OLDEST, not just any of them.
+# 17v: of seven, the current one and five more stay, and the one that goes
+# is the oldest.
 ULTIMO="$(siembra_ensayos 7)"
 OUT_LOCAL="${OUT_DIR}/${ULTIMO}"
 RETIRADOS="$(barre_ensayos_viejos)"
 fila 17v "1|6|no|yes" "${RETIRADOS}|$(cuenta_ensayos)|$([ -d "${OUT_DIR}/p2-local-20260901T000000Z-100" ] && echo yes || echo no)|$([ -d "${OUT_LOCAL}" ] && echo yes || echo no)" "with seven artifacts the cap removes ONE, leaves five plus the one from this run, takes the OLDEST and does not touch the artifact of the run in progress"
 
-# 17w: BELOW the cap nothing is touched. A row that only tested the cutoff
-#      would pass with a sweep that always deleted.
+# 17w: with few of them nothing is removed.
 ULTIMO="$(siembra_ensayos 3)"
 OUT_LOCAL="${OUT_DIR}/${ULTIMO}"
 RETIRADOS="$(barre_ensayos_viejos)"
 fila 17w "0|3" "${RETIRADOS}|$(cuenta_ensayos)" "below the cap nothing is removed: the sweep does not delete by habit, it deletes by count"
 
-# 17x: THE IRON ARTIFACT IS NOT TOUCHED, neither sealed nor unsealed, and this is
-#      the row that separates the two classes. It is the half that the decision of
-#      2026-09-08 makes obligatory: the cap is the rehearsal's and iron
-#      stays out.
+# 17x: the output of a run on the hosts is not removed, with a seal
+# or without it.
 ULTIMO="$(siembra_ensayos 7)"
 OUT_LOCAL="${OUT_DIR}/${ULTIMO}"
 mkdir -p "${OUT_DIR}/p2-20260901T000000Z-999" "${OUT_DIR}/p2-20260902T000000Z-998"
@@ -735,8 +552,7 @@ touch -t 202601010000 "${OUT_DIR}/p2-20260901T000000Z-999" "${OUT_DIR}/p2-202609
 barre_ensayos_viejos >/dev/null
 roja 17x "yes|yes" "$([ -d "${OUT_DIR}/p2-20260901T000000Z-999" ] && echo yes || echo no)|$([ -d "${OUT_DIR}/p2-20260902T000000Z-998" ] && echo yes || echo no)" "the IRON artifacts survive the cap, the sealed one and the one that is not, even if they are the oldest of all: the cap belongs to the rehearsal and that is the whole decision"
 
-# 17y: the orphan fleet goes with its artifact and NOT before. A fleet whose
-#      artifact is still there is from a live run.
+# 17y: the folder of nodes goes when its output is gone, and not before.
 ULTIMO="$(siembra_ensayos 3)"
 OUT_LOCAL="${OUT_DIR}/${ULTIMO}"
 mkdir -p "${OUT_DIR}/p2-local-fleet-20260901T000000Z-100" "${OUT_DIR}/p2-local-fleet-20260999T000000Z-777"
@@ -745,8 +561,7 @@ printf 'x\n' > "${OUT_DIR}/p2-local-fleet-20260999T000000Z-777/node1.log"
 barre_ensayos_viejos >/dev/null
 roja 17y "yes|no" "$([ -d "${OUT_DIR}/p2-local-fleet-20260901T000000Z-100" ] && echo yes || echo no)|$([ -d "${OUT_DIR}/p2-local-fleet-20260999T000000Z-777" ] && echo yes || echo no)" "a fleet whose artifact is STILL there stays, and the orphan goes: it is an invariant, a fleet never outlives its artifact, and not a second cap"
 
-# 17z: ON IRON THE SWEEP DOES NOT RUN. Without this row, the guard of the first line
-#      would be a decision nobody looks at.
+# 17z: on the hosts nothing is removed.
 ULTIMO="$(siembra_ensayos 7)"
 OUT_LOCAL="${OUT_DIR}/${ULTIMO}"
 ES_FIERRO=1
@@ -757,20 +572,10 @@ roja 17z "0|7" "${RETIRADOS}|$(cuenta_ensayos)" "in an IRON run the sweep return
 rm -rf -- "${BANCO}/techo"
 OUT_DIR="${GUARDA_OUTDIR}"; OUT_LOCAL="${GUARDA_OUT}"; ES_FIERRO="${GUARDA_FIERRO}"
 
-# ---- 17aa to 17ad: THE MARKER TAKES PRECEDENCE OVER THE CAP ------------------
+# ---- 17aa to 17ad: a run that is alive ----
 #
-# THESE FOUR ROWS EXIST BECAUSE OF AN INCIDENT THAT HAD ALREADY HAPPENED THREE TIMES, and the
-# third one was written by this same house: the rehearsal cap deleted artifacts by
-# age without looking at the RUNNING marker, so a LIVE rehearsal that ran
-# outside the bench lost its directory halfway. That is what `make clean` did on
-# 2026-08-28 and on 2026-09-07, with the lesson already written in the
-# Makefile two files away. It was measured before fixing it: with an
-# old artifact that carried a LIVE pid inside and six newer ones ahead of it, the
-# cap took it away.
-#
-# THE LIVE PID IS A REAL PROCESS AND NOT AN INVENTED NUMBER. A pid typed
-# by hand may be free today and busy tomorrow, so the row measures something else
-# without saying so. Here a `sleep` is started, ITS pid is used, and it is killed at the end.
+# An old output whose run is still alive is not removed. The live pid is the one
+# of a real process, started here and stopped at the end.
 GUARDA_OUTDIR="${OUT_DIR}"; GUARDA_OUT="${OUT_LOCAL}"; GUARDA_FIERRO="${ES_FIERRO}"
 OUT_DIR="${BANCO}/marcador"
 ES_FIERRO=0
@@ -779,8 +584,8 @@ rm -rf -- "${OUT_DIR}"; mkdir -p "${OUT_DIR}"
 sleep 300 &
 PID_VIVO=$!
 
-# Four old artifacts, one per answer of marcador_de, and six new ones
-# ahead to push all four past the cap.
+# Four old outputs, one for each answer of marcador_de, and six newer ones, so
+# that the four are past the limit.
 siembra_marcado() {   # <name> <RUNNING contents, or empty to leave it out>
 	mkdir -p "${OUT_DIR}/$1"
 	printf 'manifest\n' > "${OUT_DIR}/$1/manifest.txt"
@@ -809,31 +614,12 @@ wait "${PID_VIVO}" 2>/dev/null || true
 rm -rf -- "${OUT_DIR}"
 OUT_DIR="${GUARDA_OUTDIR}"; OUT_LOCAL="${GUARDA_OUT}"; ES_FIERRO="${GUARDA_FIERRO}"
 
-# ---- 17ba to 17bh: THE FIVE IRON BLOCKERS ------------------------------------
-#
-# AN EXTERNAL READER BROUGHT THEM IN, and the reader was handed the whole design of
-# section 10 with a single condition, that the reader could not run anything, and the reader's last
-# line was "it would not turn on". The five were re-derived against the script
-# before being touched, and the rows here are what stops them from coming back: each one
-# fires on both sides, today's form and the one it had.
-#
-# WHY THEY LIVE HERE. They are predicates of the IRON path, which is what this
-# bench exists to test without turning anything on. None of the five can be
-# measured in gate/p2-guard-test.sh, which runs the rehearsal.
+# ---- 17ba to 17bh: what a run on the hosts prints, and its client ----
 
-# ---- B1: the iron artifact does not declare itself a rehearsal ---------------
+# ---- the banner ----
 #
-# The banner had NOT ONE branch on ES_FIERRO, measured: zero occurrences inside
-# the function. A run over three real machines printed "This is NOT gate
-# evidence and it seals nothing", "Three directories on 127.0.0.1 play three
-# replicas... there is no fleet" and "Its cut is kill -9", and closed with "all
-# rehearsal checks passed". The log IS the artifact and it is not fixed afterwards.
-# THE ROW THAT REALLY MEASURES THE DISPATCH, and it was missing: the three below
-# call banner_fierro and banner_ensayo DIRECTLY, so they check what each text
-# says and not that `banner` picks the right one. The sweep measured it: with
-# `banner` losing its iron branch, the three stayed green, because `banner_fierro`
-# kept existing and saying its piece, only nobody called it any more. It is class
-# 15, inside a row: testing the piece and not the circuit.
+# A run on the hosts has a text of its own. The first row calls banner, so it
+# also checks that the right one is chosen.
 GUARDA_FIERRO_B="${ES_FIERRO}"
 ES_FIERRO=1; BANNER_DESPACHADO_FIERRO="$(banner 2>/dev/null)"
 ES_FIERRO=0; BANNER_DESPACHADO_ENSAYO="$(banner 2>/dev/null)"
@@ -845,12 +631,7 @@ BANNER_FIERRO="$(banner_fierro 2>/dev/null)"
 BANNER_ENSAYO="$(banner_ensayo 2>/dev/null)"
 fila 17ba "0|0|0|1" "$(printf '%s' "${BANNER_FIERRO}" | grep -c 'NOT gate evidence')|$(printf '%s' "${BANNER_FIERRO}" | grep -c '127\.0\.0\.1')|$(printf '%s' "${BANNER_FIERRO}" | grep -c 'kill -9')|$(printf '%s' "${BANNER_FIERRO}" | grep -c 'THIS IS GATE EVIDENCE')" "the IRON banner does not say it is not evidence, nor speak of three directories on loopback, nor of a cut with kill -9, and it does say what it is"
 roja 17bb "1|1|1|0" "$(printf '%s' "${BANNER_ENSAYO}" | grep -c 'NOT gate evidence')|$(printf '%s' "${BANNER_ENSAYO}" | grep -c '127\.0\.0\.1')|$(printf '%s' "${BANNER_ENSAYO}" | grep -c 'kill -9')|$(printf '%s' "${BANNER_ENSAYO}" | grep -c 'THIS IS GATE EVIDENCE')" "and the REHEARSAL one still says exactly what it said, word for word: the new branch did not knock out the declaration the rehearsal has to make"
-# THE QUESTION IS ONE OF PRESENCE, NOT OF COUNT, and the first version counted. It
-# asked for ONE occurrence of sysrq-trigger and the banner names it TWICE, in the
-# cut and in the reading of 2026-09-07: the row came out red on an expectation of
-# mine, not on the object. Counting occurrences of a phrase inside PROSE is a
-# figure that moves whenever a paragraph is rewritten, and then the bench turns
-# red while nothing is broken. What this row wants to know is whether the phrase IS THERE.
+# Whether the text is there, and not how many times.
 fila 17bc "yes|yes" "$([[ ${BANNER_FIERRO} == *'sysrq-trigger'* ]] && echo yes || echo no)|$([[ ${BANNER_FIERRO} == *'caching: ReadWrite'* ]] && echo yes || echo no)" "and the iron one carries its real cut and the boundary of the host cache, which is the exclusion the design hangs on this banner"
 
 # The verdicts that only a run on the hosts gives are the ones of its list that
@@ -870,10 +651,7 @@ for v in ${LISTA_HOSTS}; do
 done
 roja 17bi "yes||" "$([ "${SOLO_HOSTS}" -gt 0 ] && echo yes || echo no)|${SIN_NOMBRAR}|${SIN_DECIR}" "the text of the rehearsal names the verdicts that only a run on the hosts gives, and its phases report them as not run"
 
-# ---- B1, the other half: the closing line ------------------------------------
-#
-# It is the LAST line of the log, the one that gets cited, and it said "all
-# rehearsal checks passed" over the only run that cannot be repeated.
+# ---- the last line of the run ----
 GUARDA_FIERRO="${ES_FIERRO}"; GUARDA_EXPECTED="${EXPECTED}"; GUARDA_VERDICTS="${VERDICTS}"
 GUARDA_COMPLETED="${COMPLETED}"; GUARDA_STARTED="${RUN_STARTED}"
 EXPECTED="P2.build"; VERDICTS=" P2.build=pass "; COMPLETED=1; RUN_STARTED=1
@@ -884,47 +662,34 @@ roja 17be "1" "$(printf '%s' "${CIERRE_ENSAYO}" | grep -c 'all rehearsal checks 
 ES_FIERRO="${GUARDA_FIERRO}"; EXPECTED="${GUARDA_EXPECTED}"; VERDICTS="${GUARDA_VERDICTS}"
 COMPLETED="${GUARDA_COMPLETED}"; RUN_STARTED="${GUARDA_STARTED}"
 
-# ---- B2: the mutant's client runs on the host and not on this laptop ---------
+# ---- the client of the mutant runs on host 1 ----
 #
-# It ran here, with the darwin binary and bound to a private address of the fleet
-# that this machine does not have. It is the same defect section 10.16 declares
-# closed for client_op, and to client_op it was indeed applied. Without this, the
-# forty attempts all failed and the whole red arm never got to measure.
+# -listen takes the address of that host, and this machine does not have it.
 CUERPO_RED_FIERRO="$(awk '/^phase_red_fierro\(\) \{/,/^\}$/' "${GATE_DIR}/p2.sh")"
 fila 17bf "yes|no" "$([[ ${CUERPO_RED_FIERRO} == *'run_on 1 "cd naylamp'* ]] && echo yes || echo no)|$([[ ${CUERPO_RED_FIERRO} == *'"${BIN}" client -listen'* ]] && echo yes || echo no)" "the client of the mutant goes through run_on to host 1, like client_op, and the local binary is no longer invoked against an address this machine does not have"
 roja 17bg "yes" "$([[ ${CUERPO_RED_FIERRO} == *'__RC__=0)'* ]] && echo yes || echo no)" "and it reads its status from the LAST whole line and not from a substring, which is the same guard as in client_op: a status channel that the payload can falsify is not a status channel"
 
-# ---- B5b: the canary syncs its file and its directory, not the machine -------
+# ---- the canary syncs its file and its folder, and not the whole machine ----
 #
-# `sync` is GLOBAL and flushed the host's whole dirty page cache, raft log included,
-# so at the instant of the cut everything acked was on the platter, barrier or not.
-# It is the most expensive finding: the GREEN path that measured nothing.
+# A plain `sync` would write the Raft log too, and the check would pass with or
+# without the fsync of the engine.
 CUERPO_TESTIGO="$(awk '/^testigo_siembra\(\) \{/,/^\}$/' "${GATE_DIR}/p2.sh")"
 roja 17bh "no|yes|yes" "$([[ ${CUERPO_TESTIGO}$'\n' == *'&& sync'$'\n'* || ${CUERPO_TESTIGO}$'\n' == *'; sync'$'\n'* ]] && echo yes || echo no)|$([[ ${CUERPO_TESTIGO} == *'os'[!$'\n']'fsync(f)'* ]] && echo yes || echo no)|$([[ ${CUERPO_TESTIGO} == *'os'[!$'\n']'fsync(h)'* ]] && echo yes || echo no)" "the canary no longer does a GLOBAL sync, and it syncs the file AND its directory: a global sync inside a durability gate is the instrument cancelling what it measures"
 
-# ---- 17ca to 17cf: B5a, THE IN-FLIGHT WRITES AT THE INSTANT OF THE CUT -------
+# ---- 17ca to 17cf: the writes at the moment of the cut ----
 #
-# THE DECISION BELONGS TO WHOEVER COMMISSIONS IT, and it says why: the property is "ack implies
-# durable", and without in-flight writes the ack half is never exercised, because
-# the mutant only loses something if the cut falls BETWEEN the ack and the barrier.
-# The load closed before the cut, so that window did not exist.
-#
-# AND THESE ROWS FIRE THE REAL FUNCTION, not its text. `escritor_en_vuelo`
-# runs against this bench's fake fleet, with a fake naylampd that can be
-# made to answer 0 or non-zero at will. It is as close to the object as one can be
-# without turning three machines on.
+# They run escritor_en_vuelo against the stub hosts, with a stand-in for
+# naylampd that answers 0 or not as the row needs.
 GUARDA_OUTDIR="${OUT_DIR}"; GUARDA_OUT="${OUT_LOCAL}"; GUARDA_FIERRO="${ES_FIERRO}"
 GUARDA_MANIFEST="${MANIFEST}"
 OUT_LOCAL="${BANCO}/vuelo"; rm -rf -- "${OUT_LOCAL}"; mkdir -p "${OUT_LOCAL}"
 MANIFEST="${OUT_LOCAL}/manifest.txt"; : > "${MANIFEST}"
 ES_FIERRO=1
-# The bound is lowered so the row costs seconds and not minutes: what is measured is
-# the SHAPE of what it writes, and that does not depend on how often it does it.
+# A lower limit, so that each row takes seconds.
 GUARDA_VUELO_MAX="${EN_VUELO_MAX}"; EN_VUELO_MAX=6
 
-# THE FAKE naylampd, which is what lets both sides be fired: it answers 0
-# while the signal file exists, and non-zero as soon as it is removed. It is
-# the cut, seen from the client: the connection stops giving acks.
+# The stand-in for naylampd. It answers 0 while a file exists, and fails once it
+# is removed, which is what the client sees of a cut.
 cat > "${BANCO}/casa/1/naylamp/bin/naylampd" <<'FALSO'
 #!/bin/sh
 [ -e "${BANCO_ESTADO}/1.acepta" ] || exit 7
@@ -938,7 +703,7 @@ fila 17ca "6|0" "$(grep -c ' confirmed$' "${MANIFEST}")|$(grep -c ' uncertain$' 
 fila 17cb "6|0" "$(grep -c '^ack ' "${OUT_LOCAL}/en-vuelo.txt")|$(grep -c '^sin-ack ' "${OUT_LOCAL}/en-vuelo.txt")" "and each one is dated in the raw file of the boundary, which is what shows at what INSTANT the manifest closed"
 fila 17cc "1|1" "$(grep -c 'last ack:' "${OUT_LOCAL}/en-vuelo-frontera.txt")|$(grep -c '^acks:' "${OUT_LOCAL}/en-vuelo-frontera.txt")" "and the boundary is written in the ARTIFACT and not only on the console, because it is what gets cited when the console is gone"
 
-# THE CUT, seen from the client: the connection stops giving acks halfway.
+# The cut, as the client sees it: half way, nothing answers any more.
 : > "${MANIFEST}"; rm -f -- "${OUT_LOCAL}/en-vuelo.txt"
 EN_VUELO_MAX=6
 cat > "${BANCO}/casa/1/naylamp/bin/naylampd" <<'FALSO'
@@ -961,39 +726,23 @@ rm -f -- "${BANCO}/estado/1.acepta" "${BANCO}/estado/1.cuenta"
 rm -rf -- "${BANCO}/vuelo"
 OUT_DIR="${GUARDA_OUTDIR}"; OUT_LOCAL="${GUARDA_OUT}"; ES_FIERRO="${GUARDA_FIERRO}"; MANIFEST="${GUARDA_MANIFEST}"
 
-# ---- 17da to 17dd: B3 and B4, what the HOT half of the preflight has to do
+# ---- 17da to 17dd: the steps that p2-preflight.sh needs ----
 #
-# THESE FOUR ARE READ FROM THE TEXT OF THE FUNCTION AND ARE NOT FIRED, and that is
-# said out loud and not disguised. `caliente()` of gate/p2-preflight.sh REQUIRES
-# three machines turned on: there is no way to run it here without turning them on, which
-# is just what this bench exists not to do. What can be done is to require that the
-# steps ARE there, and the sweep's mutants remove them one by one to check that
-# these rows fall. It is weaker than firing the function and stronger than looking
-# at nothing, and which of the two it is is written here, not left to be assumed.
-#
-# WHAT THEIR ABSENCE COST, measured against the script: `P2.pre.identity`
-# on iron compares the fingerprint of the hosts' binary BYTE BY BYTE with the one
-# the run has just cross-compiled, so without a fresh deployment it never matches;
-# the TLS material lasts 24 h, so the hosts' is expired and the fleet picks no
-# leader; and a single old entry in naylamp/data comes out a GHOST in the THREE cold
-# copies and turns P2.recover.faithful red looking like a PROPERTY red, which
-# is the red that is never re-run.
+# These read the text of caliente() and do not run it, because it needs the
+# three machines. They check that its steps are there: it deploys again, because
+# the binary of the hosts is compared byte for byte; it waits for a leader; it
+# clears the data, because an old entry would read as one nobody wrote; and it
+# checks the permission for sysrq.
 CUERPO_CALIENTE="$(awk '/^caliente\(\) \{/,/^\}$/' "${GATE_DIR}/p2-preflight.sh")"
 fila 17da "yes|yes" "$([[ ${CUERPO_CALIENTE} == *'"${GATE_DIR}/deploy'[!$'\n']'sh"'* ]] && echo yes || echo no)|$([[ ${CUERPO_CALIENTE} == *'"${GATE_DIR}/cluster'[!$'\n']'sh" start'* ]] && echo yes || echo no)" "the hot half DEPLOYS the binary and the certificates and BRINGS UP the fleet, which is what the header of gate/p2.sh had been claiming it did without doing it"
 roja 17db "yes|yes|yes" "$([[ ${CUERPO_CALIENTE} == *'LITERAL_LIDER='* ]] && echo yes || echo no)|$([[ ${CUERPO_CALIENTE} == *'quien='* ]] && echo yes || echo no)|$(LIT=; IFS=$'\n'; set -f; for _l in ${CUERPO_CALIENTE}; do if [[ ${_l} == *"LITERAL_LIDER='"*"'"* ]]; then _l=${_l%"'"*}; _l=${_l##*"LITERAL_LIDER='"}; LIT=${_l%%"'"*}; break; fi; done; unset IFS; set +f; [ -n "${LIT}" ] && grep -rqF "${LIT}" "${GATE_DIR}/../engine" && echo yes || echo no)" "and it does not settle for the daemons starting: it requires that they ELECT A LEADER, and the third column CHECKS THE LITERAL AGAINST engine/ instead of against the text of the gate itself. Until the fourth round it expected 'became leader', which does not exist in the engine: the daemon writes role=leader, the case pattern never matched, and the step closed with a call to mal naming expired TLS material on a healthy fleet. Asking whether the phrase is in the gate only checks that the gate quotes itself"
 fila 17dc "yes|yes|yes" "$([[ ${CUERPO_CALIENTE} == *'rm -rf data logs data-mutante'* ]] && echo yes || echo no)|$([[ ${CUERPO_CALIENTE} == *'EMPTY on the three, checked'* ]] && echo yes || echo no)|$([[ ${CUERPO_CALIENTE} == *'naylamp/data-mutante -mindepth 1'* ]] && echo yes || echo no)" "naylamp/data, naylamp/logs and naylamp/data-mutante are measured, cleaned and MEASURED again: it is a precondition and not a tolerance, and the mutant directory was left out until a reader brought it in, with the same reasoning applying to it in full: an old id 7 in there makes the red arm publish that the mutant without a barrier lost nothing"
 roja 17dd "yes|yes" "$([[ ${CUERPO_CALIENTE} == *'sudo -n test -w /proc/sysrq-trigger'* ]] && echo yes || echo no)|$([[ ${CUERPO_CALIENTE} == *'os'[!$'\n']'fsync(os'[!$'\n']'open'* ]] && echo yes || echo no)" "and the two things the cut depends on, which corta_en cannot see because it discards its own status on purpose, are exercised BEFORE the cut: that sudo does not ask for a password, and that python3 can fsync a directory"
 
-# ---- 17ea to 17ef: WHAT THE EXTERNAL READER'S SECOND PASS FOUND ---------------
+# ---- 17ea to 17ef: what reads the manifest ----
 #
-# ROWS 17ca TO 17cf LET THREE DEFECTS THROUGH, and the reader
-# said why with a phrase this very file had just written about the
-# banner: **they tested the piece and not the circuit**. They counted `confirmed`
-# and `uncertain` lines in the manifest and stopped there. None of them put that
-# manifest into the python that builds `live-ids.txt`, which is one of the TWO
-# consumers of the manifest and the only one this script controls. Had they done
-# so, 17cd, which expects two confirmed and three uncertain, would have exposed
-# at once that the three `uncertain` entered the live set and turned the run red.
+# These give the manifest to the code that makes live-ids.txt, taken from p2.sh
+# by its text. An uncertain id must not be asked for after the cut.
 LIVEIDS="${BANCO}/live-ids.py"
 awk '/^\t\/usr\/bin\/python3 - "\$\{MANIFEST\}" > "\$\{OUT_LOCAL\}\/live-ids.txt" <<.PY.$/{f=1;next} f&&/^PY$/{exit} f{print}' "${GATE_DIR}/p2.sh" > "${LIVEIDS}"
 fila 17ea "yes" "$([ -s "${LIVEIDS}" ] && echo yes || echo no)" "the builder of the live set is extracted from gate/p2.sh and not copied here: if it changes shape, this extraction comes out empty and the bench says so instead of testing thin air"
@@ -1003,14 +752,14 @@ printf 'put 1 1,0,0,0,0,0,0,0 confirmed\nput 100 0,0,1,0,0,1,1,0 uncertain\nput 
 VIVOS="$(/usr/bin/python3 "${LIVEIDS}" "${MAN_PRUEBA}" | tr '\n' ' ')"
 roja 17eb "2 " "${VIVOS}" "an UNCERTAIN id does not enter the live set, one without a marker DOES, and a del removes its own: without this line, every send that did not come back with an ack was required to be present, which it could not be, because it was sent to three machines that were already dead, and the run came out RED saying the engine lost an acked write"
 
-# THE IN-FLIGHT RANGE, measured against vec_for and not asserted
+# The range of ids of the writer, compared with vec_for
 roja 17ec "0 0" "$(comprueba_rango_en_vuelo)" "no vector of the in-flight range matches one from the workload or is the zero vector: vec_for depends only on id mod 256, so the old range gave the ZERO vector at 512 and thirty collisions with the workload, which is the defect of section 10.9 reopened"
 GUARDA_DESDE="${ID_EN_VUELO_DESDE}"; GUARDA_MAXV="${EN_VUELO_MAX}"
 ID_EN_VUELO_DESDE=500; EN_VUELO_MAX=200
 roja 17ed "30 1" "$(comprueba_rango_en_vuelo)" "and with the old range the guard BITES, and says how many: thirty collisions, one for each id of the workload, and one zero vector. Without this half, the row above would pass with a guard that always said zero"
 ID_EN_VUELO_DESDE="${GUARDA_DESDE}"; EN_VUELO_MAX="${GUARDA_MAXV}"
 
-# WHAT WAS SENT AND NOT ACKED IS FOLDED IN, even if the writer died
+# What was sent and not acknowledged is added, even if the writer died
 GUARDA_OUT2="${OUT_LOCAL}"; GUARDA_MAN2="${MANIFEST}"
 OUT_LOCAL="${BANCO}/pliegue"; rm -rf -- "${OUT_LOCAL}"; mkdir -p "${OUT_LOCAL}"
 MANIFEST="${OUT_LOCAL}/manifest.txt"
@@ -1023,32 +772,18 @@ roja 17ef "1|2" "$(grep -c ' confirmed$' "${MANIFEST}")|$(grep -c ' uncertain$' 
 OUT_LOCAL="${GUARDA_OUT2}"; MANIFEST="${GUARDA_MAN2}"
 rm -rf -- "${BANCO}/pliegue"
 
-# NO BARE wait behind a cut, in EITHER of the two phases
+# No `wait` without arguments after a cut, in either phase
 CUERPO_CUT_FIERRO="$(awk '/^phase_cut_fierro\(\) \{/,/^\}$/' "${GATE_DIR}/p2.sh")"
 CUERPO_RED_FIERRO2="$(awk '/^phase_red_fierro\(\) \{/,/^\}$/' "${GATE_DIR}/p2.sh")"
 roja 17eg "yes|yes" "$([[ ${CUERPO_CUT_FIERRO} == *'wait ${pids_corte}'* ]] && echo yes || echo no)|$([[ ${CUERPO_RED_FIERRO2} == *'wait ${pids_corte_rojo}'* ]] && echo yes || echo no)" "neither of the two phases that cut waits with a BARE wait: a wait with no arguments waits for EVERYTHING in the background, and with the in-flight writer still running there, it would have taken the instant of the cut thirty seconds late, against a bound of five, setting the verdicts to none without saying why"
 
-# THE VERDICT THAT WAS MISSING, and the iron list names it
+# P2.cut.envuelo is among the verdicts a run on the hosts expects
 roja 17eh "yes|yes" "$(grep -q 'P2.cut.envuelo' "${GATE_DIR}/p2.sh" && echo yes || echo no)|$([ "$(grep -c '^[[:space:]]*EXPECTED=.*P2\.pre\.sysrq.*P2\.cut\.envuelo' "${GATE_DIR}/p2.sh")" -ge 1 ] && echo yes || echo no)" "there is a verdict that depends on there HAVING BEEN at least one in-flight ack, and the iron list names it: without it, a writer that acked nothing left the property just as unmeasured as before the fix, and nothing said so"
 
-# AND THE UPPER HALF IS WRITTEN WITHOUT A PIPE AND WITHOUT ESCAPES, which is what
-# makes it immune to the TWO classes of environment dependence this pass found. The
-# first is the one of the escapes, which is the one that brought it down. The second
-# was measured on review and had not come out yet: with `set -o pipefail`,
-# a pipe that ends in `grep -q` returns 141 when the upstream one writes more than
-# fits in the pipe and the downstream one exits on the first match. Measured here:
-# a pipe with 200,000 lines and `grep -q` gives rc=141 with the match inside, so it
-# would have printed "no" with the fact right in front of it. The row below has an
-# output of two lines and does not reach that window, but the form without a pipe
-# takes it out of the two classes at once and not only of the one that already bit.
-
-# ---- 17fa to 17fd: THE CIRCUIT AND NOT THE PIECE, FOR THE THIRD TIME ----------
+# ---- 17fa to 17fd: the writer and its verdict ----
 #
-# The sweep caught me at the same thing again: 17ec calls `comprueba_rango_en_vuelo`
-# DIRECTLY, so it proves that the guard knows how to count and not that the writer
-# RUNS it; and the in-flight verdict lived inside a phase that needs three
-# machines, so forcing it green by brute force did not take down anything. The two ways out
-# are the same one: call the circuit.
+# They call escritor_en_vuelo and veredicto_en_vuelo, and not only the
+# functions those use.
 GUARDA_OUT3="${OUT_LOCAL}"; GUARDA_MAN3="${MANIFEST}"; GUARDA_FIERRO3="${ES_FIERRO}"
 GUARDA_DESDE3="${ID_EN_VUELO_DESDE}"; GUARDA_MAX3="${EN_VUELO_MAX}"
 OUT_LOCAL="${BANCO}/circuito"; rm -rf -- "${OUT_LOCAL}"; mkdir -p "${OUT_LOCAL}"
@@ -1062,18 +797,19 @@ exit 0
 FALSO
 chmod +x "${BANCO}/casa/1/naylamp/bin/naylampd"
 
-# 17fa: with a range that collides, the WRITER refuses and does not write a single line
+# 17fa: with a range that repeats a vector the writer refuses, and
+# writes no line
 ID_EN_VUELO_DESDE=500; EN_VUELO_MAX=200
 SALIDA_17FA="$(escritor_en_vuelo 2>&1)"
 roja 17fa "1|0" "$(printf '%s' "${SALIDA_17FA}" | grep -c 'refusing to write in flight')|$(grep -c . "${MANIFEST}")" "with a range that collides, the WRITER refuses before sending anything and the manifest stays empty: the guard row on its own proved that the guard knows how to count, not that anybody looks at it"
 
-# 17fb: and with the good range it writes
+# 17fb: with the good range it writes
 ID_EN_VUELO_DESDE="${GUARDA_DESDE3}"; EN_VUELO_MAX=4
 : > "${MANIFEST}"
 escritor_en_vuelo >/dev/null 2>&1
 fila 17fb "4" "$(grep -c ' confirmed$' "${MANIFEST}")" "and with the good range it writes, which is the half without which the one above would pass with a writer that never wrote"
 
-# 17fc and 17fd: the in-flight verdict, from both sides
+# 17fc and 17fd: the verdict, with acknowledged writes and without them
 CHECK_FAILED=0; VERDICTS=" "
 veredicto_en_vuelo
 fila 17fc "pass" "$(verdict_of P2.cut.envuelo)" "with in-flight acks, P2.cut.envuelo passes"
@@ -1088,33 +824,23 @@ rm -f -- "${BANCO}/estado/1.acepta"; rm -rf -- "${BANCO}/circuito"
 OUT_LOCAL="${GUARDA_OUT3}"; MANIFEST="${GUARDA_MAN3}"; ES_FIERRO="${GUARDA_FIERRO3}"
 CHECK_FAILED=0
 
-# ---- 17ga to 17gf: WHAT THE THIRD ROUND OF THE EXTERNAL READER FOUND ----------
+# ---- 17ga to 17gf ----
 #
-# AND THE FIRST OF THEM IS THE FIFTH TIME THIS HOUSE COMMITS THE SAME DEFECT IN
-# A SINGLE SESSION: `veredicto_en_vuelo` opened a `begin_check` INSIDE the block
-# opened by `P2.cut.fired`, and `begin_check` sets `CHECK_FAILED` to zero. It erased
-# all its FAILs: that of the node that did not arm its canary, that of the one that NEVER stopped
-# answering ssh -that is, it was NOT cut- and that of the missing boundary, which was
-# dead code from the day it was born. And what hid it was, once again, that the
-# bench row called the function ALONE, where it works. **Calling the piece is
-# exactly what hides the fact that the circuit is broken.**
+# 17ga: veredicto_en_vuelo is called after `end_check P2.cut.fired`. It opens a
+# check of its own, and begin_check clears the flag of failures, so inside the
+# other check it would erase them.
 CUERPO_VEREDICTO="$(awk '/^veredicto_en_vuelo\(\) \{/,/^\}$/' "${GATE_DIR}/p2.sh")"
 CUERPO_CUT2="$(awk '/^phase_cut_fierro\(\) \{/,/^\}$/' "${GATE_DIR}/p2.sh")"
 POS_END="$(printf '%s\n' "${CUERPO_CUT2}" | grep -n 'end_check P2.cut.fired' | tail -1 | cut -d: -f1)"
 POS_VER="$(printf '%s\n' "${CUERPO_CUT2}" | grep -n '^	veredicto_en_vuelo$' | tail -1 | cut -d: -f1)"
 roja 17ga "yes" "$([ -n "${POS_END}" ] && [ -n "${POS_VER}" ] && [ "${POS_VER}" -gt "${POS_END}" ] && echo yes || echo no)" "veredicto_en_vuelo is called AFTER the last end_check of P2.cut.fired and not inside its block: begin_check sets CHECK_FAILED to zero, so, called inside, it erased the FAILs of the phase and P2.cut.fired could record PASS with its own FAILs printed above it"
 
-# THE CIRCUIT AND NOT THE PIECE: the whole phase is set up in miniature, with a FAIL
-# accumulated before it, and it is demanded that it survive the call.
+# 17gb: the same with a failure recorded before the call, which has to stay.
 GUARDA_CF="${CHECK_FAILED}"; GUARDA_V="${VERDICTS}"; GUARDA_OUT4="${OUT_LOCAL}"
 OUT_LOCAL="${BANCO}/veredicto"; rm -rf -- "${OUT_LOCAL}"; mkdir -p "${OUT_LOCAL}"
 printf 'ack 100 2026-09-09T00:00:00Z\n' > "${OUT_LOCAL}/en-vuelo.txt"
-# THE SEQUENCE OF THE PHASE IS SET UP AND NOT THE STATE ON ITS OWN, and the first version of
-# this row looked at `CHECK_FAILED` AFTER the call, which is an impossible
-# expectation: `veredicto_en_vuelo` opens its OWN block, so that counter is no longer
-# the caller's. What has to be measured is the VERDICT: that P2.cut.fired
-# comes out `fail` with the call behind it. It is the same lesson once more, and this time
-# committed while writing the row that watches it.
+# What is looked at is the verdict of P2.cut.fired and not the flag, which by
+# then belongs to the second check.
 VERDICTS=" "; begin_check
 fail "P2.cut.fired: a fake FAIL, to see whether it survives" >/dev/null 2>&1
 end_check P2.cut.fired
@@ -1122,7 +848,7 @@ veredicto_en_vuelo >/dev/null 2>&1
 roja 17gb "fail|pass" "$(verdict_of P2.cut.fired)|$(verdict_of P2.cut.envuelo)" "in the sequence of the phase, the verdict of P2.cut.fired stays at FAIL and that of P2.cut.envuelo at pass: they are two blocks and not one, and with the call inside, the first came out pass with its own FAILs printed above it"
 OUT_LOCAL="${GUARDA_OUT4}"; CHECK_FAILED="${GUARDA_CF}"; VERDICTS="${GUARDA_V}"
 
-# B2: the count of entries, measured for real over EMPTY directories
+# 17gc to 17ge: how the entries of a folder are counted when it is empty
 mkdir -p "${BANCO}/vacios/data" "${BANCO}/vacios/logs" "${BANCO}/vacios/data-mutante"
 roja 17gc "3|0" "$(cd "${BANCO}/vacios" && ls -A data logs data-mutante 2>/dev/null | grep -c .)|$(cd "${BANCO}/vacios" && find data logs data-mutante -mindepth 1 2>/dev/null | grep -c .)" "on THREE EMPTY directories, ls -A with several operands gives THREE because of its headers and find -mindepth 1 gives ZERO: with the first, the precondition of the preflight failed on a spotless host, always, with the most expensive message of the design"
 printf 'x\n' > "${BANCO}/vacios/data/algo"
@@ -1130,23 +856,14 @@ fila 17gd "1" "$(cd "${BANCO}/vacios" && find data logs data-mutante -mindepth 1
 rm -rf -- "${BANCO}/vacios"
 roja 17ge "yes|no" "$([[ ${CUERPO_CALIENTE} == *'find naylamp/data naylamp/logs naylamp/data-mutante -mindepth 1'* ]] && echo yes || echo no)|$([[ ${CUERPO_CALIENTE} == *'ls -A naylamp/data naylamp/logs'* ]] && echo yes || echo no)" "and the preflight counts with find and no longer with ls -A"
 
-# B3: the leader is asked of all THREE and with a bound
+# 17gf: the leader is asked of the three hosts, up to a limit
 roja 17gf "yes|yes" "$([[ ${CUERPO_CALIENTE} == *'for h in "${hosts[@]}"'* ]] && { _k=; IFS=$'\n'; set -f; for _l in ${CUERPO_CALIENTE}; do [[ ${_l} == *'and host '*' wrote it with'* ]] && { _k=1; break; }; done; unset IFS; set +f; [[ -n ${_k} ]]; } && echo yes || echo no)|$([[ ${CUERPO_CALIENTE} == *'NOT elected a leader in 20 s, asking all THREE'* ]] && echo yes || echo no)" "all THREE are asked for the leader, and with a bound: only the node that WINS writes that line, so asking only host 1 gave a red that names the wrong cause two times out of three, on a healthy fleet with all three powered on"
 
-# ---- 17ha and 17hb: THE TWO SITES THE NEW GUARD UNCOVERED --------------------
+# ---- 17ha and 17hb: al_salir, whole ----
 #
-# `gate/sitio-test.sh` enters today with the predicate of the class that bit FIVE
-# times in one day, and its first run found more than the census by hand
-# had seen: `seal_artifact`, `completa_el_sello`, `retira_running`,
-# `emit_final_verdict` and `pliega_en_vuelo_sin_ack` have their BARE site inside
-# `al_salir`, and **no row ran `al_salir`**. It is exactly where the
-# mutant that removes the `kill` of the in-flight writer came out SILENT.
-#
-# THE ROW RUNS THE WHOLE TRAP, in a subshell because `al_salir` ends in
-# `exit`, and looks at what it leaves: the sealed artifact, the seal FINISHED with its
-# `closed:`, and the marker removed. With that, a
-# change in the ORDER of those calls -which is the only thing the site decides-
-# falls here and not in the first iron run.
+# Several functions are called only from the exit trap, so the row runs all of
+# it, in a subshell because it ends with exit. It looks at what is left: the
+# seal with its line `closed:`, no marker, and the order in which it was done.
 GUARDA_OUT5="${OUT_LOCAL}"; GUARDA_MAN5="${MANIFEST}"; GUARDA_FIERRO5="${ES_FIERRO}"
 GUARDA_RUN5="${RUN_STARTED}"; GUARDA_EMIT5="${EMITIDO}"; GUARDA_V5="${VERDICTS}"
 GUARDA_EXP5="${EXPECTED}"; GUARDA_RID5="${RUN_ID}"; GUARDA_OD5="${OUT_DIR}"
@@ -1160,10 +877,8 @@ ES_FIERRO=1; RUN_STARTED=1; EMITIDO=1; SELLO_ESCRITO_AQUI=0
 EXPECTED="P2.build"; VERDICTS=" P2.build=pass "
 SUBCOMANDO=all; ARRANCO_A="2026-09-09T00:00:00Z"
 escribe_running
-# A FAKE IN-FLIGHT WRITER, so that the trap can be required to KILL it. The
-# sweep asked for it: taking the kill away from al_salir, this row stayed green because
-# it looked at what the trap LEAVES and not at what the trap STOPS. A process that survives
-# the trap keeps writing to the manifest behind the seal.
+# A process that stands for the writer. The trap has to stop it, or it would go
+# on adding lines to the manifest after the seal.
 sleep 120 &
 PID_EN_VUELO=$!
 SALIDA_TRAMPA="$( al_salir 2>&1 )"
@@ -1177,38 +892,22 @@ MANIFEST="${GUARDA_MAN5}"; ES_FIERRO="${GUARDA_FIERRO5}"; RUN_STARTED="${GUARDA_
 EMITIDO="${GUARDA_EMIT5}"; VERDICTS="${GUARDA_V5}"; EXPECTED="${GUARDA_EXP5}"
 SELLO_ESCRITO_AQUI=1; CHECK_FAILED=0
 
-# ---- 17hc: THE DISPATCH BY ES_FIERRO, which is the site of the three iron phases
-#
-# `phase_hygiene`, `phase_cut` and `phase_red` do nothing but choose a branch by
-# `ES_FIERRO`, and that choice is their only content. The rows that run
-# `phase_hygiene_fierro` test the phase; this one tests that it is reached.
+# ---- 17hc: ES_FIERRO chooses the phase for the hosts ----
 GUARDA_FIERRO6="${ES_FIERRO}"
 ES_FIERRO=1
 DESPACHO="$( set +e; phase_hygiene 2>&1 )"
 ES_FIERRO="${GUARDA_FIERRO6}"
-# IT ASKS FOR A PHRASE THAT ONLY ONE OF THE TWO BRANCHES PRINTS, and by presence
-# and not by count: counting appearances inside the output of a phase is a figure
-# that moves every time someone adds a line, and then the bench turns
-# red while nothing is broken. It is the third time today that I have corrected it in the same direction.
+# It looks for a phrase that only one of the two forms prints.
 roja 17hc "yes|no" "$([[ ${DESPACHO} == *'sane fleet is at'* ]] && echo yes || echo no)|$([[ ${DESPACHO} == *'is still running'* ]] && echo yes || echo no)" "with ES_FIERRO=1, phase_hygiene DISPATCHES to its iron branch and does not run the rehearsal one: it is the same circuit as the one in the banner, and the three iron phases depend on it"
 CHECK_FAILED=0
 
-# ---- 17ia and 17ib: THE CUT PHASE, RUN WHOLE ---------------------------------
+# ---- 17ia and 17ib: the cut, whole ----
 #
-# THE GUARD `gate/sitio-test.sh` LEFT THESE THREE EXPOSED and they could not be
-# declared: `escritor_en_vuelo`, `pliega_en_vuelo_sin_ack` and `veredicto_en_vuelo`
-# have their only BARE site inside `phase_cut_fierro`, and that site decides
-# what none of their rows can see: in what ORDER they are called, whether the writer
-# starts before the cut, whether the `wait` waits only for the cuts, and whether the verdict
-# stays outside the block of `P2.cut.fired`. It is where the mutant that removes the wait
-# for the first ack came out SILENT.
-#
-# THE PHASE IS RUN FOR REAL, with the cut SIMULATED over the fake fleet, and
-# that costs SECONDS instead of the cost of letting its two waits run out, which is on
-# the ORDER OF MINUTES and is the reason for simulating it. The clock with its three axes is in
-# ../corridas/naylamp-cifras-20260915T1659Z.txt. A helper in the background does what the cut would do: it marks the
-# three hosts dead, changes their boot id, leaves the canary at its seed, and gives them
-# back. None of this powers on anything: the three hosts are directories.
+# phase_cut_fierro runs against the stub hosts, because its order cannot be seen
+# from its parts: the writer starts before the cut, the wait is only for the
+# cuts, and the verdict of the writer goes outside the other check. A helper in
+# the background plays the cut: it marks the three hosts as down, changes their
+# boot ids, leaves the canary at its first size and brings them back.
 GUARDA_OUT7="${OUT_LOCAL}"; GUARDA_MAN7="${MANIFEST}"; GUARDA_FIERRO7="${ES_FIERRO}"
 GUARDA_V7="${VERDICTS}"; GUARDA_CF7="${CHECK_FAILED}"; GUARDA_MAXV7="${EN_VUELO_MAX}"
 OUT_LOCAL="${BANCO}/fasecorte"; rm -rf -- "${OUT_LOCAL}"; mkdir -p "${OUT_LOCAL}"
@@ -1222,23 +921,13 @@ exit 0
 FALSO
 chmod +x "${BANCO}/casa/1/naylamp/bin/naylampd"
 
-# AND NODE 2 CANNOT ARM, on purpose and in this same run. The ssh stub
-# denies it the ONLY trip that does a `>>` over the canary, that is, the arming, and
-# lets the seeding through. The first version of this line put the canary as
-# a DIRECTORY and that was no good: it breaks the SEEDING, which goes earlier and has its own
-# early exit, so the phase went away without ever reaching the arming and the three
-# columns came out as no for the wrong reason. It is one of the two causes that the
-# phase's comment names -an ssh cut off or a full disk- and until now
-# no row exercised it: `testigo_arma` was tested ALONE, in rows 22 to 25,
-# and the SITE where its failure has to be noted per node was not walked by anybody.
-# That hole let a defect in on 2026-09-09, in the very fix
-# that parallelised the arming: by taking the call out of the condition of an `if` it lost
-# the errexit exemption, and with one arm that failed the gate died whole instead of
-# noting the node and going on. With this line in place, that version does not reach the end.
+# Node 2 cannot arm its canary in this run, which is what a full disk or a cut
+# ssh gives. The stub refuses only the trip that adds to the file. The phase has
+# to note the node and go on.
 : > "${BANCO_ESTADO}/2.no-arma"
 
-# The helper that plays the cut. The numbers are short on purpose: what this
-# row measures is the TRAVERSAL of the phase, not how long a VM takes to come back.
+# The helper that plays the cut. Its times are short, because the row looks at
+# the order and not at how long a machine takes to come back.
 (
 	sleep 3
 	for n in 1 2 3; do : > "${BANCO_ESTADO}/${n}.muerto"; done
@@ -1250,152 +939,55 @@ chmod +x "${BANCO}/casa/1/naylamp/bin/naylampd"
 	done
 ) &
 AYUDANTE=$!
-# AND THE CALL GOES IN THROUGH `phase_cut` AND NOT THROUGH `phase_cut_fierro`, which is ONE
-# word and covers a whole site. Until the fourth round this line called the
-# iron branch DIRECTLY, and then the DISPATCH BY ES_FIERRO that is in
-# `phase_cut` was exercised by nobody: gate/sitio-test.sh had it DECLARED as
-# covered "by the dispatch row", and that row, 17hc, is the phase_hygiene one.
-# An exemption written with a false reason is worse than none, because it switches the
-# guard off at the exact site where it was needed. Going in through the dispatch the row
-# walks the same ground and also checks which branch it went to, and the declaration is superfluous.
-# AND IT IS NOT CAPTURED WITH `$( )`, which is a SUBSHELL and takes the verdicts with it. The
-# phase records in `VERDICTS`, which is a variable, and a command substitution runs
-# in a child process: when it closes, everything the phase wrote there is lost. It
-# was measured on 2026-09-09 by printing `VERDICTS` right behind the
-# capture, and what came out was the space it had been initialised with. What that
-# meant is worse than a lost verdict: the second half of 17ib
-# asked whether P2.cut.envuelo stayed at `pass` or at `none`, and `verdict_of` over
-# an empty variable returns `none` ALWAYS, by its default branch. Which means that
-# that column came out green whatever happened, in a row whose own comment
-# above explains that an assertion that admits both outcomes watches nothing.
-# It is redirected to a file and the phase runs in THIS shell, which is how the bench already
-# exercises phase_hygiene_fierro and al_salir.
+# The call goes through phase_cut, so that the choice of the form for the hosts
+# is part of the row. Its output goes to a file and it runs in this shell. In a
+# command substitution the verdicts would stay in the subshell.
 set +e
 phase_cut > "${BANCO}/fasecorte.salida" 2>&1
 set -e
 SALIDA_CORTE="$(cat "${BANCO}/fasecorte.salida")"
 wait "${AYUDANTE}" 2>/dev/null || true
-# THE ARMING DENIAL IS REMOVED HERE, and forgetting it turned row 25 red for three
-# minutes: that row arms node 2 for real to measure its size, and with the
-# flag in place it measured 4096 instead of 69632. A setup that is not undone is not
-# a setup, it is an environment change for everything that comes after.
+# Node 2 can arm again. Row 25 needs it.
 rm -f -- "${BANCO_ESTADO}/2.no-arma"
 rm -f -- "${BANCO}/estado/1.acepta"
 printf 'healthy binary, the same on all three\n' > "${BANCO}/casa/1/naylamp/bin/naylampd"
 
-# THE FOURTH HALF WAS ASKED FOR BY THE MUTANT SWEEP, not by me: taking away from the phase the
-# wait for the first ack, this row stayed green, because it looked at the writer
-# STARTING and not at the phase WAITING for it. Starting and waiting are two things, and the
-# one that decides whether there is a nearly zero-age in-flight population is the second.
-#
-# AND THE FIRST VERSION OF THIS HALF STILL DID NOT BITE, because it accepted the TWO branches
-# with an alternation: the mutant fell into the other one and passed. An assertion that admits
-# the two outcomes of the decision it watches watches nothing. In this setup the
-# writer DOES ack -six, measured- so the positive branch is demanded and only that one.
+# 17ia looks at the phase waiting for the first acknowledgement, and not only at
+# the writer starting.
 fila 17ia "yes|yes|yes|yes|no" "$([[ ${SALIDA_CORTE} == *'starting the in-flight writer'* ]] && echo yes || echo no)|$([[ ${SALIDA_CORTE} == *'has at least one acknowledged write'* ]] && echo yes || echo no)|$([[ ${SALIDA_CORTE} == *'cutting the THREE'* ]] && echo yes || echo no)|$([[ ${SALIDA_CORTE} == *'boot id after'* ]] && echo yes || echo no)|$([[ ${SALIDA_CORTE} == *'cutting nodes 1 and 2 with kill -9'* ]] && echo yes || echo no)" "phase_cut_fierro is walked WHOLE against the fake fleet, GOING IN THROUGH THE DISPATCH: it starts the in-flight writer, cuts, and gets as far as reading the boot ids back. It is the SITE of three functions this bench tests one by one, and nobody had exercised that site; the fifth column requires that with ES_FIERRO=1 the rehearsal branch, which cuts two nodes with kill -9 instead of three with sysrq, has not slipped in"
-# AND IT DOES NOT CARRY A `case` INSIDE THE SUBSTITUTION, which is clause 31 and the
-# second version of this line committed it: a `case` inside `$( )` is a syntax
-# error in the bash 3.2 of this machine, because the parser takes the `)` of the
-# pattern for the closing of the substitution. And it does not die: the error goes to stderr, the
-# substitution returns the loose text from behind the parenthesis, and the row came out
-# red showing half an `esac` as if it were a verdict.
-#
-# 17ib ASKS TWO THINGS THAT CAN GO WRONG, and the first version asked
-# one that could not: it compared the verdict against "different from none OR equal to
-# none", which is always true. A row that cannot fail is not a row.
+# There is no `case` inside `$( )`, which bash 3.2 cannot read. 17ib asks for
+# pass and not for one of two answers, because in this run the writer does get
+# acknowledgements.
 roja 17ib "yes|pass" "$([[ ${SALIDA_CORTE} == *'in flight:'* ]] && echo yes || echo no)|$(verdict_of P2.cut.envuelo)" "and in the same walk it reads the boundary of the writer and RECORDS the in-flight verdict: the ORDER of the calls to those three functions is decided at this site and nowhere else, and without this row a change in that order would only show in the first iron run. The second column requires PASS and not an alternation: in this setup the writer acks six times, as measured, so none would be a defect and not a legitimate branch"
 
-# ---- 17ic: THE BUDGET OF THE WINDOW, measured by the STRUCTURE ----------------
+# ---- 17ic: the time between arming and cutting ----
 #
-# THE FOURTH PASS OF THE READER FOUND THAT THE WINDOW DID NOT FIT IN ITS BOUND, and the
-# defect was not put there by whoever wrote the phase: it was put there by the
-# CORRECTIONS of the third pass. The window runs from arming the canary to firing the
-# cut and its bound is VENTANA_MAX, five seconds, derived from commit=30. Inside that
-# window the third pass put two new costs without touching the bound: the directory fsync
-# in the seeding, and up to three seconds waiting for the first ack of the in-flight
-# writer. With the three arms IN SERIES against Azure, the budget went over five before
-# the cut fired. And it does not fail loudly: `ventana_dentro` gives false and
-# P2.cut.bytes comes out NOT RUN, that is, the central reading of the phase -whether
-# the cut was dry- is voided on its own over a healthy fleet.
-#
-# THIS ROW MEASURES STRUCTURE AND NOT PROSE, which is what this week's class
-# requires: the LINE NUMBER of the two things is taken inside the body of the
-# function and the order is required. A row that asked whether the comment says
-# "in parallel" would stay green the day someone put the arms back in series
-# and left the paragraph in place. The three columns fall if the correction is undone:
-# putting the writer back behind the loop takes the first one down, taking the `&` out of
-# the arms takes the second down, and taking the `wait` out takes down the third, which is the
-# one that stops the fast and false version: arming in the background without gathering them
-# would cut before the seeds were in place.
-# AND THE BODY IS READ WITHOUT COMMENTS, which is not tidiness: the first version of
-# 17ic came out GREEN for its own prose. The comment that explains the fix
-# QUOTES the broken form, `( testigo_arma "$n"; echo $? > ... ) &`, and the grep of the
-# second column matched that quote instead of the code. That is, the row written
-# to watch the arming would have stayed green the day someone put the arming
-# back in the broken form, since the paragraph that describes it would still be there. It
-# is the same class this bench has spent a whole day chasing, committed INSIDE
-# the row that chases it, and what caught it was the census of mutants: 17ic did not appear
-# in the list of rows that some mutant knocks down.
+# It has to stay under VENTANA_MAX, so the writer starts before the hosts are
+# armed, the three are armed at the same time, and the phase waits for them. The
+# row compares the numbers of those lines inside the function. Its comments are
+# left out, because one of them could hold the same text.
 CUERPO_CORTE_F="$(awk '/^phase_cut_fierro\(\) \{/,/^\}$/' "${GATE_DIR}/p2.sh" | grep -v '^[[:space:]]*#')"
 roja 17ic "yes|yes|yes" "$(L_ESC=; _n=0; _t=${CUERPO_CORTE_F}$'\n'; while [[ -n ${_t} ]]; do _n=$((_n + 1)); [[ ${_t%%$'\n'*} == *'escritor_en_vuelo &'* ]] && { L_ESC=${_n}; break; }; _t=${_t#*$'\n'}; done; L_ARM=; _n=0; _t=${CUERPO_CORTE_F}$'\n'; while [[ -n ${_t} ]]; do _n=$((_n + 1)); [[ ${_t%%$'\n'*} == *'testigo_arma "$n"'* ]] && { L_ARM=${_n}; break; }; _t=${_t#*$'\n'}; done; [ -n "${L_ESC}" ] && [ -n "${L_ARM}" ] && [ "${L_ESC}" -lt "${L_ARM}" ] && echo yes || echo no)|$({ _k=; IFS=$'\n'; set -f; for _l in ${CUERPO_CORTE_F}; do _l=${_l#"${_l%%[![:space:]]*}"}; [[ ${_l} == '( if testigo_arma "$n";'*') &' ]] && { _k=1; break; }; done; unset IFS; set +f; [[ -n ${_k} ]]; } && echo yes || echo no)|$([[ ${CUERPO_CORTE_F} == *'wait ${pids_arma}'* ]] && echo yes || echo no)" "the in-flight writer starts BEFORE the arming loop, the three arming jobs go to the background WITH their call inside an if, which is their errexit exemption, and they are gathered with wait before cutting: that way the wait for the first ack overlaps with the arming instead of adding up after it, and inside the window there is ONE ssh trip to arm plus the fan-out of the cut, which already ran in parallel"
 
-# ---- 17id: AN ARM THAT FAILS DOES NOT TAKE THE RUN DOWN ----------------------
+# ---- 17id: one host that does not arm does not end the run ----
 #
-# THIS ROW READS THE SAME CAPTURE AS 17ia and does not cost one second more: node 2
-# is denied its arming by the stub higher up, so in that same traversal
-# of `phase_cut` there is ONE arm that fails and TWO that arm. The three columns are the
-# whole circuit of the degraded case: the node is noted by its number, the phase
-# STAYS ALIVE until it fires the cut, and the verdict of the cut is left recorded.
-#
-# THE SECOND COLUMN IS THE ONE THAT COUNTS AND IT DID NOT EXIST BEFORE. Under `set -e`, a
-# call that fails outside a condition kills the subshell that holds it, and if
-# that subshell is in the background, the `wait` that collects it returns non-zero and
-# takes the gate down. The version of this fix written half an hour earlier did
-# exactly that: the iron run died in the arming, with no `fail`, no cut
-# and no verdict, that is, the whole session was lost and the artifact did not say
-# why. Asking only about the `fail` of node 2 would not have caught it, because in
-# that version the `fail` was not written either: what catches it is requiring the phase
-# to REACH a later line. It is the difference between looking at the piece and looking at
-# whether the current comes out the other side.
+# It reads the output of 17ia. The host is named, the phase goes on to the cut,
+# and P2.cut.fired gets its verdict.
 roja 17id "yes|yes|fail" "$([[ ${SALIDA_CORTE} == *'node 2 would not arm its canary'* ]] && echo yes || echo no)|$([[ ${SALIDA_CORTE} == *'cutting the THREE'* ]] && echo yes || echo no)|$(verdict_of P2.cut.fired)" "with the stub denying node 2 the only trip that does a >> on the canary, its arming really fails and the seeding goes through: P2.cut.fired is noted against THAT node, the phase survives and fires the cut, and the verdict comes out FAIL and not none. Without the errexit exemption inside the subshell of the parallel arming these three columns stay green, because the phase runs here between set +e and set -e: row 17ie is the one that measures it"
 
-# ---- 17ie: THE PARALLEL ARMING, UNDER REAL errexit ----------------------------
+# ---- 17ie: the same under set -e ----
 #
-# 17id COULD NOT CATCH THIS AND IT WAS MEASURED, not assumed. The fix was undone by hand
-# -the `if` was taken out of the subshell- and 17id stayed GREEN. The reason is that the
-# capture of the phase runs between `set +e` and `set -e`, so a non-zero return from the
-# phase does not take the bench down; with errexit off, the subshell that had to die does
-# not die and the defect does not show. A bench that switches off the guard it wants to
-# measure measures something else.
+# 17id cannot see whether set -e would end the phase, because it runs with
+# set -e off. So the lines that arm the hosts are taken from p2.sh, from the
+# one that declares pids_arma to its wait, and run in a script with `set
+# -euo pipefail` and a testigo_arma that always fails. The script has to
+# reach its last line.
 #
-# SO THE PIECE IS EXTRACTED FROM THE SCRIPT AND RUN IN A CHILD WITH A REAL
-# `set -euo pipefail`, with a `testigo_arma` that always fails. The piece is EXTRACTED and
-# not copied: it runs from the line that declares `pids_arma` to the `wait` that collects
-# it, inside the body of phase_cut_fierro, so the day someone rewrites it this row runs the
-# rewritten one. With the `if` in place the child reaches its last line; without it, errexit
-# kills the subshell before the `echo`, `wait` returns non-zero and the child dies printing
-# nothing, which is exactly what would happen to the iron run in the third minute of a
-# session of VMs.
-# AN EXTRACTION IS CHECKED BEFORE ANYTHING IS MEASURED WITH IT, which is the form row 17ea
-# already uses over its live-ids file, and the reason is that a piece taken out of the phase
-# is what both rows below measure with. An `awk` over a RANGE is the fragile half: with the
-# OPENING anchor moved the piece comes out EMPTY, and with the CLOSING one moved it comes out
-# LONG -it runs to the end of the function- while still carrying the pattern. Both were
-# measured on copies with the anchor broken, and so was a rewritten reader line. A row that
-# measures with a piece like that does not go quiet: it reddens NAMING THE WRONG CAUSE,
-# because the child finds no loop, reads nothing and reports zero, or it dies without
-# printing the line the row greps for. The piece has to hold content and not merely exist -a
-# piece written with printf '%s\n' is one byte and passes a size test- carry the line the row
-# matches on, and END on the anchor that closes the range.
-#
-# AND THE PIECE IS READ FROM A FILE AND NEVER FROM A PIPE, which is the form row 17eh chose
-# two hundred lines above and for the same measured reason: under pipefail a pipeline that
-# ends in `grep -q` returns 141 as soon as the writer upstream exceeds what the pipe holds, so
-# the predicate answers FALSE on a piece larger than the pipe even when the match is inside
-# it, and the row would then redden saying the extraction broke when what broke was the guard.
-# Measured on this machine: the pipe takes 65536 bytes, and a piece of 2000013 characters
-# carrying the match in its FIRST line returns 141 through a pipe and 0 through a file. This
-# bench runs under pipefail, so the pipe form is the one that would have failed.
+# What is taken is checked first: it has to hold the line that the row looks for
+# and end where it should. If the lines had moved, the row would otherwise fail
+# for the wrong cause. It is read from a file and not through a pipe, because
+# under pipefail `grep -q` closes the pipe early and the status would say that
+# nothing was found.
 piece_ok() {	# piece_ok <file> <pattern>
 	grep -q '[^[:space:]]' "$1" && grep -q "$2" "$1"
 }
@@ -1415,35 +1007,13 @@ printf '%s\n' "${ARM_PIECE}" > "${BANCO}/errexit-arm.piece"
 } > "${BANCO}/errexit-arm.sh"
 roja 17ie "1|3|yes" "$(bash "${BANCO}/errexit-arm.sh" 2>/dev/null | grep -c SURVIVED)|$(ls -1 "${BANCO}/errexit-arm" 2>/dev/null | grep -c '^arma-rc-')|$(range_ok "${BANCO}/errexit-arm.piece" 'testigo_arma' 'wait ${pids_arma}' && echo yes || echo no)" "the piece of the parallel arming, EXTRACTED from the script and run in a child with set -euo pipefail and a testigo_arma that always fails: it reaches its last line and leaves the THREE rc files written. Without the if inside the subshell, errexit kills it before the echo, wait returns non-zero, and the child prints nothing and writes no rc. The third column is the EXTRACTION GUARD: if the piece comes out empty, or comes out long because the closing anchor moved, or does not carry the call this row matches on, it falls here instead of falling in the first two naming a cause that is not its own"
 
-# ---- 17if: THE ARMING STATUS CHANNEL, WHICH THE PAYLOAD MUST NOT BE ABLE TO DIRTY ----
+# ---- 17if: what testigo_arma prints does not reach its status ----
 #
-# THE DEFECT THIS ROW WAS WRITTEN FOR IS IN THE PHASE AND NOT IN THE BENCH, and it is
-# the class this file has closed twice already, in 17bg and in client_op: a status
-# channel that the payload can falsify is not a status channel. In phase_cut_fierro the
-# arming writes its status with
-#
-#   ( if testigo_arma "$n"; then echo 0; else echo 1; fi > "${OUT_LOCAL}/arma-rc-${n}" ) &
-#
-# where the redirect sits AFTER the `fi`, so by the grammar of bash it covers the WHOLE
-# compound and the condition is part of that compound: whatever testigo_arma prints on
-# its stdout lands inside the status file. The reader then compares the WHOLE FILE
-# against 0, so one line of noise in front of the digit reads as "not armed". The cost
-# is the expensive one: the three nodes are noted as unable to arm their canary,
-# P2.cut.fired reddens over a healthy fleet and P2.cut.bytes goes NOT RUN, which
-# switches off the central reading of the phase in the one run that is never repeated.
-#
-# TODAY THE PAYLOAD IS SILENT AND THAT WAS MEASURED, NOT ASSUMED: ask_on in
-# gate/common.sh captures run_on inside a command substitution and prints nothing, so
-# the status file holds the digit and nothing else. The defect is LATENT, and a latent
-# defect is what this row exists to make loud: the payload here ARMS WELL and prints one
-# line, which is exactly what any future payload that logs its work would do.
-#
-# THE ROW EXTRACTS BOTH HALVES FROM THE PHASE, the writer and the reader, so the day
-# either one is rewritten this row runs what was rewritten. The first column is the
-# phase's own reading of its three status files. The second is the channel itself: with
-# the redirect on the echo alone each file holds one line, and with the redirect on the
-# compound each holds the payload's line plus the digit. Each half is ALSO written to its
-# own file, because the guards read files and not pipes.
+# Each host writes a 0 or a 1 to a file, and the phase compares the whole file.
+# If the redirection covered the whole `if`, anything testigo_arma printed
+# would go into the file, and a host that armed well would count as one that
+# did not. Here testigo_arma prints a line, and the writer and the reader are
+# both taken from p2.sh.
 CHANNEL_PIECE="$(printf '%s\n' "${CUERPO_CORTE_F}" | awk '/pids_arma=""/,/wait \$\{pids_arma\}/')"
 READER_PATTERN='rc_arma="$(cat'
 printf '%s\n' "${CUERPO_CORTE_F}" > "${BANCO}/phase-cut-fierro.body"
@@ -1465,34 +1035,18 @@ printf '%s\n' "${READER_LINE}" > "${BANCO}/arming-channel.reader"
 } > "${BANCO}/arming-channel.sh"
 roja 17if "1|3|yes|yes" "$(bash "${BANCO}/arming-channel.sh" 2>/dev/null | grep -c '^ARMED 3$')|$(cat "${BANCO}"/arming-channel/arma-rc-* 2>/dev/null | awk 'END{print NR}')|$(range_ok "${BANCO}/arming-channel.piece" 'testigo_arma' 'wait ${pids_arma}' && echo yes || echo no)|$(piece_ok "${BANCO}/arming-channel.reader" "${READER_PATTERN}" && echo yes || echo no)" "the parallel arming, with the writer and the reader EXTRACTED from the phase and a testigo_arma that arms well and ALSO prints one line: the three canaries are read as armed and the status channel keeps ONE line per node. With the redirect behind the fi, the testigo's line lands in the status file, the reader compares the WHOLE FILE against 0, the three nodes are noted as unable to arm and the phase reddens over a healthy fleet. The third and fourth columns are the EXTRACTION GUARDS of the two halves this row takes out of the phase: the arming range, which has to end on the anchor that closes it, and the reader's line, which has to keep being the one that reads the status file. Without them either anchor moving would bring the first two columns down for a cause that is not the one being measured"
 
-# ---- 17ja and 17jb: THE QUESTION THE TWO verify-log CALLS ASK -------------------
+# ---- 17ja and 17jb: verify-log runs with -durable ----
 #
-# CONDITION TWO OF 2026-09-09, and these are its rows. gate/p2.sh calls verify-log with
-# -durable in two places: in phase_recover_lecturas, where P2.recover.faithful counts
-# the cold copies that verify faithful, and in phase_red_fierro, where P2.red.barrier
-# counts the hosts whose barrierless mutant lost its acked write. The flag makes
-# verify-log audit what the copy holds on disk instead of what its hard state calls
-# committed. A replica cut milliseconds after an acknowledgement holds the entry on
-# disk and learns that it is committed only from a later message, and
-# TestVerifyLog_DurableFlagChangesTheQuestion, in engine/cmd/naylampd, measures that
-# the two readings answer differently on such a copy. Without the flag a correct
-# replica cut right after an ack verifies unfaithful, so P2.recover.faithful can turn
-# red over a correct engine; and a host whose mutant kept the acked write on disk
-# counts as a loss, so P2.red.barrier can pass over a barrier whose absence cost the
-# mutant nothing.
+# p2.sh calls it in phase_recover_lecturas and in phase_red_fierro. With
+# -durable it looks at what the copy holds on disk, and without it at what its
+# hard state calls committed. A replica that is cut just after an
+# acknowledgement has the entry on disk and does not know yet that it is
+# committed, so without the flag a correct one would read as one that lost it.
 #
-# EACH ROW RUNS ITS LOOP, EXTRACTED FROM THE PHASE, against a stub verify-log that
-# answers as such a copy does: faithful when -durable is among its arguments, and NOT
-# FAITHFUL otherwise. The first column is what the loop counts against the stub; the
-# second, how many of its three calls carried -durable; the third, what the same loop
-# counts with -durable taken out of it, which is the half that proves the stub tells
-# the two readings apart; and the fourth is the extraction guard, the range that has to
-# hold the call and end on the done that closes the loop. The sweep's mutants M57 and
-# M58 take the flag out of gate/p2.sh itself, one call each, and each has to bring down
-# its row. The rows read the text of the two phases and call neither of them, so the
-# names of the phases go quoted, as data, which is how gate/sitio-test.sh tells a row
-# that reads a phase from one that calls it. Everything these rows write is under the
-# workshop, and nothing is piped.
+# Each row takes its loop from p2.sh and runs it with a stand-in for verify-log
+# that answers faithful only when it gets -durable. It counts what the loop
+# finds, how many of its three calls had the flag, and what the same loop finds
+# without it. The last column says that the loop was taken whole.
 DURABLE_DIR="${BANCO}/durable"
 rm -rf -- "${DURABLE_DIR}"
 mkdir -p "${DURABLE_DIR}"
@@ -1507,16 +1061,16 @@ printf '%s\n' '#!/bin/sh' \
 	'echo "verify: NOT FAITHFUL instrument=committed (stub of rows 17ja and 17jb)"' \
 	'exit 1' > "${DURABLE_DIR}/naylampd"
 chmod +x "${DURABLE_DIR}/naylampd"
-# durable_piece <function> <first line of the piece> <file>: the lines of the function in
-# gate/p2.sh from the first one that holds the text given to the done that closes its
-# loop, read from files and not through a pipe.
+# durable_piece <function> <first line of the piece> <file>: the lines of that
+# function in p2.sh, from the first one that holds the text to the `done` that
+# closes its loop.
 durable_piece() {
 	awk -v f="$1" '$0 == f "() {" {p = 1} p {print} p && $0 == "}" {exit}' "${GATE_DIR}/p2.sh" > "$3.body"
 	awk -v a="$2" 'index($0, a) {p = 1} p {print} p && $0 == "\tdone" {exit}' "$3.body" > "$3"
 }
-# durable_run <piece> <directory> <name of the count> <script>: writes the script that runs
-# the piece inside a function, with the stub as BIN and the functions it calls stubbed,
-# runs it, and prints the count the piece leaves; the directory is made anew each time.
+# durable_run <piece> <folder> <name of the count> <script>: writes a script
+# that runs the piece inside a function, with the stand-in as BIN, runs it, and
+# prints the count.
 durable_run() {
 	rm -rf -- "$2"
 	mkdir -p "$2/cold-node1" "$2/cold-node2" "$2/cold-node3"
@@ -1546,13 +1100,7 @@ printf '%s\n' "${DURABLE_TEXT// -durable / }" > "${DURABLE_DIR}/red-without.piec
 roja 17ja "3|3|0|yes" "$(durable_run "${DURABLE_DIR}/recover.piece" "${DURABLE_DIR}/recover" fieles "${DURABLE_DIR}/recover.sh")|$(awk '$0 == "durable=yes" {n++} END {print n + 0}' "${DURABLE_DIR}/recover/calls" 2>/dev/null)|$(durable_run "${DURABLE_DIR}/recover-without.piece" "${DURABLE_DIR}/recover-without" fieles "${DURABLE_DIR}/recover-without.sh")|$(range_ok "${DURABLE_DIR}/recover.piece" 'verify-log' 'done' && echo yes || echo no)" "P2.recover.faithful asks verify-log the DURABLE question: its loop, extracted from phase_recover_lecturas and run against a verify-log that answers as a replica cut right after an ack, with the entry on disk and its hard state not yet calling it committed, counts the three cold copies faithful, and each of its three calls carries -durable. With -durable taken out of the same loop it counts none, which is the committed reading calling a correct engine unfaithful. The fourth column is the extraction guard: the range holds the call and ends on the done of its loop"
 roja 17jb "0|3|3|yes" "$(durable_run "${DURABLE_DIR}/red.piece" "${DURABLE_DIR}/red" perdidas "${DURABLE_DIR}/red.sh")|$(awk '$0 == "durable=yes" {n++} END {print n + 0}' "${DURABLE_DIR}/red/calls" 2>/dev/null)|$(durable_run "${DURABLE_DIR}/red-without.piece" "${DURABLE_DIR}/red-without" perdidas "${DURABLE_DIR}/red-without.sh")|$(range_ok "${DURABLE_DIR}/red.piece" 'verify-log' 'done' && echo yes || echo no)" "and P2.red.barrier asks the barrierless mutant the same question: its loop, extracted from phase_red_fierro and run against the same verify-log, counts no host as having lost the acked write, and each of its three calls carries -durable. With -durable taken out it counts a loss on all three, which would let the red arm pass over a barrier whose absence cost the mutant nothing. The fourth column is the extraction guard of that loop"
 
-
-
-
-# THE FAKE FLEET IS PUT BACK TO ITS STATE, and this is a measured correction: the
-# helper changes the boot ids so that the cut is noticed, and without putting them back row
-# 18, which reads them further down, came out red for a state that another row left behind.
-# A row that moves the ground under the ones behind it is worse than one that measures nothing.
+# The stub hosts go back to how they were, because row 18 reads their boot ids.
 for n in 1 2 3; do
 	printf 'aaaa-bbbb-cccc-000%s\n' "${n}" > "${BANCO}/casa/${n}/proc/sys/kernel/random/boot_id"
 	rm -f -- "${BANCO}/estado/${n}.muerto"
@@ -1562,7 +1110,7 @@ rm -rf -- "${OUT_LOCAL}"
 OUT_LOCAL="${GUARDA_OUT7}"; MANIFEST="${GUARDA_MAN7}"; ES_FIERRO="${GUARDA_FIERRO7}"
 VERDICTS="${GUARDA_V7}"; CHECK_FAILED="${GUARDA_CF7}"; EN_VUELO_MAX="${GUARDA_MAXV7}"
 
-# ---- 18 to 21: the iron primitives against the stub --------------------------
+# ---- 18 to 21: the questions to a host, against the stub ----
 fila 18 "aaaa-bbbb-cccc-0002" "$(boot_id_de 2)" "boot_id_de reads the boot id through the three-state channel"
 : > "${BANCO}/estado/2.muerto"
 roja 19 "2" "$( boot_id_de 2 >/dev/null 2>&1; echo $? )" "a host that does not answer returns 2, and NOT an empty string that passes for an answer"
@@ -1570,52 +1118,39 @@ rm -f -- "${BANCO}/estado/2.muerto"
 fila 20 "yes" "$(ask_on 1 'true' && echo yes || echo no)" "ask_on answers YES on the live host"
 fila 21 "176" "$(sysrq_de 1)" "sysrq_de fetches the value from the host"
 
-# ---- 22 to 25: the third canary, which is what the cut measures ---------------
+# ---- 22 to 25: the canary ----
 testigo_siembra 1 >/dev/null 2>&1
 fila 22 "${TESTIGO_SEMILLA}" "$(testigo_tamano 1)" "seeded and synced: ${TESTIGO_SEMILLA} bytes, durable by construction"
 testigo_arma 1 >/dev/null 2>&1
 fila 23 "$(( TESTIGO_SEMILLA + TESTIGO_COLA ))" "$(testigo_tamano 1)" "armed: the unsynced tail sits on top"
-# a DRY cut takes the tail with it: it is simulated by truncating to the seed
+# A cut that takes the tail with it, played by cutting the file to
+# its first size.
 head -c "${TESTIGO_SEMILLA}" /dev/zero > "${BANCO}/casa/1/${TESTIGO_REMOTO}"
 fila 24 "${TESTIGO_SEMILLA}" "$(testigo_tamano 1)" "after a dry cut it goes back to the seed, which is the signal the gate reads"
 roja 25 "$(( TESTIGO_SEMILLA + TESTIGO_COLA ))" "$(testigo_siembra 2 >/dev/null 2>&1; testigo_arma 2 >/dev/null 2>&1; testigo_tamano 2)" "a canary that comes back WHOLE means nothing was cut there, and that is the case that cannot be read as green"
 
-# ---- 26 to 31: THE DECISIONS, calling the functions OF gate/p2.sh ------------
-#
-# These rows were arithmetic over literals written here, and a reader measured it
-# on 2026-09-07: `cambiados=2; [ "${cambiados}" -ge 2 ]` proves
-# that two is at least two, not that this script does anything. With the decision rewound in
-# p2.sh, the ten stayed green. Now the decisions are functions named
-# IN p2.sh and these rows call those, so rewinding the object puts the row
-# red, which is the only thing that makes a bench useful.
+# ---- 26 to 31: the decisions of p2.sh, called by their names ----
 fila 26 "2" "$(mayoria_de 3)" "mayoria_de(3) in p2.sh gives 2, the same as cluster.Config.Quorum() in engine/cluster/config.go"
 fila 27 "pasa" "$(faithful_suficiente 2 3 && echo pasa || echo cae)" "faithful_suficiente(2,3): two faithful cold copies PASS, the third may not have persisted"
 roja 28 "cae" "$(faithful_suficiente 0 3 && echo pasa || echo cae)" "faithful_suficiente(0,3) FAILS, which is where the mutant without a barrier ends up"
 roja 29 "cae" "$(faithful_suficiente 1 3 && echo pasa || echo cae)" "faithful_suficiente(1,3) FAILS too: the majority is not relaxed to the point of becoming decorative"
 
-# ---- 30 and 31: the window, calling ventana_dentro of p2.sh -------------------
+# ---- 30 and 31: ventana_dentro ----
 fila 30 "dentro" "$(ventana_dentro 1.2 && echo dentro || echo fuera)" "ventana_dentro(1.2) with the bound at ${VENTANA_MAX} s"
 roja 31 "fuera" "$(ventana_dentro 31.0 && echo dentro || echo fuera)" "ventana_dentro(31.0) falls OUTSIDE: with the root at commit=30 the journal could have flushed the tail"
 
-# ---- 32 to 35: THE MUTANTS. Each decision, rewound to what it was -------------
+# ---- 32 to 39: each decision with a mistake in it, beside the real one ----
 echo
 echo "-- mutants: each one rewinds a decision taken on 2026-09-07 --"
 
-# 32: lineas_listening rewound to the || echo 0
+# 32: lineas_listening with `|| echo 0`
 viejo_listening() { grep -c 'listening' "${FLEET}/node$1.log" 2>/dev/null || echo 0; }
 roja 32 "2" "$(viejo_listening 1 | wc -l | tr -d ' ')" "MUTANT: with the || echo 0 the function returns TWO lines and the comparison blows up"
 
-# 33 and 33b: entry_log_bytes rewound to the fail-open form.
-#
-# THE FIRST VERSION OF THIS ROW MEASURED SOMETHING ELSE, and a reader caught it: it set up
-# the unreadable file with a CIRCULAR symlink, for which `[ -e ]` is false, so
-# the `continue` was taken and the line of the arithmetic DID NOT RUN. The row
-# came out green because of the skip and not because of the empty substitution, which is
-# exactly the defect it claims to rewind. It is a case of the error this bench exists to
-# catch, inside the bench. Now there are two rows and each one sets up its own case:
-#   33  the name exists and does not resolve, which is what the `-L` of p2.sh catches
-#   33b the file DOES resolve and `stat` fails all the same, which is the only setup
-#       in which the arithmetic gets to run and the empty operand is seen
+# 33 and 33b: entry_log_bytes without its check of what it reads.
+#   33   the name exists and leads nowhere, which the -L of p2.sh catches
+#   33b  the file is there and stat fails, so the arithmetic runs with an
+#        empty operand
 viejo_bytes() {
 	local n="$1" t=0 f
 	for f in "${FLEET}/node${n}/data"/raft-*.log; do
@@ -1626,8 +1161,7 @@ viejo_bytes() {
 }
 roja 33 "0" "$(viejo_bytes 2 2>/dev/null)" "MUTANT: the old form returns 0 for the segment that does not resolve, that is, 'the log shrank'"
 
-# The stat stub exits 1 ALWAYS, with the file present and readable, which is the
-# only way for the substitution to come back empty and the arithmetic to run.
+# A stat that always fails, with the file there and readable.
 mkdir -p "${BANCO}/bin-stat"
 printf '#!/bin/sh\nexit 1\n' > "${BANCO}/bin-stat/stat"
 chmod +x "${BANCO}/bin-stat/stat"
@@ -1643,44 +1177,38 @@ salida_33b="$(PATH="${BANCO}/bin-stat:${PATH}" bash -c '
 	printf "%d" "${t}"
 	echo " y-el-guion-siguio-vivo"' 2>/dev/null)"
 roja 33b "0 y-el-guion-siguio-vivo" "${salida_33b}" "MUTANT: with stat really failing, the arithmetic blows up on stderr, t keeps its value and the script GOES ON with rc 0; that is the fail-open that set -e does not catch"
-# The `set +e` is there because p2.sh brings `set -euo pipefail` along when sourced, and
-# without it the very function that returns 2, which is what this row wants to see, kills
-# the subshell before the `echo $?`. The first version of this row aborted the
-# whole bench there, that is, the row written to measure a fail-open died
-# because of the strict mode of the object it was measuring.
+# set +e, because p2.sh turns set -e on when it is sourced, and the function
+# that returns 2 would end the subshell before its status is printed.
 salida_33c="$(PATH="${BANCO}/bin-stat:${PATH}" bash -c 'source "'"${GATE_DIR}"'/p2.sh" >/dev/null 2>&1; set +e; FLEET="'"${FLEET}"'"; entry_log_bytes 3 >/dev/null 2>&1; echo $?' 2>/dev/null)"
 fila 33c "2" "${salida_33c}" "and the current form, in the SAME setup, returns 2 instead of a short total"
 
-# 34 and 35: the threshold of the cut. The red row rewinds corte_completo to a threshold of
-# two, writing it here as it was in the tree; the green row calls the one of p2.sh.
+# 34 and 35: corte_completo with a limit of two, and the one of p2.sh.
 corte_completo_viejo() { [ "$1" -ge 2 ]; }
 roja 34 "acepta" "$(corte_completo_viejo 2 3 && echo acepta || echo rechaza)" "MUTANT: with a threshold of TWO, two changed boot ids are enough and the survivor heals the others"
 fila 35 "rechaza" "$(corte_completo 2 3 && echo acepta || echo rechaza)" "corte_completo(2,3) in p2.sh REJECTS: the decision taken on 2026-09-07 requires all three"
 fila 36 "acepta" "$(corte_completo 3 3 && echo acepta || echo rechaza)" "and corte_completo(3,3) accepts, so that the row above cannot pass just because the answer is always negative"
 
-# 37: faithful rewound to demanding all three, against the one of p2.sh
+# 37: faithful_suficiente asking for the three, and the one of p2.sh
 faithful_viejo() { [ "$1" -eq "$2" ]; }
 roja 37 "cae" "$(faithful_viejo 2 3 && echo pasa || echo cae)" "MUTANT: requiring all THREE turns healthy hardware red, because Raft acks on two"
 
-# 38 and 39: identity by path against identity by content, with the one of p2.sh
+# 38 and 39: which binary runs, by content
 roja 38 "no-distingue" "$(identidad_confirmada deadbeef deadbeef && echo distingue || echo no-distingue)" "identidad_confirmada with the SAME sha does not tell them apart: a mutant deployed over the healthy name has the same path but not the same content"
 fila 39 "distingue" "$(identidad_confirmada cafe1234 deadbeef && echo distingue || echo no-distingue)" "identidad_confirmada in p2.sh tells different contents apart"
 roja 39b "no-distingue" "$(identidad_confirmada "" deadbeef && echo distingue || echo no-distingue)" "and an EMPTY reading does not count as different: a dead pid confirms nothing"
 
-# 39c to 39g: testigo_veredicto of p2.sh, its five outputs
+# 39c to 39g: testigo_veredicto and its five answers
 fila 39c "seco"         "$(testigo_veredicto 4096 4096 65536)"  "testigo_veredicto: the seed alone is a DRY cut"
 fila 39d "entero"       "$(testigo_veredicto 69632 4096 65536)" "the total is WHOLE, that is, nothing was cut there"
 fila 39e "parcial"      "$(testigo_veredicto 30000 4096 65536)" "partial is still a cut"
 roja 39f "bajo-semilla" "$(testigo_veredicto 100 4096 65536)"   "BELOW the synced seed it is not a dry cut: it is a broken barrier under the filesystem"
 roja 39g "ilegible"     "$(testigo_veredicto "" 4096 65536)"    "and an empty reading is UNREADABLE, not zero"
 
-# ---- 42 to 45: the state of the REMOTE client, which on iron travels as text --
+# ---- 42 to 45: the status of the client ----
 #
-# On iron the client runs inside host 1 and its exit code comes back as one
-# line, because ssh mixes the status of the transport with that of the program. The
-# first version looked for __RC__=0 ANYWHERE in the stream, that is, the output
-# of the client itself could decide the verdict: a status channel that the payload
-# can falsify is not a status channel. The LAST line is read whole.
+# On the hosts the client runs inside host 1, and its status comes back as the
+# last line of the output. The whole line is compared. Anywhere else in the
+# output, a text of the client could pass for it.
 cliente_estado() {
 	local salida="$1" ultima rc
 	ultima="$(printf '%s' "${salida}" | tail -1)"
@@ -1697,21 +1225,15 @@ roja 43 "1" "$(cliente_estado "$(printf 'error\n__RC__=3\n')")" "exits non-zero:
 roja 44 "1" "$(cliente_estado "$(printf 'id=1 texto __RC__=0 pegado\n__RC__=3\n')")" "the OUTPUT carries __RC__=0 inside and the real status is 3: it cannot be falsified"
 roja 45 "2" "$(cliente_estado "$(printf 'a medias\n')")" "the channel was cut and there is no status line: that is UNREADABLE, not a failure of the program"
 
-# ---- 46: committed() of p2.sh reads the text after the last newline and opens nothing --
+# ---- 46: committed() ----
 #
-# client_op prints the status of the client as the last line of its answer, and
-# every caller holds that answer as $( ) captured it, so the text committed()
-# reads ends in exit=N. It used to read it with grep through a here-string,
-# which took exit=0 at the end of ANY line and which the shell has to write to
-# a new file or pipe: a shell that could not open one answered "not committed"
-# for an acked put, the in-flight writer recorded that id as not acked, the fold
-# made it uncertain, and P2.recover.acked never asked for it again. The third
-# answer runs in a subshell limited to three open files, where the shell can
-# open no new file and no pipe; its redirections stand outside it, because
-# inside it not even /dev/null opens.
+# It reads the text after the last line feed and opens nothing. With grep over a
+# here-string, exit=0 at the end of any line would do, and the shell would need
+# a new file: with none left to open, a write that was acknowledged would read
+# as one that was not. The third answer runs with a limit of three open files.
 roja 46 "yes|no|yes" "$(committed $'ok index=7\nexit=0' && echo yes || echo no)|$(committed $'exit=0\nexit=1' && echo yes || echo no)|$( (ulimit -n 3 && committed $'ok index=7\nexit=0') </dev/null 2>/dev/null && echo yes || echo no)" "committed() of p2.sh takes exit=0 from the text after the last newline, where client_op prints the status, and not from a line before it, and a shell that can open no new file and no pipe still reads the answer it already holds"
 
-# ---- 40: the mutant does NOT land on the path the omnibus measures ------------
+# ---- 40 and 41: the mutant has a path of its own ----
 fila 40 "0" "$(printf '%s' "${MUT_REMOTO}" | grep -c '^naylamp/bin/naylampd$')" "the mutant does NOT go to naylamp/bin/naylampd, which is what record_binary_digests reads in gate/omnibus.sh"
 fila 41 "1" "$(printf '%s' "${MUT_REMOTO}" | grep -c 'naylampd-mutante')" "it goes to its own name"
 
@@ -1722,8 +1244,8 @@ if [ "${OMITIDAS}" -ne 0 ]; then
 fi
 echo "RESULTADO: ${FILAS} rows, ${ROJAS} of them red, ${FALLAS} failing"
 # COMPLETO is set here, after the summary and before the check that some row
-# ran. With it at 0, leaving with 1 would make the trap say that the bench
-# stopped before its summary.
+# ran. Otherwise that exit would make the trap say that the bench stopped before
+# its summary.
 COMPLETO=1
 if [ "${FILAS}" -eq 0 ]; then
 	echo "p2-iron-test: VACIO. Cero filas, asi que este banco no ha probado nada, y eso NO es un pase" >&2
