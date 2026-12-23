@@ -145,10 +145,24 @@ aplica_mutacion() {
 import sys
 p, viejo, nuevo = sys.argv[1], sys.argv[2], sys.argv[3]
 s = open(p, encoding='utf-8').read()
-if s.count(viejo) != 1:
-    sys.stderr.write('the mutation does not bite where this sweep believes: %d occurrences\n' % s.count(viejo))
+# The text is looked for in the code alone. The lines that hold nothing but a
+# comment are left out, so a comment of the script can change without a change
+# here. donde[i] is the place in the file of the character i of the code.
+codigo = ''
+donde = []
+pos = 0
+for linea in s.splitlines(True):
+    if not linea.lstrip().startswith('#'):
+        codigo += linea
+        donde.extend(range(pos, pos + len(linea)))
+    pos += len(linea)
+veces = codigo.count(viejo)
+if veces != 1:
+    sys.stderr.write('the text of the mutation is there %d times and not once\n' % veces)
     raise SystemExit(3)
-open(p, 'w', encoding='utf-8').write(s.replace(viejo, nuevo))
+i = codigo.index(viejo)
+antes, despues = donde[i], donde[i + len(viejo) - 1] + 1
+open(p, 'w', encoding='utf-8').write(s[:antes] + nuevo + s[despues:])
 FINDELPYTHON
 }
 
@@ -219,11 +233,14 @@ mutante() {
 
 control
 
-mutante M1 '
+mutante M1 'veredicto_del_sello() {
 	seal_artifact
-	# THE CONDITION ASKS WHETHER THERE WAS SOMETHING TO SEAL.' '
-	# MUTANT M1: seal AFTER sweeping
-	# THE CONDITION ASKS WHETHER THERE WAS SOMETHING TO SEAL.' 'sealing AFTER sweeping, not before'
+' 'veredicto_del_sello() {
+	mira_los_sellos
+	seal_artifact
+}
+mira_los_sellos() {
+' 'sealing AFTER sweeping, not before'
 
 mutante M2 '			[ -n "$(ls -A "${d}" 2>/dev/null | grep -vx RUNNING)" ] || continue' \
 '			[ -n "$(ls -A "${d}" 2>/dev/null)" ] || continue' 'the sweep counts the RUNNING marker as content'
@@ -372,19 +389,9 @@ mitad M22b '		case "${nombre}" in
 mutante M22c '	for nombre in $(cd "${OUT_DIR}" 2>/dev/null && ls -dt p2-local-[0-9]*Z-[0-9]* 2>/dev/null); do
 		d="${OUT_DIR}/${nombre}"
 		[ -d "${d}" ] || continue
-		# THIS RUN'"'"'S OWN NEVER, and it is excluded BY NAME and not by trusting that
-		# it is the most recent. The bench relies on its own being the newest; that
-		# is true until the day two runs overlap, and then one deletes the other'"'"'s
-		# live artifact. An explicit exclusion does not have that day.
 		[ "${nombre}" = "${propio}" ] && continue
 		n=$((n + 1))
 		[ "${n}" -le "${CONSERVA_ENSAYOS}" ] && continue
-		# THE MARKER TAKES PRECEDENCE OVER THE CAP, and this is the missing line. An
-		# artifact whose run is still LIVE is not removed for being old: the cap is a
-		# rule about what has already finished. And the one carrying a marker whose
-		# process died is removed, but saying so, because its remains are information.
-		# The cap'"'"'s count is NOT given back to the live one: it takes its place in the
-		# window just like any other, and the only change is that it is not deleted.
 		case "$(marcador_de "${d}")" in
 			vivo)
 				echo "gate: NOT removing ${d}: its run is still alive, marker and live pid inside" >&2
@@ -395,9 +402,6 @@ mutante M22c '	for nombre in $(cd "${OUT_DIR}" 2>/dev/null && ls -dt p2-local-[0
 			muerto)
 				echo "gate: removing ${d} under the cap: it carries the marker of an unfinished run" >&2 ;;
 		esac
-		# Clause 23: the path is made of OUT_DIR plus a name that has just been
-		# checked against the exact form by which this script deletes, and what is not
-		# that form is said out loud instead of being deleted.
 		case "${nombre}" in
 			p2-local-[0-9]*Z-[0-9]*)
 				rm -rf -- "${OUT_DIR}/${nombre}"
@@ -538,8 +542,7 @@ mutante M42 '		grep -q "^put ${id} ${vec} confirmed\$" "${MANIFEST}" 2>/dev/null
 mutante M43 '	if [ "${acks_en_vuelo}" -gt 0 ]; then' '	if true; then' \
 'P2.cut.envuelo turns green without there having been a single in-flight ack'
 
-mutante M44 '	# shellcheck disable=SC2086
-	wait ${pids_corte_rojo}' '	wait' \
+mutante M44 '	wait ${pids_corte_rojo}' '	wait' \
 'phase_red_fierro waits again with a bare wait behind its cut'
 
 # M45 TO M49: THE THIRD ROUND OF THE EXTERNAL READER. The first of these rewinds a
@@ -547,9 +550,6 @@ mutante M44 '	# shellcheck disable=SC2086
 # now watches three layers of fixes over fixes.
 mutante M45 '	end_check P2.cut.fired
 
-	# THE IN-FLIGHT VERDICT GOES BEHIND THIS PHASE'"'"'S end_check, never inside: it opens
-	# its own block with its own begin_check, and sharing it was erasing the FAILs
-	# of P2.cut.fired.
 	veredicto_en_vuelo' '	veredicto_en_vuelo
 	end_check P2.cut.fired' \
 'veredicto_en_vuelo goes back INSIDE the P2.cut.fired block and its begin_check erases the FAILs of the phase'
@@ -591,18 +591,6 @@ mitad M53 '	escribe_running
 	if [ "${ES_FIERRO}" -eq 1 ]; then' '	if [ "${ES_FIERRO}" -eq 1 ]; then' \
 'phase_build stops writing the RUNNING marker: its place is DECLARED exempt in gate/sitio-test.sh'
 
-echo
-# THE RESULT LINE IN THE HOUSE SHAPE, `RESULTADO: <n> rows, <n> failing`, and not in
-# one of its own. A row of this sweep is ONE MUTANT, and a failing row is a SILENT
-# mutant: a decision no row of the bench watches. It is written
-# this way because the figures of a commit message are re-derived from the raw with
-# gate/msg-cifras.sh, and that step reads the total by this exact shape; a summary
-# line with a shape of its own gave it a total of zero and the step refused the
-# message over a figure the raw does carry, only written another way.
-echo "and the unmutated CONTROL gave ${CONTROL} rows failing over the whole bench"
-if [ "${MITADES}" -ne 0 ]; then
-	echo "${MITADES} of those are HALVES of a double defence: they are expected silent, and ${MITADES_MAL} came out otherwise"
-fi
 # ---- THE FOUR THAT THE FOURTH ROUND LEFT UNBACKED ------------------------------
 #
 # THE CENSUS FOUND THEM AND NOT I. After closing the fourth round the list of
@@ -619,7 +607,7 @@ mutante M47b "	local LITERAL_LIDER='role=leader'" \
 "	local LITERAL_LIDER='became leader'" \
 'the leader literal goes back to the phrase the engine does NOT write' p2-preflight.sh
 
-mutante M54 '		( if testigo_arma "$n"; then echo 0; else echo 1; fi > "${OUT_LOCAL}/arma-rc-${n}" ) &' \
+mutante M54 '		( if testigo_arma "$n"; then echo 0 > "${OUT_LOCAL}/arma-rc-${n}"; else echo 1 > "${OUT_LOCAL}/arma-rc-${n}"; fi ) &' \
 '		( testigo_arma "$n"; echo $? > "${OUT_LOCAL}/arma-rc-${n}" ) &' \
 'the parallel arming loses its errexit exemption: with one arm failing, the subshell dies before writing its rc'
 
@@ -643,6 +631,19 @@ mutante M58 '-manifest "${OUT_LOCAL}/manifest-mutante.txt" -dim "${DIM}" -durabl
 '-manifest "${OUT_LOCAL}/manifest-mutante.txt" -dim "${DIM}"' \
 'the red arm audits what the hard state calls committed: a mutant that kept its acked write on disk counts as a loss'
 
+# M59: the redirection over the whole `if`, which row 17if sees.
+mutante M59 '		( if testigo_arma "$n"; then echo 0 > "${OUT_LOCAL}/arma-rc-${n}"; else echo 1 > "${OUT_LOCAL}/arma-rc-${n}"; fi ) &' \
+'		( if testigo_arma "$n"; then echo 0; else echo 1; fi > "${OUT_LOCAL}/arma-rc-${n}" ) &' \
+'the file with the status of the arming also takes what testigo_arma prints'
+
+echo
+# The last line has the form that gate/msg-cifras.sh reads: the rows, and how
+# many of them fail. A failing row here is a mistake that no row of the bench
+# sees.
+echo "and the unmutated CONTROL gave ${CONTROL} rows failing over the whole bench"
+if [ "${MITADES}" -ne 0 ]; then
+	echo "${MITADES} of those are HALVES of a double defence: they are expected silent, and ${MITADES_MAL} came out otherwise"
+fi
 T_FIN="$(/usr/bin/python3 -c 'import time; print("%.3f" % time.time())' 2>/dev/null || echo 0)"
 /usr/bin/python3 -c "print('clock: %.1f s end to end, %s bench runs, the control run included' % (${T_FIN} - ${T_INICIO}, ${MUTANTES} + 1))" 2>/dev/null || true
 echo "RESULTADO: ${MUTANTES} rows, $((MUDOS + MITADES_MAL)) failing"
