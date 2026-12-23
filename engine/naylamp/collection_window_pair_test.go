@@ -22,18 +22,18 @@ var (
 )
 
 func TestCollection_TheTwoWindowDefendersStillNameEachOther(t *testing.T) {
-	pares := []struct{ fichero, debeNombrar string }{
+	pairs := []struct{ file, mustName string }{
 		{"collection_window_test.go", "collection_concurrency_test.go"},
 		{"collection_concurrency_test.go", "collection_window_test.go"},
 	}
-	for _, p := range pares {
-		b, err := os.ReadFile(p.fichero)
+	for _, p := range pairs {
+		b, err := os.ReadFile(p.file)
 		if err != nil {
-			t.Fatalf("%s: %v", p.fichero, err)
+			t.Fatalf("%s: %v", p.file, err)
 		}
-		if !strings.Contains(string(b), p.debeNombrar) {
-			t.Errorf("%s no nombra a %s: los dos fijan extremos distintos de la misma ventana "+
-				"y el que los separe tiene que leer por que", p.fichero, p.debeNombrar)
+		if !strings.Contains(string(b), p.mustName) {
+			t.Errorf("%s does not name %s: each test sees a mistake the other does not, "+
+				"so neither can be removed alone", p.file, p.mustName)
 		}
 	}
 }

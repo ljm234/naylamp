@@ -101,7 +101,7 @@ func TestPersisted_WithoutFsyncNothingIsPersisted(t *testing.T) {
 // barrier that does nothing the cut lands in an earlier segment, which is
 // corruption, and the directory does not open.
 func TestPersisted_TornTailIsNotPersisted(t *testing.T) {
-	abiertos := 0
+	opened := 0
 	for seed := uint64(1); seed <= 12; seed++ {
 		// Pass one, on a directory thrown away, to learn where the writes fall.
 		counting := faultio.NewDisk(faultio.SyncFsync)
@@ -160,7 +160,7 @@ func TestPersisted_TornTailIsNotPersisted(t *testing.T) {
 			// assertion below checks that.
 			continue
 		}
-		abiertos++
+		opened++
 		got := r.PersistedEntries()
 		if len(got) != len(recovered) {
 			t.Fatalf("seed %d: reported %d and the disk gave up %d", seed, len(got), len(recovered))
@@ -171,7 +171,7 @@ func TestPersisted_TornTailIsNotPersisted(t *testing.T) {
 			}
 		}
 	}
-	if abiertos == 0 {
+	if opened == 0 {
 		t.Fatal("every seed refused to open, so the truncated-tail path was never exercised and this row measured nothing")
 	}
 }
