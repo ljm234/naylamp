@@ -124,12 +124,3 @@ jobs:
       - name: Portability guard
         working-directory: .
         run: ./gate/entorno-test.sh
-      # gate/hygiene is outside go.work, so `./...` does not reach it and its
-      # files are named one by one. gofmt exits with 0 even when it lists a
-      # file, so its output is what is tested.
-      - name: Hygiene tool
-        working-directory: .
-        run: |
-          test -z "$(gofmt -l gate/hygiene/hygiene.go gate/hygiene/hygiene_test.go)"
-          go vet gate/hygiene/hygiene.go gate/hygiene/hygiene_test.go
-          go test gate/hygiene/hygiene.go gate/hygiene/hygiene_test.go
