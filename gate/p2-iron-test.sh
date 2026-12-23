@@ -327,7 +327,7 @@ if ( : > "${OUT_LOCAL}/.sonda-17u" ) 2>/dev/null; then
 else
 	SALIDA_17U="$(seal_artifact 2>&1)"
 	chmod 700 "${OUT_LOCAL}"
-	roja 17u "no|0|1" "$([ -e "${OUT_LOCAL}/SEALED" ] && echo yes || echo no)|${SELLO_ESCRITO_AQUI}|$(printf '%s' "${SALIDA_17U}" | grep -c 'could NOT be written')" "a seal that could not be written is not announced, and a message says so"
+	roja 17u "no|0|1" "$([ -e "${OUT_LOCAL}/SEALED" ] && echo yes || echo no)|${SELLO_ESCRITO_AQUI}|$(printf '%s' "${SALIDA_17U}" | grep -c 'could not be written')" "a seal that could not be written is not announced, and a message says so"
 fi
 rm -rf -- "${OUT_LOCAL}"
 RUN_ID="${GUARDA_RUNID2}"
@@ -736,7 +736,7 @@ OUT_DIR="${GUARDA_OUTDIR}"; OUT_LOCAL="${GUARDA_OUT}"; ES_FIERRO="${GUARDA_FIERR
 CUERPO_CALIENTE="$(awk '/^caliente\(\) \{/,/^\}$/' "${GATE_DIR}/p2-preflight.sh")"
 fila 17da "yes|yes" "$([[ ${CUERPO_CALIENTE} == *'"${GATE_DIR}/deploy'[!$'\n']'sh"'* ]] && echo yes || echo no)|$([[ ${CUERPO_CALIENTE} == *'"${GATE_DIR}/cluster'[!$'\n']'sh" start'* ]] && echo yes || echo no)" "caliente deploys the binary and the certificates, and starts the nodes"
 roja 17db "yes|yes|yes" "$([[ ${CUERPO_CALIENTE} == *'LITERAL_LIDER='* ]] && echo yes || echo no)|$([[ ${CUERPO_CALIENTE} == *'quien='* ]] && echo yes || echo no)|$(LIT=; IFS=$'\n'; set -f; for _l in ${CUERPO_CALIENTE}; do if [[ ${_l} == *"LITERAL_LIDER='"*"'"* ]]; then _l=${_l%"'"*}; _l=${_l##*"LITERAL_LIDER='"}; LIT=${_l%%"'"*}; break; fi; done; unset IFS; set +f; [ -n "${LIT}" ] && grep -rqF "${LIT}" "${GATE_DIR}/../engine" && echo yes || echo no)" "it waits for a leader, and the text that it looks for is in the engine"
-fila 17dc "yes|yes|yes" "$([[ ${CUERPO_CALIENTE} == *'rm -rf data logs data-mutante'* ]] && echo yes || echo no)|$([[ ${CUERPO_CALIENTE} == *'EMPTY on the three, checked'* ]] && echo yes || echo no)|$([[ ${CUERPO_CALIENTE} == *'naylamp/data-mutante -mindepth 1'* ]] && echo yes || echo no)" "it empties naylamp/data, naylamp/logs and naylamp/data-mutante, and counts them again"
+fila 17dc "yes|yes|yes" "$([[ ${CUERPO_CALIENTE} == *'rm -rf data logs data-mutante'* ]] && echo yes || echo no)|$([[ ${CUERPO_CALIENTE} == *'empty on the three'* ]] && echo yes || echo no)|$([[ ${CUERPO_CALIENTE} == *'naylamp/data-mutante -mindepth 1'* ]] && echo yes || echo no)" "it empties naylamp/data, naylamp/logs and naylamp/data-mutante, and counts them again"
 roja 17dd "yes|yes" "$([[ ${CUERPO_CALIENTE} == *'sudo -n test -w /proc/sysrq-trigger'* ]] && echo yes || echo no)|$([[ ${CUERPO_CALIENTE} == *'os'[!$'\n']'fsync(os'[!$'\n']'open'* ]] && echo yes || echo no)" "it checks that sudo asks for no password, and that python3 can sync a folder"
 
 # ---- 17ea to 17ef: what reads the manifest ----
@@ -857,7 +857,7 @@ rm -rf -- "${BANCO}/vacios"
 roja 17ge "yes|no" "$([[ ${CUERPO_CALIENTE} == *'find naylamp/data naylamp/logs naylamp/data-mutante -mindepth 1'* ]] && echo yes || echo no)|$([[ ${CUERPO_CALIENTE} == *'ls -A naylamp/data naylamp/logs'* ]] && echo yes || echo no)" "caliente counts with find"
 
 # 17gf: the leader is asked of the three hosts, up to a limit
-roja 17gf "yes|yes" "$([[ ${CUERPO_CALIENTE} == *'for h in "${hosts[@]}"'* ]] && { _k=; IFS=$'\n'; set -f; for _l in ${CUERPO_CALIENTE}; do [[ ${_l} == *'and host '*' wrote it with'* ]] && { _k=1; break; }; done; unset IFS; set +f; [[ -n ${_k} ]]; } && echo yes || echo no)|$([[ ${CUERPO_CALIENTE} == *'NOT elected a leader in 20 s, asking all THREE'* ]] && echo yes || echo no)" "caliente asks the three hosts for the leader, for 20 s at most"
+roja 17gf "yes|yes" "$([[ ${CUERPO_CALIENTE} == *'for h in "${hosts[@]}"'* ]] && { _k=; IFS=$'\n'; set -f; for _l in ${CUERPO_CALIENTE}; do [[ ${_l} == *'and host '*' wrote it with'* ]] && { _k=1; break; }; done; unset IFS; set +f; [[ -n ${_k} ]]; } && echo yes || echo no)|$([[ ${CUERPO_CALIENTE} == *'none of the three has written that it leads in 20 s'* ]] && echo yes || echo no)" "caliente asks the three hosts for the leader, for 20 s at most"
 
 # ---- 17ha and 17hb: al_salir, whole ----
 #
@@ -954,7 +954,7 @@ printf 'healthy binary, the same on all three\n' > "${BANCO}/casa/1/naylamp/bin/
 
 # 17ia looks at the phase waiting for the first acknowledgement, and not only at
 # the writer starting.
-fila 17ia "yes|yes|yes|yes|no" "$([[ ${SALIDA_CORTE} == *'starting the in-flight writer'* ]] && echo yes || echo no)|$([[ ${SALIDA_CORTE} == *'has at least one acknowledged write'* ]] && echo yes || echo no)|$([[ ${SALIDA_CORTE} == *'cutting the THREE'* ]] && echo yes || echo no)|$([[ ${SALIDA_CORTE} == *'boot id after'* ]] && echo yes || echo no)|$([[ ${SALIDA_CORTE} == *'cutting nodes 1 and 2 with kill -9'* ]] && echo yes || echo no)" "phase_cut runs the form for the hosts: the writer starts, the phase waits for its first acknowledgement, cuts the three, and reads their new boot ids"
+fila 17ia "yes|yes|yes|yes|no" "$([[ ${SALIDA_CORTE} == *'starting the in-flight writer'* ]] && echo yes || echo no)|$([[ ${SALIDA_CORTE} == *'has at least one acknowledged write'* ]] && echo yes || echo no)|$([[ ${SALIDA_CORTE} == *'cutting the three hosts'* ]] && echo yes || echo no)|$([[ ${SALIDA_CORTE} == *'boot id after'* ]] && echo yes || echo no)|$([[ ${SALIDA_CORTE} == *'cutting nodes 1 and 2 with kill -9'* ]] && echo yes || echo no)" "phase_cut runs the form for the hosts: the writer starts, the phase waits for its first acknowledgement, cuts the three, and reads their new boot ids"
 # There is no `case` inside `$( )`, which bash 3.2 cannot read. 17ib asks for
 # pass and not for one of two answers, because in this run the writer does get
 # acknowledgements.
@@ -973,7 +973,7 @@ roja 17ic "yes|yes|yes" "$(L_ESC=; _n=0; _t=${CUERPO_CORTE_F}$'\n'; while [[ -n 
 #
 # It reads the output of 17ia. The host is named, the phase goes on to the cut,
 # and P2.cut.fired gets its verdict.
-roja 17id "yes|yes|fail" "$([[ ${SALIDA_CORTE} == *'node 2 would not arm its canary'* ]] && echo yes || echo no)|$([[ ${SALIDA_CORTE} == *'cutting the THREE'* ]] && echo yes || echo no)|$(verdict_of P2.cut.fired)" "a host that cannot arm its canary is named, the cut goes on, and P2.cut.fired fails"
+roja 17id "yes|yes|fail" "$([[ ${SALIDA_CORTE} == *'node 2 would not arm its canary'* ]] && echo yes || echo no)|$([[ ${SALIDA_CORTE} == *'cutting the three hosts'* ]] && echo yes || echo no)|$(verdict_of P2.cut.fired)" "a host that cannot arm its canary is named, the cut goes on, and P2.cut.fired fails"
 
 # ---- 17ie: the same under set -e ----
 #

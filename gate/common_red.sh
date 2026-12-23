@@ -37,9 +37,9 @@ cleanup() {
 	set +e
 	if [ "${rc}" -eq 0 ] && [ "${FAILURES}" -eq 0 ]; then
 		cd "${GATE_DIR}/out" && rm -rf common-red
-		echo "common_red: all rows green; the fake fleet is swept (a kept one would still die at make clean)"
+		echo "common_red: every row passes, and the work folder is removed"
 	else
-		echo "common_red: ${FAILURES} failing rows or an abort; the workspace is kept at gate/out/common-red for inspection, and make clean sweeps it" >&2
+		echo "common_red: ${FAILURES} failing rows, or a run that stopped; the work folder stays in gate/out/common-red, and make clean removes it" >&2
 	fi
 }
 trap cleanup EXIT
@@ -100,7 +100,7 @@ while [ $# -gt 0 ]; do
 done
 cmd="$*"
 if [ "${NAYLAMP_RED_ARM:-}" != 1 ]; then
-	echo "common_red ssh stub: refusing to answer without NAYLAMP_RED_ARM=1; this is not the real ssh" >&2
+	echo "common_red ssh stub: this is not the real ssh, and it does not answer without NAYLAMP_RED_ARM=1" >&2
 	exit 255
 fi
 n=0
@@ -114,7 +114,7 @@ for h in "${_fleet[@]}"; do
 	fi
 done
 if [ "${n}" -eq 0 ]; then
-	echo "common_red ssh stub: ${host:-no-host} is not one of the fake fleet; this is not the real ssh" >&2
+	echo "common_red ssh stub: this is not the real ssh, and ${host:-no-host} is not one of its hosts" >&2
 	exit 255
 fi
 mode="$(cat "${RED}/state/${n}.mode" 2>/dev/null || true)"
@@ -153,7 +153,7 @@ n="${NAYLAMP_RED_NODE:?}"
 rules="${RED}/state/rules.${n}"
 [ -f "${rules}" ] || : > "${rules}"
 if [ "${1:-}" != iptables ]; then
-	echo "common_red sudo stub: only iptables exists here" >&2
+	echo "common_red sudo stub: it only knows iptables" >&2
 	exit 1
 fi
 shift
@@ -189,7 +189,7 @@ case "${op}" in
 		exit 0
 		;;
 	*)
-		echo "common_red sudo stub: iptables ${op} is not staged" >&2
+		echo "common_red sudo stub: it does not know iptables ${op}" >&2
 		exit 1
 		;;
 esac
@@ -198,52 +198,52 @@ chmod +x "${RED}/bin/sudo"
 
 # ---- 0: the stubs themselves ----
 
-out="$("${RED}/bin/ssh" -o BatchMode=yes root@9.9.9.9 true 2>&1)" && rc=0 || rc=$?
-row "0a" "255" "${rc}" "the stub refuses a host outside the fake fleet"
+out="$("${RED}/bin/ssh" -o BatchMode=yes root@203.0.113.9 true 2>&1)" && rc=0 || rc=$?
+row "0a" "255" "${rc}" "the stub refuses a host that is not one of the made-up ones"
 case "${out}" in
-	*not\ the\ real\ ssh*) row "0b" "named" "named" "and it names itself doing so" ;;
-	*) row "0b" "named" "silent" "and it names itself doing so" ;;
+	*not\ the\ real\ ssh*) row "0b" "named" "named" "and says what it is" ;;
+	*) row "0b" "named" "silent" "and says what it is" ;;
 esac
 
 out="$(env -u NAYLAMP_RED_ARM "${RED}/bin/ssh" ubuntu@203.0.113.11 true 2>&1)" && rc=0 || rc=$?
 row "0c" "255" "${rc}" "the stub refuses to answer without NAYLAMP_RED_ARM=1"
 
 out="$(env -u NAYLAMP_RED_ARM bash -c "source '${GATE_DIR}/common.sh'" 2>&1)" && rc=0 || rc=$?
-row "0d" "2" "${rc}" "common.sh refuses documentation-range hosts without the red-arm variable"
+row "0d" "2" "${rc}" "common.sh refuses the hosts of the documentation range without that variable"
 case "${out}" in
-	*refusing\ to\ run*) row "0e" "named" "named" "and the refusal says why" ;;
-	*) row "0e" "named" "silent" "and the refusal says why" ;;
+	*refusing\ to\ run*) row "0e" "named" "named" "and says so" ;;
+	*) row "0e" "named" "silent" "and says so" ;;
 esac
 
 out="$(bash -c "source '${GATE_DIR}/common.sh'" 2>&1)" && rc=0 || rc=$?
 case "${out}" in
-	*RED\ ARM\ RUN*) row "0f" "banner" "banner" "under the variable every gate announces the red arm on its output" ;;
-	*) row "0f" "banner" "missing" "under the variable every gate announces the red arm on its output" ;;
+	*NAYLAMP_RED_ARM=1,\ so\ ssh\ may\ be\ a\ stub*) row "0f" "banner" "banner" "with the variable, every gate says that it is a test run" ;;
+	*) row "0f" "banner" "missing" "with the variable, every gate says that it is a test run" ;;
 esac
 
-out="$(env NAYLAMP_GATE_HOSTS="20.9.85.173,23.101.120.59,130.131.217.188" NAYLAMP_GATE_PRIVATE="172.16.0.4,172.16.0.5,172.16.0.6" NAYLAMP_RED_ARM=0 bash -c "source '${GATE_DIR}/common.sh'" 2>&1)" && rc=0 || rc=$?
+out="$(env NAYLAMP_GATE_HOSTS="10.0.0.1,10.0.0.2,10.0.0.3" NAYLAMP_GATE_PRIVATE="172.16.0.4,172.16.0.5,172.16.0.6" NAYLAMP_RED_ARM=0 bash -c "source '${GATE_DIR}/common.sh'" 2>&1)" && rc=0 || rc=$?
 case "${out}" in
-	*RED\ ARM\ RUN*) row "0g" "clean" "banner" "real fleet addresses source clean and silent" ;;
-	*) row "0g" "clean" "clean" "real fleet addresses source clean and silent" ;;
+	*NAYLAMP_RED_ARM=1,\ so\ ssh\ may\ be\ a\ stub*) row "0g" "clean" "banner" "with other addresses common.sh says nothing" ;;
+	*) row "0g" "clean" "clean" "with other addresses common.sh says nothing" ;;
 esac
 
 export NAYLAMP_RED_NODE=2
 "${RED}/bin/sudo" iptables -C INPUT -s 198.51.100.1 -j DROP 2>/dev/null && rc=0 || rc=$?
-row "0h" "1" "${rc}" "sudo shim: an absent rule answers 1"
+row "0h" "1" "${rc}" "stub of sudo: a rule that is not there answers 1"
 echo "INPUT 198.51.100.1" >> "${RED}/state/rules.2"
 "${RED}/bin/sudo" iptables -C INPUT -s 198.51.100.1 -j DROP 2>/dev/null && rc=0 || rc=$?
-row "0i" "0" "${rc}" "sudo shim: a present rule answers 0"
+row "0i" "0" "${rc}" "stub of sudo: a rule that is there answers 0"
 "${RED}/bin/sudo" iptables -D INPUT -s 198.51.100.1 -j DROP 2>/dev/null && rc=0 || rc=$?
-row "0j" "0" "${rc}" "sudo shim: deleting a present rule answers 0"
+row "0j" "0" "${rc}" "stub of sudo: deleting it answers 0"
 "${RED}/bin/sudo" iptables -D INPUT -s 198.51.100.1 -j DROP 2>/dev/null && rc=0 || rc=$?
-row "0k" "1" "${rc}" "sudo shim: deleting an absent rule answers 1, so the teardown loops terminate"
+row "0k" "1" "${rc}" "stub of sudo: deleting it again answers 1, which is what ends the loops that clean up"
 unset NAYLAMP_RED_NODE
 
 printf 'down' > "${RED}/state/2.mode"
 "${RED}/bin/ssh" ubuntu@203.0.113.12 true >/dev/null 2>&1 && rc=0 || rc=$?
-row "0l" "0" "${rc}" "a down node still answers the bare reachability true"
+row "0l" "0" "${rc}" "a host marked down still answers a plain true"
 "${RED}/bin/ssh" ubuntu@203.0.113.12 uptime >/dev/null 2>&1 && rc=0 || rc=$?
-row "0m" "255" "${rc}" "and dies on the next session, the mid-run transport failure"
+row "0m" "255" "${rc}" "and fails the next call, as when the connection is lost in the middle of a run"
 printf '' > "${RED}/state/2.mode"
 
 printf 'cut' > "${RED}/state/1.mode"
@@ -252,16 +252,16 @@ case "${out}" in
 	*__TERMINATOR__*) got="terminator" ;;
 	*) got="no-terminator" ;;
 esac
-row "0n" "no-terminator/255" "${got}/${rc}" "a cut stream loses its terminator and the status says 255"
+row "0n" "no-terminator/255" "${got}/${rc}" "an answer that was cut has no last line, and its status is 255"
 printf '' > "${RED}/state/1.mode"
 
 # nolog has rows of its own, as the other two states do. The bare probe still
 # answers, so the host is alive, and only the read of the log fails.
 printf 'nolog' > "${RED}/state/2.mode"
 "${RED}/bin/ssh" ubuntu@203.0.113.12 true >/dev/null 2>&1 && rc=0 || rc=$?
-row "0o" "0" "${rc}" "a nolog node is alive: the bare probe still answers"
+row "0o" "0" "${rc}" "a host marked nolog answers a plain true"
 out="$("${RED}/bin/ssh" ubuntu@203.0.113.12 'grep -E "role=" naylamp/logs/node.log | tail -1' 2>/dev/null)" && rc=0 || rc=$?
-row "0p" "255/" "${rc}/${out}" "and only its log read fails, which is what separates an unreadable log from a dead host"
+row "0p" "255/" "${rc}/${out}" "and only the read of its log fails"
 printf '' > "${RED}/state/2.mode"
 
 # ---- common.sh, sourced once ----
@@ -271,59 +271,59 @@ source "${GATE_DIR}/common.sh"
 # ---- A: ask_on ----------------------------------------------------------------
 
 ask_on 1 "true" && rc=0 || rc=$?
-row "A1" "0" "${rc}" "ask_on: a true probe answers YES"
+row "A1" "0" "${rc}" "ask_on: a true question answers yes"
 ask_on 1 "false" && rc=0 || rc=$?
-row "A2" "1" "${rc}" "ask_on: a false probe answers NO"
+row "A2" "1" "${rc}" "ask_on: a false one answers no"
 printf 'down' > "${RED}/state/2.mode"
 ask_on 2 "true" && rc=0 || rc=$?
-row "A3" "2" "${rc}" "ask_on: a down host is UNREADABLE, never a NO"
+row "A3" "2" "${rc}" "ask_on: a host that is down cannot be read, which is not a no"
 ask_on 1 "echo probe-noise-on-purpose; true" && rc=0 || rc=$?
-row "A4" "0" "${rc}" "ask_on: probe chatter cannot pollute the answer word"
+row "A4" "0" "${rc}" "ask_on: what the question prints does not change the answer"
 
 if run_on 2 "test -e naylamp/never-there"; then old=present; else old=absent; fi
 ask_on 2 "test -e naylamp/never-there" && rc=0 || rc=$?
-row "A5" "absent/2" "${old}/${rc}" "the DEFER-072 collapse, one host: the old idiom reads a dead host as absent, ask_on reads it as unreadable"
+row "A5" "absent/2" "${old}/${rc}" "a plain ssh takes a host that is down for a no, and ask_on does not"
 printf '' > "${RED}/state/2.mode"
 
 # ---- B: read_on ---------------------------------------------------------------
 
 out="$(read_on 1 "0" "printf '5\\n'")" && rc=0 || rc=$?
-row "B1" "0/5" "${rc}/${out}" "read_on: a whole answer arrives with its value"
+row "B1" "0/5" "${rc}/${out}" "read_on: a whole answer comes with its value"
 out="$(read_on 1 "0 1" "echo v; false")" && rc=0 || rc=$?
-row "B2" "0/v" "${rc}/${out}" "read_on: an accepted non-zero status is still an answer (the grep -c case)"
+row "B2" "0/v" "${rc}/${out}" "read_on: another status that is allowed is an answer too, as with grep -c"
 out="$(read_on 1 "0" "echo v; false")" && rc=0 || rc=$?
-row "B3" "2" "${rc}" "read_on: a status outside the list is not an answer"
+row "B3" "2" "${rc}" "read_on: a status that is not allowed is not an answer"
 printf 'down' > "${RED}/state/2.mode"
 out="$(read_on 2 "0" "printf x")" && rc=0 || rc=$?
-row "B4" "2" "${rc}" "read_on: a down host is unreadable"
+row "B4" "2" "${rc}" "read_on: a host that is down cannot be read"
 printf '' > "${RED}/state/2.mode"
 printf 'cut' > "${RED}/state/1.mode"
 out="$(read_on 1 "0" "cat naylamp/logs/node.log")" && rc=0 || rc=$?
-row "B5" "2" "${rc}" "read_on: a stream cut mid-cat loses the terminator and is unreadable, the OM.election case"
+row "B5" "2" "${rc}" "read_on: an answer that was cut has no last line and cannot be read"
 printf '' > "${RED}/state/1.mode"
 out="$(read_on 1 "0" "true")" && rc=0 || rc=$?
-row "B6" "0/" "${rc}/${out}" "read_on: an empty answer is a valid answer when the command succeeded"
+row "B6" "0/" "${rc}/${out}" "read_on: an empty answer is an answer when the command ended well"
 out="$(read_on 1 "0" "cd naylamp && cat logs/node.log")" && rc=0 || rc=$?
 want="$(cat "${RED}/home/1/naylamp/logs/node.log")"
-row "B7" "0/$(printf '%s' "${want}" | shasum -a 256 | cut -c1-16)" "${rc}/$(printf '%s' "${out}" | shasum -a 256 | cut -c1-16)" "read_on: the election pull arrives byte for byte"
+row "B7" "0/$(printf '%s' "${want}" | shasum -a 256 | cut -c1-16)" "${rc}/$(printf '%s' "${out}" | shasum -a 256 | cut -c1-16)" "read_on: a log arrives byte for byte"
 out="$(read_on 3 "0" "cd naylamp && cat logs/absent.log")" && rc=0 || rc=$?
-row "B8" "2" "${rc}" "read_on: a missing log is unreadable, not an empty one"
+row "B8" "2" "${rc}" "read_on: a log that is missing cannot be read, and is not an empty one"
 
 # ---- C: alive_on --------------------------------------------------------------
 
 printf '%s' "$$" > "${RED}/home/1/naylamp/naylampd.pid"
 alive_on 1 && rc=0 || rc=$?
-row "C1" "0" "${rc}" "alive_on: a live pid answers alive"
+row "C1" "0" "${rc}" "alive_on: a live pid is alive"
 sleep 0 & deadpid=$!
 wait "${deadpid}" 2>/dev/null || true
 printf '%s' "${deadpid}" > "${RED}/home/1/naylamp/naylampd.pid"
 alive_on 1 && rc=0 || rc=$?
-row "C2" "1" "${rc}" "alive_on: a dead pid answers dead"
+row "C2" "1" "${rc}" "alive_on: a dead pid is dead"
 alive_on 3 && rc=0 || rc=$?
-row "C3" "1" "${rc}" "alive_on: no pidfile answers dead, not unreadable"
+row "C3" "1" "${rc}" "alive_on: with no file for the pid the node is dead, and it could be read"
 printf 'down' > "${RED}/state/2.mode"
 alive_on 2 && rc=0 || rc=$?
-row "C4" "2" "${rc}" "alive_on: a down host is unreadable"
+row "C4" "2" "${rc}" "alive_on: a host that is down cannot be read"
 printf '' > "${RED}/state/2.mode"
 
 # ---- D: omnibus.sh hygiene, from end to end ----
@@ -333,7 +333,7 @@ case "${out}" in
 	*OM.hygiene:\ no\ partition\ rule\ remains*) got="pass" ;;
 	*) got="no-pass" ;;
 esac
-row "D1" "0/pass" "${rc}/${got}" "OM.hygiene over a clean fleet still passes"
+row "D1" "0/pass" "${rc}/${got}" "OM.hygiene passes over a clean fleet"
 
 echo "INPUT 198.51.100.1" >> "${RED}/state/rules.2"
 out="$(bash "${GATE_DIR}/omnibus.sh" hygiene 2>&1)" && rc=0 || rc=$?
@@ -341,7 +341,7 @@ case "${out}" in
 	*OM.hygiene:\ node\ 2\ still\ drops\ input\ from\ node\ 1*) got="fail-leftover" ;;
 	*) got="other" ;;
 esac
-row "D2" "fail-leftover" "${got}" "a leftover DROP rule is still caught, named with its pair"
+row "D2" "fail-leftover" "${got}" "OM.hygiene fails over a rule that was left behind, and names the pair"
 : > "${RED}/state/rules.2"
 
 printf 'down' > "${RED}/state/2.mode"
@@ -351,7 +351,7 @@ case "${out}" in
 	*unreadable*|*did\ not\ answer*|*could\ not\ be\ read*) got="fail-unreadable" ;;
 	*) got="other" ;;
 esac
-row "D3" "fail-unreadable" "${got}" "the DEFER-072 row: an unreadable host can never be hygiene-clean again"
+row "D3" "fail-unreadable" "${got}" "OM.hygiene fails over a host that cannot be read"
 printf '' > "${RED}/state/2.mode"
 
 printf 'red-arm fake naylampd, a DIFFERENT build on node 3\n' > "${RED}/home/3/naylamp/bin/naylampd"
@@ -360,7 +360,7 @@ case "${out}" in
 	*no\ longer\ carry\ the\ same\ naylampd*) got="fail-digest" ;;
 	*) got="other" ;;
 esac
-row "D4" "fail-digest" "${got}" "the digest half, which already failed closed, still does"
+row "D4" "fail-digest" "${got}" "OM.hygiene fails over a host with another binary"
 printf 'red-arm fake naylampd, same build everywhere\n' > "${RED}/home/3/naylamp/bin/naylampd"
 
 # ---- E: health_check of tls.sh ----
@@ -373,38 +373,37 @@ printf 'red-arm fake naylampd, same build everywhere\n' > "${RED}/home/3/naylamp
 # test nothing. So what comes out has to be long enough and to hold read_on.
 hc_src="$(awk '/^health_check\(\) \{/{f=1} f{print} f&&/^\}$/{exit}' "${GATE_DIR}/tls.sh")"
 hc_lines="$(printf '%s\n' "${hc_src}" | grep -c . || true)"
-case "${hc_src}" in *read_on*) hc_form=si ;; *) hc_form=no ;; esac
-if [ "${hc_lines}" -lt 10 ] || [ "${hc_form}" != si ]; then
-	echo "common_red: health_check did not come whole out of tls.sh (${hc_lines} lines, read_on ${hc_form})" >&2
-	echo "common_red: the E rows would call something else or nothing, so this is a failure and not a skip" >&2
+case "${hc_src}" in *read_on*) hc_form=yes ;; *) hc_form=no ;; esac
+if [ "${hc_lines}" -lt 10 ] || [ "${hc_form}" != yes ]; then
+	echo "common_red: health_check was not found whole in tls.sh (${hc_lines} lines, read_on in it: ${hc_form}), so the rows E would test nothing" >&2
 	exit 1
 fi
 eval "${hc_src}"
 
 # E1 is the control: every node can be read and one of them leads.
 out="$(health_check 2>&1)" && rc=0 || rc=$?
-row "E1" "0" "${rc}" "health_check: three readable nodes with a leader among them answer 0"
+row "E1" "0" "${rc}" "health_check: the three are read and one leads: 0"
 
 # E2 and E3 look at one state twice, at the status and at the text. The caller
 # gets the status and the operator gets the line, and both have to be right.
 printf 'nolog' > "${RED}/state/2.mode"
 out="$(health_check 2>&1)" && rc=0 || rc=$?
-row "E2" "0" "${rc}" "health_check: a leader was found, so an unreadable third host does not change the answer"
-said="$(printf '%s\n' "${out}" | grep -c 'node 2: role line COULD NOT BE READ' || true)"
+row "E2" "0" "${rc}" "health_check: one leads and a third one cannot be read: 0"
+said="$(printf '%s\n' "${out}" | grep -c 'node 2: the role line could not be read' || true)"
 lied="$(printf '%s\n' "${out}" | grep -c 'node 2: no role line yet' || true)"
-row "E3" "1/0" "${said}/${lied}" "health_check: the unreadable node is NAMED unreadable, and no longer reported as having no role line"
+row "E3" "1/0" "${said}/${lied}" "and that one is named as one that cannot be read"
 
 # E4: node 1 is the only leader in these logs, so it becomes a follower for two
 # rows and is put back afterwards.
 cp "${RED}/home/1/naylamp/logs/node.log" "${RED}/state/node1.log.kept"
 printf '2026-08-25T00:00:01Z role=follower leader=0 term=0\n2026-08-25T00:00:13Z role=follower leader=1 term=1\n' > "${RED}/home/1/naylamp/logs/node.log"
 out="$(health_check 2>&1)" && rc=0 || rc=$?
-row "E4" "2" "${rc}" "health_check: no leader found AND a host unreadable answers 2, which is not the same as a fleet that has no leader"
+row "E4" "2" "${rc}" "health_check: none leads and one cannot be read: 2"
 
 # E5: with every host readable and no leader, the answer is 1 and not 2.
 printf '' > "${RED}/state/2.mode"
 out="$(health_check 2>&1)" && rc=0 || rc=$?
-row "E5" "1" "${rc}" "health_check: no leader with every host readable is still a plain no, and answers 1"
+row "E5" "1" "${rc}" "health_check: none leads and the three are read: 1"
 cp "${RED}/state/node1.log.kept" "${RED}/home/1/naylamp/logs/node.log"
 
 # ---- F: the third answer of find_leader ----
@@ -426,7 +425,7 @@ fl_src=""
 fl_take() { # $1 file, $2 function, $3 fewest lines, $4 text it has to hold
 	fl_src="$(awk -v fn="^$2\\\\(\\\\) \\\\{" '$0 ~ fn {f=1} f{print} f&&/^\}$/{exit}' "$1")"
 	if [ "$(printf '%s\n' "${fl_src}" | grep -c . || true)" -lt "$3" ] || ! grep -q -- "$4" <<< "${fl_src}"; then
-		echo "common_red: ${2} did not come whole out of ${1}; the F rows would test nothing" >&2
+		echo "common_red: ${2} was not found whole in ${1}, so the rows F would test nothing" >&2
 		return 1
 	fi
 	return 0
@@ -453,15 +452,15 @@ printf "${LIDER}" 2 > "${RED}/home/2/naylamp/logs/node.log"
 printf "${SEGUIDOR}" > "${RED}/home/3/naylamp/logs/node.log"
 printf 'nolog' > "${RED}/state/2.mode"
 lr=0; leader_role 2 >/dev/null || lr=$?
-row "F1" "2" "${lr}" "leader_role: a live host whose log cannot be read answers 2, which is the value the OM.kill branch reads"
+row "F1" "2" "${lr}" "leader_role: a host whose log cannot be read: 2"
 rc=0; out="$(find_leader 2>/dev/null)" || rc=$?
-row "F2" "2/" "${rc}/${out}" "find_leader, guarded shape, unreadable ROLE LINE: no leader found AND a host unreadable answers 2, not the 1 that means there is none"
+row "F2" "2/" "${rc}/${out}" "find_leader of omnibus.sh: none leads and the log of one cannot be read: 2"
 printf '' > "${RED}/state/2.mode"
 
 # The other way in: what cannot be read is whether the node is alive.
 printf 'down' > "${RED}/state/2.mode"
 rc=0; out="$(find_leader 2>/dev/null)" || rc=$?
-row "F3" "2/" "${rc}/${out}" "find_leader, guarded shape, unreadable LIVENESS: the other way into the third value, which no row reached before"
+row "F3" "2/" "${rc}/${out}" "find_leader of omnibus.sh: none leads and one does not say whether it is alive: 2"
 printf '' > "${RED}/state/2.mode"
 
 # And the case it must not be confused with: a dead node does not give the third
@@ -473,7 +472,7 @@ printf '%s' "${muerto}" > "${RED}/home/3/naylamp/naylampd.pid"
 # looks at the dead node, and this row would test something else.
 printf "${SEGUIDOR}" > "${RED}/home/2/naylamp/logs/node.log"
 rc=0; out="$(find_leader 2>/dev/null)" || rc=$?
-row "F4" "1/" "${rc}/${out}" "find_leader, guarded shape: a DEAD node does not raise the third value, which is the distinction the guard exists for"
+row "F4" "1/" "${rc}/${out}" "find_leader of omnibus.sh: none leads and one is dead: 1"
 printf '%s' "$$" > "${RED}/home/3/naylamp/naylampd.pid"
 
 # The form without that check, on the same state.
@@ -482,14 +481,14 @@ eval "${fl_src}"
 printf "${LIDER}" 2 > "${RED}/home/2/naylamp/logs/node.log"
 printf 'nolog' > "${RED}/state/2.mode"
 rc=0; out="$(find_leader 2>/dev/null)" || rc=$?
-row "F5" "2/" "${rc}/${out}" "find_leader without the guard: the same state gives the same 2, so the two code shapes agree"
+row "F5" "2/" "${rc}/${out}" "find_leader of servicehealth.sh: none leads and the log of one cannot be read: 2"
 printf '' > "${RED}/state/2.mode"
 
 # 2 does not take the place of 1: with every host readable and no leader,
 # the answer is a plain no.
 printf "${SEGUIDOR}" > "${RED}/home/2/naylamp/logs/node.log"
 rc=0; out="$(find_leader 2>/dev/null)" || rc=$?
-row "F6" "1/" "${rc}/${out}" "find_leader: no leader with every host readable is still a plain no, and answers 1"
+row "F6" "1/" "${rc}/${out}" "find_leader of servicehealth.sh: none leads and the three are read: 1"
 
 # A leader that is found is a leader even when another host cannot be read.
 # The unreadable one comes before the leader; after it, the function would
@@ -497,7 +496,7 @@ row "F6" "1/" "${rc}/${out}" "find_leader: no leader with every host readable is
 printf 'nolog' > "${RED}/state/1.mode"
 printf "${LIDER}" 3 > "${RED}/home/3/naylamp/logs/node.log"
 rc=0; out="$(find_leader 2>/dev/null)" || rc=$?
-row "F7" "0/3" "${rc}/${out}" "find_leader: a leader found AFTER an unreadable host is still a leader, which is the order that proves it"
+row "F7" "0/3" "${rc}/${out}" "find_leader of servicehealth.sh: a leader found after a host that cannot be read is the leader"
 printf '' > "${RED}/state/1.mode"
 
 # ---- F8: the note, from end to end, on a path that ends well ----
@@ -540,11 +539,11 @@ nota_out="$(
 	ensure_leader_off_1
 	echo "rc=$?"
 )"
-dice="$(printf '%s\n' "${nota_out}" | grep -c 'could NOT BE NAMED' || true)"
+dice="$(printf '%s\n' "${nota_out}" | grep -c 'could not be named' || true)"
 nombra="$(printf '%s\n' "${nota_out}" | grep -c 'find_leader: node 2 .*could not be read' || true)"
 miente="$(printf '%s\n' "${nota_out}" | grep -c 'leader is on node none' || true)"
 verde="$(printf '%s\n' "${nota_out}" | grep -c '^rc=0$' || true)"
-row "F8" "1/1/0/1" "${dice}/${nombra}/${miente}/${verde}" "the run says the leader could not be named AND names the host on stderr, never says none, and the loop RECOVERS so the run goes on to seal"
+row "F8" "1/1/0/1" "${dice}/${nombra}/${miente}/${verde}" "ensure_leader_off_1 says that the leader could not be named, and why, and goes on to its end"
 printf '' > "${RED}/state/2.mode"
 cp "${RED}/state/node1.log.f" "${RED}/home/1/naylamp/logs/node.log"
 cp "${RED}/state/node2.log.f" "${RED}/home/2/naylamp/logs/node.log"
@@ -572,16 +571,16 @@ printf "${CONV}" leader   > "${RED}/home/1/naylamp/logs/node.log"
 printf "${CONV}" follower > "${RED}/home/2/naylamp/logs/node.log"
 printf "${CONV}" follower > "${RED}/home/3/naylamp/logs/node.log"
 rc=0; wait_converged 0 || rc=$?
-row "G1" "0" "${rc}" "wait_converged: one leader and all three naming it is converged, which is the control"
+row "G1" "0" "${rc}" "wait_converged: one leads and the three name it: 0"
 
 printf 'nolog' > "${RED}/state/3.mode"
 rc=0; wait_converged 0 || rc=$?
-row "G2" "2" "${rc}" "wait_converged: a fleet that IS converged with one host unreadable answers 2, where it used to answer 1 and the note said it had not reconverged"
+row "G2" "2" "${rc}" "wait_converged: the same, with one that cannot be read: 2"
 printf '' > "${RED}/state/3.mode"
 
 printf "${CONV}" follower > "${RED}/home/1/naylamp/logs/node.log"
 rc=0; wait_converged 0 || rc=$?
-row "G3" "1" "${rc}" "wait_converged: no leader with every host readable is still a plain no, so the 2 does not swallow the 1"
+row "G3" "1" "${rc}" "wait_converged: none leads and the three are read: 1"
 
 # ---- H: the three branches that use the answer ----
 #
@@ -592,12 +591,12 @@ row "G3" "1" "${rc}" "wait_converged: no leader with every host readable is stil
 # to the `fi`, and runs with wait_converged set to each of its three values.
 h_src="$(awk '/^\tlocal wc=0$/{f=1} f{print} f&&/^\tfi$/{exit}' "${GATE_DIR}/checkquorum.sh")"
 if [ "$(printf '%s\n' "${h_src}" | grep -c . || true)" -lt 12 ] || ! [[ ${h_src} == *'wc}" -eq 2'* ]]; then
-	echo "common_red: el bloque de las tres ramas no salio entero de checkquorum.sh; las filas H no medirian nada" >&2
+	echo "common_red: the three branches of f1_red were not found whole in checkquorum.sh, so the rows H would test nothing" >&2
 	exit 1
 fi
 w_src="$(awk '/^wait_converged\(\) \{/{f=1} f{print} f&&/^\}$/{exit}' "${GATE_DIR}/checkquorum.sh")"
 if [ "$(printf '%s\n' "${w_src}" | grep -c . || true)" -lt 20 ] || ! [[ ${w_src} == *'unread=0'* ]]; then
-	echo "common_red: wait_converged no salio entera de checkquorum.sh; H6 y H7 no medirian nada" >&2
+	echo "common_red: wait_converged was not found whole in checkquorum.sh, so H6 and H7 would test nothing" >&2
 	exit 1
 fi
 
@@ -615,18 +614,18 @@ ${h_src}
 	)
 }
 got="$(h_rama 0 0 | grep -c 'reconverged after heal, leader is node 1' || true)"
-row "H1" "1" "${got}" "the if names the leader when wait_converged answers 0, which is the branch a green run lands in normally"
-got="$(h_rama 2 0 | grep -c 'could NOT BE TOLD' || true)"
+row "H1" "1" "${got}" "f1_red: with a 0 from wait_converged the note names the leader"
+got="$(h_rama 2 0 | grep -c 'could not be told within' || true)"
 lie="$(h_rama 2 0 | grep -c 'did not reconverge' || true)"
-row "H2" "1/0" "${got}/${lie}" "and with 2 it says the answer could not be told, where it used to assert the cluster had not reconverged: the tenth site, on the branch that is the WIDE path"
+row "H2" "1/0" "${got}/${lie}" "f1_red: with a 2 it says that this could not be told"
 got="$(h_rama 1 0 | grep -c 'did not reconverge' || true)"
-row "H3" "1" "${got}" "and with 1 it still says the cluster did not reconverge, because that one is true and the fix must not swallow it"
+row "H3" "1" "${got}" "f1_red: with a 1 it says that the cluster did not reconverge"
 
 # H4 and H5: the other two branches of the inner `if`, the one of find_leader.
-got="$(h_rama 0 2 | grep -c 'could NOT BE NAMED because' || true)"
-row "H4" "1" "${got}" "the inner if names the read as unreadable when find_leader answers 2, instead of reporting no leader"
+got="$(h_rama 0 2 | grep -c 'could not be named because' || true)"
+row "H4" "1" "${got}" "f1_red: with a 2 from find_leader the note says that the leader could not be named"
 got="$(h_rama 0 1 | grep -c 'no node reports the leader role' || true)"
-row "H5" "1" "${got}" "and with 1 it says no node reports it, which is the true one and must survive the fix"
+row "H5" "1" "${got}" "f1_red: with a 1 from find_leader it says that no node reports the role"
 
 # H6: wait_converged does not give up at the first unreadable answer. G1 to G3
 # call it with no time to wait, so they go through its loop once.
@@ -664,14 +663,14 @@ h_bucle() { # $1 the value of the first turn, $2 the one of the others
 	)
 }
 got="$(h_bucle 2 1 | tail -1)"
-row "H6" "rc=1" "${got}" "wait_converged does not let one unreadable read taint the budget: the latch describes the LAST read, not the history"
+row "H6" "rc=1" "${got}" "wait_converged: the answer comes from its last look, and not from one before it"
 got="$(h_bucle 2 2 | tail -1)"
-row "H7" "rc=2" "${got}" "and when the budget really runs out with a read still missing, it does answer 2"
+row "H7" "rc=2" "${got}" "wait_converged: when time runs out and its last look could not read a host: 2"
 
 # H8 and H9: the two branches of the precondition of F0.
 p_src="$(awk '/^precondition\(\) \{/{f=1} f{print} f&&/^\}$/{exit}' "${GATE_DIR}/checkquorum.sh")"
 if [ "$(printf '%s\n' "${p_src}" | grep -c . || true)" -lt 25 ] || ! [[ ${p_src} == *'rl0rc}" -ne 0'* ]]; then
-	echo "common_red: precondition no salio entera de checkquorum.sh; las filas H8 y H9 no medirian nada" >&2
+	echo "common_red: precondition was not found whole in checkquorum.sh, so H8 and H9 would test nothing" >&2
 	exit 1
 fi
 h_pre() { # $1 what leader_role returns, $2 what wait_converged returns
@@ -691,9 +690,9 @@ h_pre() { # $1 what leader_role returns, $2 what wait_converged returns
 	)
 }
 got="$(h_pre 2 0 | grep -c 'answers alive but its role line could not be read' || true)"
-row "H8" "1" "${got}" "F0 stops naming the unreadable role line instead of claiming the node has none, which is what used to make the branch below unreachable"
+row "H8" "1" "${got}" "precondition: a role line that cannot be read stops the run, and the message says so"
 got="$(h_pre 0 2 | grep -c 'could not be told' || true)"
-row "H9" "1" "${got}" "and F0's own third value has a row, which it did not: a mutant killing its condition left the whole arm green"
+row "H9" "1" "${got}" "precondition: so does a convergence that could not be told"
 
 cp "${RED}/state/node1.log.f" "${RED}/home/1/naylamp/logs/node.log"
 cp "${RED}/state/node2.log.f" "${RED}/home/2/naylamp/logs/node.log"
@@ -733,21 +732,21 @@ else
 	# to a closed pipe. Under pipefail that status would end the script too. It
 	# says nothing about the files, so here it is dropped.
 	if [ "${diff_rc}" -gt 1 ]; then
-		eq="UNREADABLE: diff could not compare the sweep against ${PINS} (status ${diff_rc}): $(printf '%s' "${diff_out}" | head -n 1 || true)"
+		eq="diff failed with status ${diff_rc}: $(printf '%s' "${diff_out}" | head -n 1 || true)"
 	else
-		eq="MISMATCH: $(printf '%s\n' "${diff_out}" | head -n 4 | tr '\n' ';' || true)"
+		eq="different: $(printf '%s\n' "${diff_out}" | head -n 4 | tr '\n' ';' || true)"
 	fi
 fi
-row "T1" "equal" "${eq}" "tripwire: the sweep over the gates equals the pinned set byte for byte, nobody judges a hit"
+row "T1" "equal" "${eq}" "the lines of gate/ with one of the two forms are the ones of gate/common_red_pins.txt"
 
 staged="${RED}/state/tripwire-stage.sh"
 printf 'if run_on 1 "test -e x"; then :; fi\nrun_on 1 "cat f" 2>/dev/null | grep -q yes\n' > "${staged}"
 hits="$(grep -cE "${BANNED_RE}" "${staged}" || true)"
-row "T2" "2" "${hits}" "tripwire, red of the tripwire: the two banned shapes are caught when staged"
+row "T2" "2" "${hits}" "both forms are found in a file made for it"
 
 printf '# if run_on 1 "test -e x"; then :; fi\n' > "${staged}"
 hits="$(grep -cE "${BANNED_RE}" "${staged}" || true)"
-row "T3" "1" "${hits}" "tripwire: a comment naming the idiom shows in the sweep like any other line, so it can only live as a pin, never as a judgment call"
+row "T3" "1" "${hits}" "and in a comment too"
 
 # ---- verdict ------------------------------------------------------------------
 

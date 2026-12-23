@@ -321,7 +321,7 @@ fila() {
 	[ -z "${v}" ] && v="(no verdict)"
 	# Whether the run reached its own end or was cut short. The script says it
 	# in its output, also when it prints the verdicts from its exit trap.
-	if [[ ${salida} == *'the run ABORTED before reaching its verdict block'* ]]; then
+	if [[ ${salida} == *'the run stopped before its verdicts'* ]]; then
 		llego_final=abort
 	else
 		llego_final=carry
@@ -454,7 +454,7 @@ set +e
 salida="$(NAYLAMP_P2_LOCAL=1 NAYLAMP_P2_REPO="${REPO_DIR}" "${copia}" all 2>&1)"; rc=$?
 set -e
 FILAS=$((FILAS + 1))
-if [ "${rc}" -eq 2 ] && [[ ${salida} == *'not the shape this script deletes by'* ]] && ! [[ ${salida} == *'gate: verdict '* ]]; then
+if [ "${rc}" -eq 2 ] && [[ ${salida} == *'does not have the form of the folders this script removes'* ]] && ! [[ ${salida} == *'gate: verdict '* ]]; then
 	anota_fila OK; echo "F2-run-id                  a run id of another form: it exits 2 before it makes anything   OK"
 	NO_EMPIEZAN=$((NO_EMPIEZAN + 1))
 else

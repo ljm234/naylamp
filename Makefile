@@ -119,13 +119,12 @@ clean:
 		done; \
 		if [ -n "$$alive" ] && [ -z "$(KILL_RUNNING_OK)" ]; then \
 			echo "make: refusing to clean: a gate run is still writing:$$alive" >&2; \
-			echo "make: its RUNNING marker carries a pid that is alive. Wait for it, or stop it." >&2; \
-			echo "make: UNSEALED_OK=1 does NOT override this one, on purpose. The switch that" >&2; \
-			echo "make: kills a paid run has to be typed on purpose: make clean KILL_RUNNING_OK=1" >&2; \
+			echo "make: its RUNNING file names a live process. Wait for it, or stop it." >&2; \
+			echo "make: UNSEALED_OK=1 does not cover this. To delete it anyway: make clean KILL_RUNNING_OK=1" >&2; \
 			exit 1; \
 		fi; \
 		if [ -n "$$stale" ]; then \
-			echo "make: sweeping the remains of runs that did not finish:$$stale" >&2; \
+			echo "make: removing what is left of runs that did not finish:$$stale" >&2; \
 		fi; \
 	}
 	@test ! -d gate/out || { \
@@ -134,7 +133,7 @@ clean:
 			! -exec test -e {}/SEALED \; \
 			-exec sh -c 'test -n "$$(ls -A "$$1" | grep -vx RUNNING)"' _ {} \; -print | sed 's#.*/##' | tr '\n' ' '); \
 		if [ -n "$$u" ] && [ -z "$(UNSEALED_OK)" ]; then \
-			echo "make: refusing to clean: iron artifacts with no SEALED file: $$u" >&2; \
+			echo "make: refusing to clean: artifacts of real runs with no SEALED file: $$u" >&2; \
 			echo "make: seal one by writing gate/out/<name>/SEALED with who cites it and why it is kept," >&2; \
 			echo "make: or run: make clean UNSEALED_OK=1" >&2; \
 			exit 1; \

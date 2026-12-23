@@ -223,7 +223,7 @@ find_leader() {
 		# leader_role returns 2 for a host that cannot be read, which is not the
 		# same as a follower.
 		if ! rl="$(leader_role "$n")"; then
-			echo "gate: find_leader: node ${n} could not be read and is skipped; that is not the same as not being leader" >&2
+			echo "gate: find_leader: node ${n} could not be read and is skipped" >&2
 			unread=1
 			continue
 		fi
@@ -360,11 +360,11 @@ ensure_leader_off_1() {
 		# well after it, and "there is no leader" would then be a false line
 		# in its record.
 		if [ "${rc}" -eq 2 ]; then
-			note "the leader could NOT BE NAMED: a node's role line could not be read, which is not the same as there being no leader; redrawing (attempt ${tries}) to land it on node 2 or 3"
+			note "the leader could not be named, because the role line of a node could not be read; trying again (attempt ${tries}) to have it on node 2 or 3"
 		elif [ -z "${L}" ]; then
-			note "no node reports the leader role; redrawing (attempt ${tries}) to land it on node 2 or 3"
+			note "no node reports the leader role; trying again (attempt ${tries}) to have it on node 2 or 3"
 		else
-			note "leader is on node ${L}; redrawing (attempt ${tries}) to land it on node 2 or 3"
+			note "the leader is on node ${L}; trying again (attempt ${tries}) to have it on node 2 or 3"
 		fi
 		"${GATE_DIR}/cluster.sh" stop >/dev/null 2>&1 || true
 		"${GATE_DIR}/cluster.sh" start >/dev/null 2>&1 || true
@@ -405,7 +405,7 @@ record_binary_digests() {
 		# no digest, and that is not an empty one either.
 		d="$(run_on "$n" 'sha256sum naylamp/bin/naylampd 2>/dev/null | cut -d" " -f1' 2>/dev/null | tr -dc '0-9a-f')" && rc=0 || rc=$?
 		if [ "${rc}" -ne 0 ]; then
-			note "node ${n} naylampd sha256 could not be read (ssh exited ${rc}); an unreadable host is not a matching build"
+			note "node ${n} naylampd sha256 could not be read (ssh exited ${rc})"
 			SAME_BINARY=0
 			continue
 		fi
@@ -430,10 +430,10 @@ pre() {
 	"${GATE_DIR}/deploy.sh" || stop "SH.pre: deploy.sh failed; cannot run the gate"
 	record_binary_digests
 	if [ "${SAME_BINARY}" -ne 1 ]; then
-		stop "SH.pre: the three hosts are not known to carry the same naylampd; one or more of them differs or could not be read, and the notes above say which. The fleet must be homogeneous AND readable before any verdict"
+		stop "SH.pre: the three hosts do not have the same naylampd, or one of them could not be read; the notes above say which"
 	fi
 	if ! prepare_phase ""; then
-		stop "SH.pre: no leader landed on node 2 or 3 within ${RESTART_TRIES} redraws; node 1 kept winning, so relocate leadership by hand and re-run"
+		stop "SH.pre: the leader was not on node 2 or 3 after ${RESTART_TRIES} tries; move it by hand and run this again"
 	fi
 	note "SH.pre: ready, leader is node $(find_leader)"
 }
@@ -442,9 +442,9 @@ pre() {
 # it. A write to the muted leader has to fail and the rule has to count packets,
 # which also shows that a new TCP connection does not get past it.
 bite() {
-	note "SH.bite: the client-ack mute must bite before any later verdict is trusted"
+	note "SH.bite: the rule that mutes the acknowledgements to the client has to work before the checks that use it"
 	if ! prepare_phase ""; then
-		stop "SH.bite: no leader landed on node 2 or 3 within ${RESTART_TRIES} redraws"
+		stop "SH.bite: the leader was not on node 2 or 3 after ${RESTART_TRIES} tries"
 	fi
 	local L
 	L="$(find_leader || true)"
@@ -454,10 +454,10 @@ bite() {
 	local ar=0
 	mute_installed "$L" || ar=$?
 	if [ "${ar}" -eq 1 ]; then
-		stop "SH.bite: the mute rule is not present on node ${L} after applying it; the instrument failed to install"
+		stop "SH.bite: the mute rule is not present on node ${L} after applying it"
 	fi
 	if [ "${ar}" -eq 2 ]; then
-		stop "SH.bite: node ${L} could not be read after applying the mute; the instrument cannot be attested either way"
+		stop "SH.bite: node ${L} could not be read after applying the mute"
 	fi
 	note "SH.bite: mute rule confirmed on node ${L}"
 
@@ -467,15 +467,15 @@ bite() {
 	printf '%s\n' "${out}"
 	ex="$(field exit "${out}")"
 	pkts="$(mute_pkts "$L")" || {
-		fail "SH.bite: the DROP counter on node ${L} could not be read; the bite cannot be attested either way"
+		fail "SH.bite: the DROP counter on node ${L} could not be read"
 		end_check SH.bite
 		"${GATE_DIR}/partition.sh" unmute "$L" >/dev/null 2>&1 || true
 		return
 	}
 	if [ "${ex:-}" = 1 ] && [ "${pkts:-0}" -gt 0 ]; then
-		pass "SH.bite: a write to the muted leader ${L} gave exit ${ex} and the DROP rule counted ${pkts} packets, so the mute drops real client-ack traffic and a TCP re-dial does not slip past it"
+		pass "SH.bite: a write to the muted leader ${L} gave exit ${ex} and the DROP rule counted ${pkts} packets, so the rule drops the acknowledgements, and a new TCP connection does not get around it"
 	else
-		fail "SH.bite: expected exit 1 with DROP packets above 0 (got exit=${ex:-none} pkts=${pkts:-0}); the mute did not bite, so no later verdict can be trusted"
+		fail "SH.bite: expected exit 1 with DROP packets above 0 (got exit=${ex:-none} pkts=${pkts:-0}), so the rule does not work"
 	fi
 	end_check SH.bite
 	"${GATE_DIR}/partition.sh" unmute "$L" >/dev/null 2>&1 || true
@@ -485,9 +485,9 @@ bite() {
 # load whose first attempt reaches a follower. The leader must not step down and
 # every operation must be served.
 negative() {
-	note "SH.negative: healthy cluster, feature on, no mute; the leader must never cede and every op is served"
+	note "SH.negative: healthy cluster, feature on, no mute; the leader never steps down and every operation is served"
 	if ! prepare_phase "-service-health"; then
-		stop "SH.negative: no leader landed on node 2 or 3 within ${RESTART_TRIES} redraws with the feature on"
+		stop "SH.negative: the leader was not on node 2 or 3 after ${RESTART_TRIES} tries with the feature on"
 	fi
 	local L
 	L="$(find_leader || true)"
@@ -511,7 +511,7 @@ negative() {
 	if [ "${ex:-}" = 0 ] &&
 		[ -n "${served}" ] && [ -n "${attempted}" ] && [ "${served}" -gt 0 ] && [ "$((attempted - served))" -le 1 ] &&
 		[ "${counts_ok}" -eq 1 ] && [ "${rc_after:-0}" = "${rc_before:-0}" ] && [ "${alive_rc}" -eq 0 ]; then
-		pass "SH.negative: over ${NEG_LOAD_S}s the leader ${L} served every completed operation (${served}/${attempted}, at most one deadline-truncated) and never changed role (role lines held at ${rc_after}), so a healthy served leader is not unseated by the signal"
+		pass "SH.negative: over ${NEG_LOAD_S}s the leader ${L} served every completed operation (${served}/${attempted}, at most one deadline-truncated) and never changed role (role lines held at ${rc_after}), so the signal does not unseat a healthy leader"
 	else
 		local alive
 		case "${alive_rc}" in
@@ -530,9 +530,9 @@ negative() {
 # for a time of the same order as the budget of the check below, and the
 # operation is never served.
 attribution() {
-	note "SH.attribution: feature off (the deployed default), under mute, no heal; the leader holds and the op is never served"
+	note "SH.attribution: feature off (the deployed default), muted all the time; the leader stays and the operation is never served"
 	if ! prepare_phase ""; then
-		stop "SH.attribution: no leader landed on node 2 or 3 within ${RESTART_TRIES} redraws"
+		stop "SH.attribution: the leader was not on node 2 or 3 after ${RESTART_TRIES} tries"
 	fi
 	local L
 	L="$(find_leader || true)"
@@ -547,7 +547,7 @@ attribution() {
 		stop "SH.attribution: the mute rule is not present on node ${L} after applying it"
 	fi
 	if [ "${ar}" -eq 2 ]; then
-		stop "SH.attribution: node ${L} could not be read after applying the mute; the instrument cannot be attested either way"
+		stop "SH.attribution: node ${L} could not be read after applying the mute"
 	fi
 
 	begin_check
@@ -558,7 +558,7 @@ attribution() {
 	ex="$(field exit "${out}")"
 	rc_after="$(role_line_count "$L")" || counts_ok=0
 	pkts="$(mute_pkts "$L")" || {
-		fail "SH.attribution: the DROP counter on node ${L} could not be read; the status quo cannot be attested either way"
+		fail "SH.attribution: the DROP counter on node ${L} could not be read"
 		end_check SH.attribution
 		"${GATE_DIR}/partition.sh" unmute "$L" >/dev/null 2>&1 || true
 		return
@@ -570,7 +570,7 @@ attribution() {
 		2) alive=unreadable ;;
 	esac
 	if [ "${ex:-}" = 1 ] && [ "${counts_ok}" -eq 1 ] && [ "${rc_after:-0}" = "${rc_before:-0}" ] && [ "${alive}" = yes ] && [ "${pkts:-0}" -gt 0 ]; then
-		pass "SH.attribution: with the feature off the muted leader ${L} held office for ${RETAIN_S}s (role lines unchanged at ${rc_after}, pid alive, DROP counted ${pkts} packets) and the write was never served (exit ${ex}), the measured status quo"
+		pass "SH.attribution: with the feature off the muted leader ${L} held office for ${RETAIN_S}s (role lines unchanged at ${rc_after}, pid alive, DROP counted ${pkts} packets) and the write was never served (exit ${ex})"
 	else
 		local counts_note=""
 		[ "${counts_ok}" -eq 1 ] || counts_note="; the role-line count could not be read, so the held-office claim cannot be attested either way"
@@ -585,9 +585,9 @@ attribution() {
 # served within the budget while the rule is still there and counts packets. If
 # the old leader wins again, it is muted again and steps down again.
 positive() {
-	note "SH.positive: feature on, under mute, no heal; the leader cedes, a peer serves the client, the edge never heals"
+	note "SH.positive: feature on, muted all the time; the leader steps down and a peer serves the client"
 	if ! prepare_phase "-service-health"; then
-		stop "SH.positive: no leader landed on node 2 or 3 within ${RESTART_TRIES} redraws with the feature on"
+		stop "SH.positive: the leader was not on node 2 or 3 after ${RESTART_TRIES} tries with the feature on"
 	fi
 	local L n
 	L="$(find_leader || true)"
@@ -609,13 +609,13 @@ positive() {
 		stop "SH.positive: the mute rule is not present on node ${L} after applying it"
 	fi
 	if [ "${ar}" -eq 2 ]; then
-		stop "SH.positive: node ${L} could not be read after applying the mute; the instrument cannot be attested either way"
+		stop "SH.positive: node ${L} could not be read after applying the mute"
 	fi
 
 	begin_check
 	local out ex served rc_after cede_after newl="" pkts=0 pkts_ok=1 ok=1
 	if [ "${counts_ok}" -ne 1 ]; then
-		fail "SH.positive: baseline counts could not be read on ${L} and its peers; a comparison without a baseline is not a comparison, and a fabricated 0 is exactly the DEFER-072 collapse"
+		fail "SH.positive: the counts before the load could not be read on ${L} and its peers"
 		ok=0
 	fi
 	out="$(client_reach "${SERVICE_BUDGET_S}s" "${LOAD_COUNT}")"
@@ -625,7 +625,7 @@ positive() {
 	rc_after="$(role_line_count "$L")" || counts_ok=0
 	cede_after="$(ceded_count "$L")" || counts_ok=0
 	pkts="$(mute_pkts "$L")" || {
-		fail "SH.positive: the DROP counter on node ${L} could not be read; the bite cannot be attested either way"
+		fail "SH.positive: the DROP counter on node ${L} could not be read"
 		ok=0
 		pkts_ok=0
 	}
@@ -646,18 +646,18 @@ positive() {
 		[ "${cede_after:-0}" -gt "${cede_before:-0}" ] || { fail "SH.positive: node ${L} logged no new role=follower leader=0 (cedes ${cede_before:-0} to ${cede_after:-0}); the muted leader did not step down"; ok=0; }
 		[ "${rc_after:-0}" -gt "${rc_before:-0}" ] || { fail "SH.positive: node ${L} role line count did not move (${rc_before:-0} to ${rc_after:-0}); no role change observed"; ok=0; }
 	else
-		fail "SH.positive: the role and cede counts on node ${L} could not be read across the verdict; the step-down cannot be attested either way"
+		fail "SH.positive: the counts of node ${L} could not be read before and after, so it is not known whether it stepped down"
 		ok=0
 	fi
-	[ "${peers_ok}" -eq 1 ] || { fail "SH.positive: a peer's leader count could not be read; the takeover cannot be attested either way"; ok=0; }
+	[ "${peers_ok}" -eq 1 ] || { fail "SH.positive: the count of leader lines of a peer could not be read, so it is not known whether one took office"; ok=0; }
 	[ "${peers_ok}" -eq 1 ] && [ -z "${newl}" ] && { fail "SH.positive: no peer other than ${L} took the term after the step-down"; ok=0; }
 	ar=0
 	mute_installed "$L" || ar=$?
-	[ "${ar}" -eq 1 ] && { fail "SH.positive: the DROP rule on ${L} was gone at ack time; the edge was healed during the verdict"; ok=0; }
-	[ "${ar}" -eq 2 ] && { fail "SH.positive: node ${L} could not be read at ack time; the never-healed claim cannot be attested either way"; ok=0; }
-	[ "${pkts_ok}" -eq 1 ] && [ "${pkts:-0}" -le 0 ] && { fail "SH.positive: the DROP rule on ${L} counted 0 packets; the mute did not bite during the verdict"; ok=0; }
+	[ "${ar}" -eq 1 ] && { fail "SH.positive: the DROP rule on ${L} was gone when the write was acknowledged"; ok=0; }
+	[ "${ar}" -eq 2 ] && { fail "SH.positive: node ${L} could not be read when the write was acknowledged, so it is not known whether the rule was still there"; ok=0; }
+	[ "${pkts_ok}" -eq 1 ] && [ "${pkts:-0}" -le 0 ] && { fail "SH.positive: the DROP rule on ${L} counted 0 packets"; ok=0; }
 	if [ "${ok}" -eq 1 ]; then
-		pass "SH.positive: the muted leader ${L} ceded to role=follower leader=0 (cedes ${cede_before:-0} to ${cede_after:-0}), node ${newl} took the term, and the client was served (exit ${ex}, ${served}) within ${SERVICE_BUDGET_S}s while the DROP rule stayed installed and counted ${pkts} packets, the edge never healed"
+		pass "SH.positive: the muted leader ${L} stepped down to role=follower leader=0 (cedes ${cede_before:-0} to ${cede_after:-0}), node ${newl} took the term, and the client was served (exit ${ex}, ${served}) within ${SERVICE_BUDGET_S}s while the DROP rule stayed in place and counted ${pkts} packets"
 	fi
 	end_check SH.positive
 	"${GATE_DIR}/partition.sh" unmute "$L" >/dev/null 2>&1 || true
@@ -689,7 +689,7 @@ hygiene() {
 	if [ "${clean}" -eq 1 ] && [ "${SAME_BINARY}" = 1 ] && [ -n "${FIRST_DIGEST}" ]; then
 		pass "SH.hygiene: no client-ack DROP rule remains on nodes 2 or 3, and all three hosts ran the same naylampd (sha256 ${FIRST_DIGEST})"
 	else
-		fail "SH.hygiene: a mute rule remained on node(s)${leftover:- none}, or the fleet was not homogeneous (same_binary=${SAME_BINARY} digest=${FIRST_DIGEST:-none}); a node marked unreadable could not be read, which is not the same as clean"
+		fail "SH.hygiene: a mute rule remained on node(s)${leftover:- none}, or the fleet was not homogeneous (same_binary=${SAME_BINARY} digest=${FIRST_DIGEST:-none}); a node marked unreadable could not be read"
 	fi
 	end_check SH.hygiene
 }
@@ -699,7 +699,7 @@ hygiene() {
 teardown
 left="$(verify_unmuted || true)"
 if [ -n "${left}" ]; then
-	stop "servicehealth: nodes 2 and 3 are not mute-clean at start:${left}; an old rule or an unreadable host would poison every verdict below. Check the hosts and run 'servicehealth.sh heal'"
+	stop "servicehealth: nodes 2 and 3 are not free of the mute rule at the start:${left}. Check the hosts and run 'servicehealth.sh heal'"
 fi
 
 cmd="${1:-all}"

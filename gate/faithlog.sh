@@ -144,7 +144,7 @@ find_leader() {
 		# leader_role returns 2 for a host that cannot be read, which is not the
 		# same as a follower.
 		if ! rl="$(leader_role "$n")"; then
-			echo "gate: find_leader: node ${n} could not be read and is skipped; that is not the same as not being leader" >&2
+			echo "gate: find_leader: node ${n} could not be read and is skipped" >&2
 			unread=1
 			continue
 		fi
@@ -247,7 +247,7 @@ guard_originals() {
 	[ "${checked}" -eq 0 ] && return 0
 	if [ "${checked}" -ne "${want}" ]; then
 		record_verdict FL.guard fail
-		echo "gate: FAIL guard: only ${checked} of ${want} original data directories had a checksum captured, so this verdict cannot say the originals are untouched; it can only say that the ${checked} it could read are" >&2
+		echo "gate: FAIL guard: only ${checked} of ${want} original data directories had a checksum captured, so it is not known whether the others are untouched" >&2
 	elif [ "${changed}" -eq 0 ]; then
 		record_verdict FL.guard pass
 		echo "gate: guard: all ${want} original data directories are byte-identical before and after, one by one; every tool touched only copies" >&2
@@ -315,7 +315,7 @@ green() {
 		if faithful "${out}"; then
 			pass "FL.green: node ${n} committed log is faithful (exit=0)"
 		else
-			fail "FL.green: node ${n} committed log did not verify faithful; a healthy replica must be a faithful record of the acked workload"
+			fail "FL.green: node ${n} committed log did not verify faithful"
 		fi
 	done
 	end_check FL.green
@@ -324,7 +324,7 @@ green() {
 # ---- red --------------------------------------------------------------------
 
 red() {
-	note "FL.red: four defects injected into copies on node 1; the three real defects must red and the idempotent duplicate must stay green"
+	note "FL.red: four changes made to copies on node 1. Three are defects and have to be found; the fourth is a write that was repeated, which is allowed"
 	begin_check
 	# One copy feeds the injector and each change goes to a folder of its own,
 	# so the injector never writes to what it reads.
@@ -335,41 +335,41 @@ red() {
 	run_on 1 "cd naylamp && ./bin/naylamp faultlog -mode phantom -src data.red.src -out data.red.phantom -phantom-id ${PHANTOM_ID}" 2>&1 || fail "FL.red: phantom injection failed"
 	out="$(verify_copy 1 data.red.phantom)"
 	printf '%s\n' "${out}"
-	if notfaithful "${out}"; then pass "FL.red: the phantom id was caught (exit=1)"; else fail "FL.red: a phantom committed id was NOT caught; the no-phantoms check is not live"; fi
+	if notfaithful "${out}"; then pass "FL.red: the phantom id was caught (exit=1)"; else fail "FL.red: an id that nobody wrote was not caught"; fi
 
 	# missing: an acknowledged id that is not there.
 	run_on 1 'cd naylamp && ./bin/naylamp faultlog -mode missing -src data.red.src -out data.red.missing' 2>&1 || fail "FL.red: missing injection failed"
 	out="$(verify_copy 1 data.red.missing)"
 	printf '%s\n' "${out}"
-	if notfaithful "${out}"; then pass "FL.red: the dropped acked id was caught (exit=1)"; else fail "FL.red: a missing acked id was NOT caught; the no-gaps check is not live"; fi
+	if notfaithful "${out}"; then pass "FL.red: the dropped acked id was caught (exit=1)"; else fail "FL.red: a missing id that was acknowledged was not caught"; fi
 
 	# corrupt: a byte changed in a segment that is not the last one.
 	run_on 1 'cd naylamp && ./bin/naylamp faultlog -mode corrupt -src data.red.src -out data.red.corrupt' 2>&1 || fail "FL.red: corrupt injection failed"
 	out="$(verify_copy 1 data.red.corrupt)"
 	printf '%s\n' "${out}"
-	if notfaithful "${out}"; then pass "FL.red: the corrupt non-final segment was caught at open (exit=1)"; else fail "FL.red: a corrupt log segment was NOT caught; the corruption check is not live"; fi
+	if notfaithful "${out}"; then pass "FL.red: the corrupt non-final segment was caught at open (exit=1)"; else fail "FL.red: a corrupt log segment was not caught"; fi
 
 	# dup: a duplicate that changes nothing has to be accepted.
 	run_on 1 'cd naylamp && ./bin/naylamp faultlog -mode dup -src data.red.src -out data.red.dup' 2>&1 || fail "FL.red: dup injection failed"
 	out="$(verify_copy 1 data.red.dup)"
 	printf '%s\n' "${out}"
-	if faithful "${out}"; then pass "FL.red: the idempotent duplicate stayed faithful (exit=0), the negative control that keeps the checker honest"; else fail "FL.red: an idempotent duplicate was flagged; the checker false-reds on a legitimate re-issue, which would make it dishonest about the property"; fi
+	if faithful "${out}"; then pass "FL.red: the repeated write is still faithful (exit=0)"; else fail "FL.red: a repeated write was reported as a defect, and a client may repeat one"; fi
 	end_check FL.red
 }
 
 # ---- negative control -------------------------------------------------------
 
 negative() {
-	note "FL.negative: a fresh untouched copy of node 1 still verifies faithful after the reds, so the reds came from the injected defects and not from a broken instrument"
+	note "FL.negative: a fresh untouched copy of node 1 still verifies faithful, so what failed above were the changes"
 	begin_check
 	run_on 1 'cd naylamp && rm -rf data.negative && cp -r data data.negative'
 	local out
 	out="$(verify_copy 1 data.negative)"
 	printf '%s\n' "${out}"
 	if faithful "${out}"; then
-		pass "FL.negative: the untouched copy is still faithful (exit=0); the reds are attributable to the defects alone"
+		pass "FL.negative: the untouched copy is still faithful (exit=0)"
 	else
-		fail "FL.negative: an untouched copy did not verify faithful; the instrument is suspect and the reds cannot be trusted"
+		fail "FL.negative: an untouched copy did not verify faithful, so the failures above say nothing"
 	fi
 	end_check FL.negative
 }

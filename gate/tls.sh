@@ -158,7 +158,7 @@ require_tools() {
 		ar=0
 		ask_on "${host}" "command -v ${t}" || ar=$?
 		if [ "${ar}" -eq 2 ]; then
-			stop "host ${host} could not be read while checking for ${t}; an unreadable host is not a host missing tools, and the run stops here either way"
+			stop "host ${host} could not be read while checking for ${t}"
 		fi
 		if [ "${ar}" -eq 1 ]; then
 			missing="${missing} ${t}"
@@ -243,7 +243,7 @@ health_check() {
 	local n line leader=0 unread=0
 	for n in "${NODE_IDS[@]}"; do
 		if ! line="$(read_on "$n" "0 1" 'grep -E "role=" naylamp/logs/node.log 2>/dev/null | tail -1')"; then
-			printf 'gate: node %s: role line COULD NOT BE READ, which is not the same as having none\n' "$n"
+			printf 'gate: node %s: the role line could not be read\n' "$n"
 			unread=1
 			continue
 		fi
@@ -292,7 +292,7 @@ t41_peer() {
 	ok_out="$(client_op_tls certs/node-90.pem certs/node-90-key.pem certs/ca.pem -op search -vec 1,0,0 -k 1 -deadline 10s)"
 	printf '%s\n' "${ok_out}"
 	if ! printf '%s' "${ok_out}" | grep -q 'exit=0$'; then
-		stop "the valid certificate could not perform an operation; the cluster is down or has no leader, so the rejection test would mean nothing"
+		stop "the valid certificate could not perform an operation; the cluster is down or has no leader"
 	fi
 	pass "T4.1 control: valid certificate served an operation (exit=0)"
 
@@ -301,23 +301,23 @@ t41_peer() {
 	bad_out="$(client_op_tls rogue/node-90.pem rogue/node-90-key.pem certs/ca.pem -op search -vec 1,0,0 -k 1 -deadline 10s)"
 	printf '%s\n' "${bad_out}"
 	if printf '%s' "${bad_out}" | grep -q 'exit=0$'; then
-		fail "T4.1 the forged certificate completed an operation; the node ACCEPTED it, which is a security regression"
+		fail "T4.1 the forged certificate completed an operation, so the node accepts it"
 	elif printf '%s' "${bad_out}" | grep -q 'tcp listen'; then
-		fail "T4.1 the client never opened a socket: exit=1 came from its own startup, so nothing about the node's client auth was exercised and this check proved nothing"
+		fail "T4.1 the client exited 1 as it started and never opened a socket, so the node was asked nothing"
 	elif printf '%s' "${bad_out}" | grep -q 'exit=1$'; then
 		pass "T4.1 forged peer rejected: the cluster served the real certificate but refused the stranger ca certificate (exit=1, no result)"
 	else
-		fail "T4.1 the forged attempt exited neither 0 nor 1; a load or argument error, not a clean rejection, inspect the output"
+		fail "T4.1 the forged attempt exited neither 0 nor 1, which is an error in the certificates or in the arguments; see the output"
 	fi
 
-	note "best effort: an openssl probe with the forged certificate, to record the exact tls alert when the handshake timing surfaces it"
+	note "a probe with openssl and the forged certificate, to record the TLS alert when it can be seen"
 	local probe_out
 	probe_out="$(sclient rogue/node-90.pem rogue/node-90-key.pem)"
 	if printf '%s' "${probe_out}" | grep -Eqi "${CERT_ALERT}"; then
 		printf '%s\n' "${probe_out}" | grep -Ei "${CERT_ALERT}" | head -2
 		note "the server sent a certificate alert to the forged probe (exact tls error captured)"
 	else
-		note "no certificate alert surfaced this run; openssl s_client reads the TLS 1.3 client auth alert only when timing allows, so the behavioral check above is the verdict, not this probe"
+		note "no certificate alert was seen in this run. With TLS 1.3 openssl s_client only reads it when the timing allows, and the check above does not depend on it"
 	fi
 
 	note "cluster health after the forged attempt"
@@ -329,7 +329,7 @@ t41_peer() {
 	elif [ "${hc}" -eq 1 ]; then
 		fail "T4.1 no leader after the forged attempt"
 	else
-		fail "T4.1 the cluster's health after the forged attempt could not be established: a host's role line could not be read, the notes above name which, and no leader being found is not the same as there being none"
+		fail "T4.1 it could not be told whether there is a leader after the forged attempt, because the role line of a host could not be read; the notes above say which"
 	fi
 
 	end_check T4.1
@@ -357,7 +357,7 @@ t42_t43_encrypt() {
 	if printf '%s' "${put_out}" | grep -q 'exit=0$'; then
 		wrote_ok=1
 	else
-		note "the marked write did not report exit=0; the id marker is corroboration only, the framing magic check on heartbeat traffic is the T4.2 verdict"
+		note "the marked write did not report exit=0. The verdict of T4.2 comes from the framing magic of the heartbeats, and the marker only supports it"
 	fi
 
 	note "T4.3 positive control: the same capture and search over a cleartext nc channel"
@@ -375,24 +375,24 @@ t42_t43_encrypt() {
 	if pcap_has_hex "${PCAP_CTRL}" "${FRAME_MAGIC}" && pcap_has_hex "${PCAP_CTRL}" "${MARKER_ID_HEX_LE}"; then
 		pass "T4.3 control: the method found both the framing magic and the id marker in the cleartext channel"
 	else
-		fail "T4.3 control: the method did NOT find the marker in a known cleartext channel; either the capture is blind or nc is an incompatible variant"
+		fail "T4.3 control: the method did not find the marker in a channel that is in the clear; the capture sees nothing, or this nc works in another way"
 	fi
 	end_check T4.3
 	if [ "$(verdict_of T4.3)" != pass ]; then
-		stop "T4.3 control failed; the T4.2 verdict is withheld because the search method is unproven"
+		stop "T4.3 control failed, so T4.2 gets no verdict"
 	fi
 
 	note "T4.2 verdict: search the encrypted capture"
 	begin_check
 	if [ "${packets}" -eq 0 ]; then
-		fail "T4.2 no packets captured on the raft port; the absence of a marker is vacuous"
+		fail "T4.2 no packets were captured on the raft port"
 	fi
 	local magic_rc=0
 	pcap_has_hex "${PCAP_ENC}" "${FRAME_MAGIC}" || magic_rc=$?
 	case "${magic_rc}" in
 		0) fail "T4.2 the framing magic ${FRAME_MAGIC} appears in the clear on the raft port (re-run to rule out a rare ciphertext coincidence before concluding a real leak)" ;;
 		1) pass "T4.2 the framing magic ${FRAME_MAGIC} is absent from the raft port capture" ;;
-		*) fail "T4.2 could not search the capture for the framing magic (an ssh or tool error); the result is inconclusive, not a pass" ;;
+		*) fail "T4.2 could not search the capture for the framing magic (an ssh or tool error)" ;;
 	esac
 	if [ "${wrote_ok}" -eq 1 ]; then
 		local id_rc=0

@@ -51,14 +51,14 @@ fi
 case ",${NAYLAMP_GATE_HOSTS}," in
 	*,192.0.2.*|*,198.51.100.*|*,203.0.113.*)
 		if [ "${NAYLAMP_RED_ARM:-}" != 1 ]; then
-			echo "gate: NAYLAMP_GATE_HOSTS holds a documentation-range address (RFC 5737), which only gate/common_red.sh may use; refusing to run" >&2
+			echo "gate: NAYLAMP_GATE_HOSTS holds an address reserved for documentation (RFC 5737), which only the tests of gate/ use; refusing to run" >&2
 			exit 2
 		fi
 		;;
 esac
 if [ "${NAYLAMP_RED_ARM:-}" = 1 ]; then
-	echo "gate: RED ARM RUN (NAYLAMP_RED_ARM=1): ssh may be stubbed and the hosts fake; nothing this run prints is gate evidence" >&2
-	echo "gate: RED ARM RUN (NAYLAMP_RED_ARM=1): ssh may be stubbed and the hosts fake; nothing this run prints is gate evidence"
+	echo "gate: NAYLAMP_RED_ARM=1, so ssh may be a stub and the hosts may not exist; nothing that this run prints is evidence" >&2
+	echo "gate: NAYLAMP_RED_ARM=1, so ssh may be a stub and the hosts may not exist; nothing that this run prints is evidence"
 fi
 
 # Split the comma lists into arrays indexed 1..3 by node id (index 0 unused). The

@@ -174,7 +174,7 @@ end_check() {
 emit_final_verdict() {
 	if [ -z "${EXPECTED}" ]; then
 		[ "${RUN_STARTED}" -eq 0 ] && return 0
-		echo "gate: NOT A SUCCESS; the run began and ended with no verdict set, so nothing was checked and nothing can be attested" >&2
+		echo "gate: NOT A SUCCESS; the run ended before its first check" >&2
 		return 1
 	fi
 	local id v bad=""
@@ -299,7 +299,7 @@ find_leader() {
 		ar=0
 		alive_on "$n" || ar=$?
 		if [ "${ar}" -eq 2 ]; then
-			echo "gate: find_leader: node ${n} could not be read and is skipped, which is not the same as dead" >&2
+			echo "gate: find_leader: node ${n} could not be read and is skipped" >&2
 			unread=1
 			continue
 		fi
@@ -307,7 +307,7 @@ find_leader() {
 		# A host can answer the probe above and still not let its log be read.
 		# That is not the same as not being the leader.
 		if ! rl="$(leader_role "$n")"; then
-			echo "gate: find_leader: node ${n} answers alive but its role line could not be read, and is skipped; that is not the same as not being leader" >&2
+			echo "gate: find_leader: node ${n} answers alive but its role line could not be read, and is skipped" >&2
 			unread=1
 			continue
 		fi
@@ -417,7 +417,7 @@ wipe_hosts() {
 	local n
 	for n in "${NODE_IDS[@]}"; do
 		run_on "$n" 'cd naylamp && rm -rf data logs data.cold data.cold.* && mkdir -p data logs' \
-			|| stop "the wipe of node ${n} failed; a host that kept a previous run's data would carry ids this run never emitted, and the audit would report them as phantoms"
+			|| stop "the data of node ${n} could not be removed, and the audit would take the ids of an older run for ids that nobody wrote"
 	done
 }
 
@@ -434,11 +434,11 @@ ensure_leader_off_1() {
 		# well after it, and "there is no leader" would then be a false line
 		# in its record.
 		if [ "${rc}" -eq 2 ]; then
-			note "the leader could NOT BE NAMED: a node's role line could not be read, which is not the same as there being no leader; redrawing (attempt ${tries} of ${RESTART_TRIES}) to land it on node 2 or 3"
+			note "the leader could not be named, because the role line of a node could not be read; trying again (attempt ${tries} of ${RESTART_TRIES}) to have it on node 2 or 3"
 		elif [ -z "${L}" ]; then
-			note "no node reports the leader role; redrawing (attempt ${tries} of ${RESTART_TRIES}) to land it on node 2 or 3"
+			note "no node reports the leader role; trying again (attempt ${tries} of ${RESTART_TRIES}) to have it on node 2 or 3"
 		else
-			note "leader is on node ${L}; redrawing (attempt ${tries} of ${RESTART_TRIES}) to land it on node 2 or 3"
+			note "the leader is on node ${L}; trying again (attempt ${tries} of ${RESTART_TRIES}) to have it on node 2 or 3"
 		fi
 		"${GATE_DIR}/cluster.sh" stop >/dev/null 2>&1 || true
 		"${GATE_DIR}/cluster.sh" start >/dev/null 2>&1 || true
@@ -461,7 +461,7 @@ record_binary_digests() {
 		# no digest, and that is not an empty one either.
 		d="$(run_on "$n" 'sha256sum naylamp/bin/naylampd 2>/dev/null | cut -d" " -f1' 2>/dev/null | tr -dc '0-9a-f')" && rc=0 || rc=$?
 		if [ "${rc}" -ne 0 ]; then
-			note "node ${n} naylampd sha256 could not be read (ssh exited ${rc}); an unreadable host is not a matching build"
+			note "node ${n} naylampd sha256 could not be read (ssh exited ${rc})"
 			SAME_BINARY=0
 			continue
 		fi
@@ -489,7 +489,7 @@ peers_of() {
 # ---- F0: without the hosts ----
 
 phase_pre() {
-	note "OM.pre: off-cloud preconditions, before any host work is done"
+	note "OM.pre: checks made here, before any host is used"
 	begin_check
 
 	# These variables can change the size of the sweep, so the run refuses
@@ -501,7 +501,7 @@ phase_pre() {
 	local var
 	for var in NAYLAMP_CLUSTER_SEED NAYLAMP_CLUSTER_SEEDS GOFLAGS; do
 		if [ -n "${!var:-}" ]; then
-			stop "OM.pre: ${var} is exported as ${!var}, and it can decide the size of the sealed sweep. This gate runs the budget the code sets, never a trimmed one; unset it and re-run"
+			stop "OM.pre: ${var} is set to ${!var}, and it can change the size of the sweep. Unset it and run this again"
 		fi
 	done
 
@@ -513,33 +513,33 @@ phase_pre() {
 	seedsrc="${REPO_DIR}/engine/naylamp/cluster_dst_test.go"
 	seedbudget="$(awk '/^func /{f=0} /^func TestClusterDST_Seeded\(/{f=1} f && /^[[:space:]]*seeds := [0-9]+$/{print $3; exit}' "${seedsrc}" 2>/dev/null || true)"
 	if [ -n "${seedbudget}" ]; then
-		note "OM.pre: the sealed sweep is ${seedbudget} seeds, read from the seeds assignment inside func TestClusterDST_Seeded in engine/naylamp/cluster_dst_test.go. The invocation below passes no -short and GOFLAGS was refused above, so the short budget in that same function does not apply"
+		note "OM.pre: the sweep is ${seedbudget} seeds, which is what TestClusterDST_Seeded in engine/naylamp/cluster_dst_test.go runs without -short"
 	else
-		fail "OM.pre: the seed budget could not be read out of func TestClusterDST_Seeded in engine/naylamp/cluster_dst_test.go, so this run cannot state the size of the sweep it seals"
+		fail "OM.pre: the number of seeds could not be read from TestClusterDST_Seeded in engine/naylamp/cluster_dst_test.go"
 	fi
 
-	note "OM.pre: govulncheck over the whole engine (item 4.5.6)"
+	note "OM.pre: govulncheck over the whole engine"
 	if ( cd "${REPO_DIR}/engine" && go run golang.org/x/vuln/cmd/govulncheck@latest ./... ); then
 		pass "OM.pre: govulncheck is clean over the engine"
 	else
-		fail "OM.pre: govulncheck reported a finding; the gate does not run against a vulnerable tree"
+		fail "OM.pre: govulncheck reported a vulnerability"
 	fi
 
-	note "OM.pre: the sealed distributed DST of 3.5 must still be green (item 4.5.5)"
+	note "OM.pre: the simulation of the whole cluster"
 	if ( cd "${REPO_DIR}/engine" && go test ./naylamp/ -run '^TestClusterDST_Seeded$' -count=1 -timeout 60m ); then
-		pass "OM.pre: the sealed cluster DST is green, so the logic did not regress"
+		pass "OM.pre: the simulation of the whole cluster passes"
 	else
-		fail "OM.pre: the sealed cluster DST is red; the logic regressed and no hardware result would mean anything"
+		fail "OM.pre: the simulation of the whole cluster fails"
 	fi
 
 	end_check OM.pre
-	[ "$(verdict_of OM.pre)" = pass ] || stop "OM.pre failed; the off-cloud preconditions gate the whole run"
+	[ "$(verdict_of OM.pre)" = pass ] || stop "OM.pre failed, and nothing else runs without it"
 }
 
 # ---- F1: which build, and from which commit ----
 
 phase_provenance() {
-	note "OM.provenance: build, deploy, homogeneous fleet, and the commit this run is anchored to"
+	note "OM.provenance: build, deploy, the same binary on the three hosts, and the commit it comes from"
 	begin_check
 
 	# The nodes are stopped before the deploy. A run that ended leaves them up,
@@ -561,10 +561,10 @@ phase_provenance() {
 		GIT_DIRTY=" plus uncommitted changes"
 	fi
 	if [ -z "${GIT_SHA}" ]; then
-		fail "OM.provenance: the repository HEAD could not be read; a run that cannot name its tree is not evidence"
+		fail "OM.provenance: the HEAD of the repository could not be read"
 	else
 		note "OM.provenance: head: ${GIT_SHA}${GIT_DIRTY}"
-		pass "OM.provenance: this run is anchored to ${GIT_SHA}${GIT_DIRTY}"
+		pass "OM.provenance: the tree is ${GIT_SHA}${GIT_DIRTY}"
 	fi
 
 	"${GATE_DIR}/build.sh" || stop "OM.provenance: build.sh failed; cannot run the gate"
@@ -574,17 +574,17 @@ phase_provenance() {
 	if [ "${SAME_BINARY}" -eq 1 ] && [ -n "${FIRST_DIGEST}" ]; then
 		pass "OM.provenance: all three hosts carry the same naylampd (sha256 ${FIRST_DIGEST})"
 	else
-		fail "OM.provenance: the three hosts are not known to carry the same naylampd; one or more of them differs or could not be read, and the notes above say which. A mixed or unreadable fleet invalidates every later verdict"
+		fail "OM.provenance: the three hosts do not have the same naylampd, or one of them could not be read; the notes above say which"
 	fi
 
 	end_check OM.provenance
-	[ "$(verdict_of OM.provenance)" = pass ] || stop "OM.provenance failed; the run cannot be anchored or the fleet is mixed"
+	[ "$(verdict_of OM.provenance)" = pass ] || stop "OM.provenance failed, and nothing else runs without it"
 }
 
 # ---- F2: failures, on one state, with no wipe between them ----
 
 phase_serve() {
-	note "OM.serve: a wiped three-host cluster forms quorum and serves the public API (item 4.5.1)"
+	note "OM.serve: a wiped three-host cluster forms quorum and serves the public API"
 	begin_check
 
 	: > "${MANIFEST_LOCAL}"
@@ -597,7 +597,7 @@ phase_serve() {
 		return
 	fi
 	if ! ensure_leader_off_1; then
-		stop "OM.serve: no leader landed on node 2 or 3 within ${RESTART_TRIES} redraws. Node 1 co-locates the client and must never be the partitioned host, so relocate leadership by hand and re-run rather than partitioning the client's own host."
+		stop "OM.serve: the leader was not on node 2 or 3 after ${RESTART_TRIES} tries. The client runs on node 1, so that one cannot be cut off; move the leader by hand and run this again"
 	fi
 	note "OM.serve: leader is node $(find_leader)"
 
@@ -606,7 +606,7 @@ phase_serve() {
 		manifest_put "${id}" "$(vec_for "${id}")" || ok=0
 	done
 	if [ "${ok}" -ne 1 ]; then
-		fail "OM.serve: a write to a healthy cluster was not answered; the baseline must commit before any failure is injected"
+		fail "OM.serve: a write to a healthy cluster was not answered"
 	fi
 	if search_ok "${SURVIVOR_ID}"; then
 		pass "OM.serve: the cluster formed quorum across three hosts and the public API served a read of id=${SURVIVOR_ID}"
@@ -618,7 +618,7 @@ phase_serve() {
 }
 
 phase_kill() {
-	note "OM.kill: kill -9 the leader; a survivor takes office and the API serves the same datum (item 4.5.2)"
+	note "OM.kill: kill -9 the leader; a survivor takes office and the API serves the same data"
 	begin_check
 
 	local L newl waited
@@ -634,12 +634,12 @@ phase_kill() {
 	local alive_rc=0
 	alive_on "${L}" || alive_rc=$?
 	if [ "${alive_rc}" -eq 0 ]; then
-		fail "OM.kill: node ${L} is still running after the kill; the failure was not injected"
+		fail "OM.kill: node ${L} is still running after the kill"
 		end_check OM.kill
 		return
 	fi
 	if [ "${alive_rc}" -eq 2 ]; then
-		fail "OM.kill: node ${L} could not be read after the kill, so the kill cannot be attested either way; an unreadable node is not a dead one"
+		fail "OM.kill: node ${L} could not be read after the kill, so it is not known whether it died"
 		end_check OM.kill
 		return
 	fi
@@ -672,9 +672,9 @@ phase_kill() {
 	done
 
 	if search_ok "${SURVIVOR_ID}"; then
-		pass "OM.kill: node ${newl} took office after the leader was killed and the API still served id=${SURVIVOR_ID}, the same datum written before the failure"
+		pass "OM.kill: node ${newl} took office after the leader was killed and the API still served id=${SURVIVOR_ID}, which was written before"
 	else
-		fail "OM.kill: the API did not serve id=${SURVIVOR_ID} after the failover; a datum acknowledged before the kill was lost to the caller"
+		fail "OM.kill: the API did not serve id=${SURVIVOR_ID} after the failover, and it was acknowledged before the kill"
 	fi
 
 	note "OM.kill: reintegrating node ${L}"
@@ -686,9 +686,9 @@ phase_kill() {
 	rl="$(leader_role "${L}")" || rlrc=$?
 	role="$(printf '%s' "${rl}" | grep -oE 'role=(follower|candidate|leader)' | tail -1 | cut -d= -f2 || true)"
 	if [ "${rlrc}" -ne 0 ]; then
-		note "OM.kill: node ${L} could not be read after the restart, so whether it rejoined is NOT KNOWN; that is not the same as having rejoined"
+		note "OM.kill: node ${L} could not be read after the restart, so it is not known whether it rejoined"
 	elif [ "${role}" = leader ]; then
-		note "OM.kill: node ${L} came back and won office again; that is legal and the run continues"
+		note "OM.kill: node ${L} came back and is the leader again, which is allowed"
 	else
 		note "OM.kill: node ${L} rejoined as ${role:-no role line yet}"
 	fi
@@ -697,11 +697,11 @@ phase_kill() {
 }
 
 phase_partition() {
-	note "OM.partition: a real firewall partition of the leader is inherited and then heals (item 4.5.3)"
+	note "OM.partition: the leader is cut off with firewall rules, another node takes its place, and the cut heals"
 	begin_check
 
 	if ! ensure_leader_off_1; then
-		stop "OM.partition: leadership could not be landed on node 2 or 3 within ${RESTART_TRIES} redraws, and node 1 must never be the partitioned host because the client shares its address."
+		stop "OM.partition: the leader was not on node 2 or 3 after ${RESTART_TRIES} tries, and node 1 cannot be cut off because the client runs there"
 	fi
 	local L newl waited
 	L="$(find_leader || true)"
@@ -750,12 +750,12 @@ phase_partition() {
 	cl_out="$(count_leaders)" || cl_rc=$?
 	n_leaders="$(printf '%s\n' "${cl_out}" | sed -n '1p')"
 	if [ "${cl_rc}" -eq 2 ]; then
-		fail "OM.partition: the leader count cannot be attested; unreadable:$(printf '%s\n' "${cl_out}" | sed -n '2p'); a leader nobody could read is not counted and is not absent"
+		fail "OM.partition: the leaders could not be counted; unreadable:$(printf '%s\n' "${cl_out}" | sed -n '2p')"
 		end_check OM.partition
 		return
 	fi
 	if [ "${n_leaders}" -eq 1 ] && [ -n "${lead_after}" ]; then
-		pass "OM.partition: the partition was inherited while the rules were installed, and after the heal exactly one node reports the leader role, node ${lead_after}"
+		pass "OM.partition: another node took office while the rules were in place, and after the heal only node ${lead_after} reports the leader role"
 	elif [ "${n_leaders}" -eq 0 ]; then
 		fail "OM.partition: no node reports the leader role after the heal; the cluster did not reconverge"
 	else
@@ -789,7 +789,7 @@ phase_readindex() {
 
 	local vec rc=0 before stale
 	vec="$(vec_for "${READINDEX_ID}")"
-	note "OM.readindex: handing gate/readindex.sh id=${READINDEX_ID} vec=${vec}, the manifest this run is building, and a redraw budget of ${READINDEX_TRIES}"
+	note "OM.readindex: gate/readindex.sh gets id=${READINDEX_ID} vec=${vec}, the manifest of this run, and ${READINDEX_TRIES} tries to move the leader"
 
 	# A rule that was there before this arm is not its failure, and
 	# OM.partition already reported it. It has to go all the same: with a peer
@@ -797,7 +797,7 @@ phase_readindex() {
 	# use up its restarts.
 	stale="$(rules_left)"
 	if [ -n "${stale}" ]; then
-		note "OM.readindex: partition rules were still installed before this arm ran (${stale}); clearing them, since a peer that cannot be reached is what keeps office from landing anywhere"
+		note "OM.readindex: there were still partition rules on the hosts (${stale}); clearing them"
 		teardown
 	fi
 
@@ -809,7 +809,7 @@ phase_readindex() {
 	# The file is emptied here. If tee could not open it, tee would warn and go
 	# on, and the verdicts would be read from the file of an earlier run. If it
 	# cannot be written, the run stops.
-	: > "${READINDEX_LOCAL}" || stop "OM.readindex: ${READINDEX_LOCAL} cannot be written, and the sub-verdicts are read back out of it; a run that cannot record this arm must not report it"
+	: > "${READINDEX_LOCAL}" || stop "OM.readindex: ${READINDEX_LOCAL} cannot be written, and the verdicts of readindex.sh are read from it"
 
 	# The status of the script is read, so set -e is off here, and PIPESTATUS is
 	# taken on the next line, before another command replaces it. The verdicts
@@ -846,7 +846,7 @@ phase_readindex() {
 	if [ "${after}" -eq 1 ] && [ "${before}" -eq 0 ]; then
 		seeded="$(grep "^put ${READINDEX_ID} " "${MANIFEST_LOCAL}" | tail -1 | awk '{print $NF}' || true)"
 	fi
-	note "OM.readindex: the ack oracle holds ${before} -> ${after} lines for id=${READINDEX_ID}, standing ${seeded:-absent}"
+	note "OM.readindex: the manifest had ${before} lines for id=${READINDEX_ID} and has ${after}, the last one ${seeded:-absent}"
 
 	# The cut has to be gone, and this is checked before the verdict.
 	# readindex.sh heals node 1 from its exit trap with one ssh, and if that
@@ -855,23 +855,23 @@ phase_readindex() {
 	local leftover
 	leftover="$(rules_left)"
 	if [ -n "${leftover}" ]; then
-		fail "OM.readindex: a partition rule is still installed after the arm finished (${leftover}), so its heal did not take. Clearing it now, because everything below reads a cluster and would otherwise red on a cut nobody declared"
+		fail "OM.readindex: readindex.sh left a partition rule in place (${leftover}). Clearing it now, because the checks below need the three nodes connected"
 		teardown
 	else
-		note "OM.readindex: no host carries a partition rule; the cut this arm installed is gone"
+		note "OM.readindex: no host has a partition rule"
 	fi
 
 	# The commit belongs to the run and not to this arm. `omnibus.sh audit`
 	# does not run the phase that records it, and then this note says that
 	# there is none.
 	if [ -n "${GIT_SHA}" ]; then
-		note "OM.readindex: this verdict lands under ${GIT_SHA}${GIT_DIRTY}, the head the provenance phase recorded"
+		note "OM.readindex: the tree is ${GIT_SHA}${GIT_DIRTY}"
 	else
-		note "OM.readindex: no head was recorded, because this subcommand did not run the provenance phase; the verdict below names no tree"
+		note "OM.readindex: the tree was not recorded, because this subcommand does not run that phase"
 	fi
 
 	if [ "${rc}" -eq 0 ] && [ -z "${short}" ] && [ "${seeded}" = confirmed ]; then
-		pass "OM.readindex: the read-index gate ran green inside this run. On the healthy majority the read was served and a new readindex line appeared; with node 1 cut from both peers the read was withheld and NO readindex line appeared, so the round never confirmed; after the heal the read was served again. Its seed id=${READINDEX_ID} is in the ack oracle as ${seeded}, so the faithfulness check below reads it as a write this run made. Scope: this exercises the read-index MECHANISM and the gate on it, not linearizability. One client, one read at a time, no concurrent history, and the answer is checked for the datum but never against an index, so it falsifies a read answered without a confirmable quorum and cannot falsify staleness inside a read that was served. The literal claim, that the served state reflects a prefix at or beyond the read index, needs the read-index accessor and stays with the seeded simulation, where TestClusterDST_ReadIndexLinearizableLiteral closed DEFER-014 in 4.3; this arm does not carry that claim onto hardware"
+		pass "OM.readindex: gate/readindex.sh passes. The read was served on the healthy majority with a new readindex line, was withheld with none while node 1 was cut from its peers, and was served again after the heal. Its write id=${READINDEX_ID} is ${seeded} in the manifest, so the check of the logs below counts it. This tests the mechanism with one client that reads one value at a time. Linearizability itself is tested in the simulation, by TestClusterDST_ReadIndexLinearizableLiteral"
 	else
 		if [ -n "${short}" ]; then
 			why="sub-verdicts short of pass:${short}. RI.pre, RI.green and RI.negative failing is the instrument outright: office never landing on node 1, a read served on a healthy majority with no readindex line to witness it, or a healed cluster that will not serve again. Any of those and the red attests nothing, so this verdict is not a finding about the read path. RI.red is where the property lives, and it is the one that has to be READ rather than assumed, because it has failure branches of both kinds. It is a linearizability regression when the read was ANSWERED, or a readindex line was LOGGED, while the leader could reach no majority. It is the instrument when office left node 1 before the cut, or when the read exited neither 0 nor 1, which is a load or argument error and not a refusal. Its own FAIL line above says which of the four it was, and this verdict does not presume"
@@ -935,7 +935,7 @@ phase_faithful() {
 	local nconf nunc
 	nconf="$(grep -c ' confirmed$' "${MANIFEST_LOCAL}" || true)"
 	nunc="$(grep -c ' uncertain$' "${MANIFEST_LOCAL}" || true)"
-	note "OM.faithful: ${nconf} answered and ${nunc} unanswered operations; unanswered ones carry their own ids, so no id's value is both required and unpredictable"
+	note "OM.faithful: ${nconf} operations were answered and ${nunc} were not; each of these has an id of its own"
 
 	local n
 	for n in "${NODE_IDS[@]}"; do
@@ -949,7 +949,7 @@ phase_faithful() {
 		if printf '%s' "${out}" | grep -q 'exit=0$'; then
 			pass "OM.faithful: node ${n} committed log is faithful"
 		else
-			fail "OM.faithful: node ${n} committed log is not faithful; an acknowledged write is missing or an id nobody emitted is present"
+			fail "OM.faithful: node ${n} committed log is not faithful; an acknowledged write is missing, or there is an id that nobody wrote"
 		fi
 	done
 
@@ -980,9 +980,9 @@ phase_digest() {
 	done
 
 	if [ "${same}" -eq 1 ] && [ -n "${first}" ]; then
-		pass "OM.digest: all three replicas report the same committed-data digest ${first}. This CATCHES a divergence that survived to the final state; it does not prove state machine safety, because a divergent value whose id a later committed write overwrote converges to the same digest"
+		pass "OM.digest: all three replicas report the same committed-data digest ${first}. It finds a difference that is there at the end, and not one that a later write to the same id has covered"
 	else
-		fail "OM.digest: the replicas do not agree on the committed-data digest; a divergence survived to the end of the run"
+		fail "OM.digest: the replicas do not agree on the committed-data digest"
 	fi
 
 	end_check OM.digest
@@ -1004,9 +1004,9 @@ phase_logmatch() {
 	out="$(run_on 1 "cd naylamp && ./bin/naylampd compare-logs -replica 1=data.cold -replica 2=data.cold.2 -replica 3=data.cold.3 -peers '$(peers_of 1)' -dim ${DIM} ; echo exit=\$?" 2>&1)"
 	printf '%s\n' "${out}"
 	if printf '%s' "${out}" | grep -q 'exit=0$'; then
-		pass "OM.logmatch: every replica carries the same command at every position of the shared prefix. Scope: this compares the decoded client command stream, not the raft log, so it falsifies a disagreement in what the replicas will apply and cannot falsify log matching in the formal sense"
+		pass "OM.logmatch: every replica carries the same command at every position of the shared prefix. It compares the commands of the clients and not the raft log itself"
 	else
-		fail "OM.logmatch: two replicas disagree inside the span they share, which lag does not explain"
+		fail "OM.logmatch: two replicas disagree inside the span they share, and being behind does not explain that"
 	fi
 
 	# The copy of node 1 is kept too, so that the three inputs of the check
@@ -1014,9 +1014,9 @@ phase_logmatch() {
 	# fails is only noted, because it does not change the verdict, and the `if`
 	# keeps set -e from ending the run over it.
 	if copy_from 1 "naylamp/data.cold" "${COLD_LOCAL}/c1"; then
-		note "OM.logmatch: the cold copy of node 1 is archived beside 2 and 3, so all three inputs to the verdict above leave the hosts"
+		note "OM.logmatch: the cold copy of node 1 is archived beside 2 and 3, so the three inputs of the verdict above are kept"
 	else
-		note "OM.logmatch: the cold copy of node 1 could not be pulled for the archive. The verdict above stands; it was computed in place on host 1. But the evidence keeps only nodes 2 and 3, and the third input dies with the next wipe"
+		note "OM.logmatch: the cold copy of node 1 could not be pulled for the archive. The verdict above was computed on host 1 and stands, but only the copies of nodes 2 and 3 are kept"
 	fi
 
 	end_check OM.logmatch
@@ -1034,7 +1034,7 @@ phase_election() {
 		# ended, so a node that did not answer is not taken for one that never
 		# led, and a log that was cut is not taken for a complete one.
 		if ! read_on "$n" 0 'cat naylamp/logs/node.log' > "${LOGS_LOCAL}/node${n}.txt"; then
-			fail "OM.election: node ${n} log could not be read whole; a partial or missing log cannot defend a no-duplicate-term verdict"
+			fail "OM.election: node ${n} log could not be read whole"
 			end_check OM.election
 			return
 		fi
@@ -1054,7 +1054,7 @@ phase_election() {
 	done
 
 	if [ ! -s "${claims}" ]; then
-		fail "OM.election: no node ever logged taking office with a term; the check has nothing to read and cannot attest anything"
+		fail "OM.election: no node logged taking office with a term, so there is nothing to check"
 		end_check OM.election
 		return
 	fi
@@ -1066,7 +1066,7 @@ phase_election() {
 
 	dup="$(cut -d' ' -f1 "${claims}" | sort | uniq -d || true)"
 	if [ -z "${dup}" ]; then
-		pass "OM.election: $(wc -l < "${claims}" | tr -d ' ') office claims and no term was claimed by two nodes. Scope: this is a MONITOR, not a proof; it catches the violations the logs happened to record, and a leader that died before its ticker emitted a line leaves none"
+		pass "OM.election: $(wc -l < "${claims}" | tr -d ' ') office claims and no term was claimed by two nodes. It only sees what the logs recorded, and a leader that died before it wrote a line is not in them"
 	else
 		local t
 		for t in ${dup}; do
@@ -1080,7 +1080,7 @@ phase_election() {
 # ---- F4: the benchmark ----
 
 phase_bench() {
-	note "OM.bench: real-infrastructure benchmark on a wiped cluster (items 4.5.4 and 4.5.7)"
+	note "OM.bench: benchmark of the real machines, on an empty cluster"
 	begin_check
 
 	"${GATE_DIR}/cluster.sh" stop >/dev/null 2>&1 || true
@@ -1113,7 +1113,7 @@ phase_bench() {
 	local n_ok
 	n_ok="$(grep -c 'status=ok' "${samples}" || true)"
 	if [ "${n_ok}" -lt 1 ]; then
-		fail "OM.bench: no timed write-ack sample completed; there is nothing to report"
+		fail "OM.bench: no write was acknowledged, so there are no times to report"
 		end_check OM.bench
 		return
 	fi
@@ -1130,18 +1130,18 @@ phase_bench() {
 	all_us="$(awk '/status=ok/ {gsub(/elapsed_us=/,"",$4); s+=$4; c++} END{if(c>0) printf "%d", s/c}' "${samples}" || true)"
 
 	note ""
-	note "OM.bench: real infrastructure against the simulated numbers of Subphase 3.5"
-	note "  quantity                  simulated (3.5)        real (this run)         comparable"
+	note "OM.bench: the real machines beside the numbers of the simulation"
+	note "  quantity                  simulated              real (this run)         comparable"
 	note "  write-ack, 3 replicas     about 41ms             ${first_us:-none} us mean over ${n_first:-0} first-attempt samples   YES, both are wall clock on the same operation"
-	note "  write-ack, all samples    not measured           ${all_us:-none} us mean over ${n_ok} samples                  NO, includes re-emission windows that belong to the client's targeting"
-	note "  failover                  14.64 rounds           measured in seconds by this gate                              NO, and it is not converted; a round is one tick for every participant inside the simulator only"
-	note "  scatter-gather vs K       K1 about 62us          OUT OF SCOPE                                                  NO, the harness fixes three nodes and one shard, and the simulated baseline does not separate K1 from K2"
+	note "  write-ack, all samples    not measured           ${all_us:-none} us mean over ${n_ok} samples                  NO, it includes the waits of the client before it tries another node"
+	note "  failover                  14.64 rounds           measured in seconds by this gate                              NO, a round is one tick of every node and exists in the simulator alone"
+	note "  scatter-gather vs K       K1 about 62us          not measured                                                  NO, this gate runs three nodes and one shard"
 	note ""
 
 	if [ -n "${first_us}" ]; then
-		pass "OM.bench: the real-infrastructure table exists with ${n_first} first-attempt write-ack samples, and it declares which rows are commensurable with 3.5 and which are not"
+		pass "OM.bench: the table has ${n_first} writes acknowledged at the first attempt, and says which rows can be compared with the simulation"
 	else
-		fail "OM.bench: no first-attempt sample completed, so the one commensurable row cannot be filled"
+		fail "OM.bench: no write was acknowledged at the first attempt, so the one row that can be compared is empty"
 	fi
 
 	end_check OM.bench
@@ -1167,7 +1167,7 @@ phase_hygiene() {
 					;;
 				1) ;;
 				2)
-					fail "OM.hygiene: node ${n} could not be read on the input probe for node ${x}; an unreadable host is not a clean one"
+					fail "OM.hygiene: node ${n} could not be read on the input probe for node ${x}"
 					left=1
 					;;
 			esac
@@ -1180,7 +1180,7 @@ phase_hygiene() {
 					;;
 				1) ;;
 				2)
-					fail "OM.hygiene: node ${n} could not be read on the output probe for node ${x}; an unreadable host is not a clean one"
+					fail "OM.hygiene: node ${n} could not be read on the output probe for node ${x}"
 					left=1
 					;;
 			esac
@@ -1207,41 +1207,26 @@ usage() {
 	cat >&2 <<'USAGE'
 usage: omnibus.sh <all|pre|provenance|operability|audit|bench|hygiene>
 
-  all           every phase below, in the order they are listed
-  pre           off-cloud only: govulncheck and the sealed cluster DST.
-                The one subcommand that needs no hosts at all
-  provenance    build, deploy, homogeneous sha256, and the commit anchor
-  operability   WIPES, then serves, kills a leader, and partitions one.
-                The three arms share one cluster state on purpose
-  audit         the linearizable read on the live cluster, then the Arc 4.8
-                invariant audit over the state operability left
-  bench         WIPES, then the real-infrastructure benchmark
-  hygiene       no rule left behind, one binary on all three
+  all           every phase below, in this order
+  pre           govulncheck and the simulation of the whole cluster. The only
+                subcommand that needs no hosts
+  provenance    builds, deploys, compares the binary of the three hosts and
+                records the commit
+  operability   removes the data, and then serves, kills a leader and cuts one
+                off
+  audit         a linearizable read on the running cluster, and the checks of
+                the invariants over the state that operability left
+  bench         removes the data, and then measures the real machines
+  hygiene       no firewall rule left behind, and one binary on the three hosts
 
-THE SUBCOMMANDS ARE NOT INDEPENDENT. The order in "all" is the only order in
-which they all mean something:
+The order matters:
 
-  audit READS THE STATE operability LEFT. Run on a freshly wiped cluster it
-  attests nothing, because the acks oracle is the record of the client
-  operations operability itself issued. It refuses to run without that
-  manifest rather than produce an empty green.
+  audit reads what operability left. It needs the manifest of its writes and
+  the cluster still running, and refuses to run without that manifest. It stops
+  the cluster to copy the data.
 
-  audit ALSO NEEDS THAT CLUSTER STILL RUNNING. Its first arm is a linearizable
-  read, which no stopped cluster can answer, and it is that arm which stops the
-  cluster for the four that follow. operability leaves the nodes up, so an
-  audit that follows it finds what it needs; an audit run after a hand
-  cluster.sh stop reds on its own precondition instead, saying there is no
-  leader to read from.
-
-  bench WIPES BEFORE IT RUNS. Running it before audit destroys exactly what
-  audit needs. Two of the three orderings are caught: audit refuses a manifest
-  with no acknowledged write, and an operability-then-bench-then-audit run reds
-  in verify-log on the confirmed ids the wipe removed. Stated here because the
-  ordering is still the operator's to get right.
-
-  operability WIPES BEFORE IT RUNS, so it discards whatever a previous phase
-  left. It is the intended start of a fresh run and the wrong thing to re-run
-  in the middle of one.
+  bench and operability remove the data when they start. Run either one before
+  audit and there is nothing left to audit.
 USAGE
 }
 
@@ -1255,13 +1240,13 @@ case "${cmd}" in
 esac
 RUN_STARTED=1
 
-echo "=== NAYLAMP PHASE 4 OMNIBUS GATE, with the Arc 4.8 invariant audit, $(date -u) ==="
+echo "=== NAYLAMP PHASE 4 OMNIBUS GATE, $(date -u) ==="
 echo "subcommand: ${cmd}"
 echo "hosts (pub): ${NAYLAMP_GATE_HOSTS}"
 echo "hosts (priv): ${NAYLAMP_GATE_PRIVATE}"
 echo "budgets: tick=${TICK_MS}ms window=${ELECTION_TICKS}t/${WINDOW_MS}ms elect=${ELECT_TIMEOUT_S}s failover=${FAILOVER_S}s heal=${HEAL_SETTLE_S}s client-deadline=${OP_DEADLINE} bench-samples=${BENCH_SAMPLES} reach=${REACH_TIMEOUT_S}s"
-echo "grading: Subphase 4.5 grades Phase 4 on operability; Arc 4.8 grades Phase 3 on the invariants this same state admits"
-echo "not claimed: leader completeness and state machine safety are properties of the execution, and a restart replay rebuilds the corrected state, so no hardware gate falsifies them; they remain the seeded simulation's"
+echo "checked: that the cluster can be operated, and what its final state shows of the invariants of Raft"
+echo "not checked: leader completeness and state machine safety, which the state after a run cannot show. The simulation tests them"
 
 # Whether the hosts answer is asked before anything that takes time. The
 # teardown goes after F0. pre touches no host.
@@ -1276,7 +1261,7 @@ require_operability_state() {
 	# It looks for a confirmed line and not only for a file. The benchmark adds
 	# its ids as uncertain, so after a bench alone the file exists and the audit
 	# would pass over a cluster that was just wiped.
-	grep -q " confirmed$" "${MANIFEST_LOCAL}" 2>/dev/null || stop "audit: ${MANIFEST_LOCAL} holds no acknowledged write, so the operability phase did not run in this working directory. The audit reads the state operability leaves and the acks it recorded; over a wiped cluster it would attest nothing. Run 'omnibus.sh all', or run operability first."
+	grep -q " confirmed$" "${MANIFEST_LOCAL}" 2>/dev/null || stop "audit: ${MANIFEST_LOCAL} has no acknowledged write, so the operability phase did not run in this folder. Run 'omnibus.sh all', or run operability first."
 }
 
 run_audit() {
@@ -1284,7 +1269,7 @@ run_audit() {
 	# The read goes first. What follows reads copies, and taking them stops
 	# the cluster.
 	phase_readindex
-	quiesce_and_copy || stop "the cluster could not be quiesced and copied; the rest of the invariant audit reads cold copies only"
+	quiesce_and_copy || stop "the cluster could not be stopped and copied, and the rest of the audit reads the copies"
 	phase_faithful
 	phase_digest
 	phase_logmatch

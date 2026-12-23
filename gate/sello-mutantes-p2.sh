@@ -198,7 +198,7 @@ mutante M6b '		&& [ "$(grep -c '"'"''"'"' "${OUT_DIR}/p2-${RUN_ID}/SEALED.a-medi
 '		; then' 'only the count of lines of that condition is gone'
 
 mutante M7 '		[ "${SELLO_ESCRITO_AQUI}" -eq 1 ] && return 0
-		echo "gate: ${OUT_LOCAL}/SEALED exists and THIS run did not write it, so nothing here is touched and no seal is completed" >&2
+		echo "gate: ${OUT_LOCAL}/SEALED exists and this run did not write it, so it is left as it is" >&2
 		return 0' '		return 0' 'a seal that this run did not write is not reported'
 
 mutante M8 '	case "${OUT_LOCAL}" in
@@ -210,15 +210,15 @@ mutante M8 '	case "${OUT_LOCAL}" in
 
 mutante M9 '		rm -f -- "${OUT_DIR}/p2-${RUN_ID}/SEALED.a-medias"
 		echo "gate: the seal could not be completed; it keeps the verdicts the hygiene phase wrote" >&2
-		echo "gate: the rewrite did not match the seal it came from, so nothing was moved on top of it" >&2' \
+		echo "gate: the rewrite did not match the seal it came from, so it was not used" >&2' \
 '		rm -f -- "${OUT_DIR}/p2-${RUN_ID}/SEALED"
 		echo "gate: the seal could not be completed; it keeps the verdicts the hygiene phase wrote" >&2
-		echo "gate: the rewrite did not match the seal it came from, so nothing was moved on top of it" >&2' \
+		echo "gate: the rewrite did not match the seal it came from, so it was not used" >&2' \
 'a rewrite that is refused removes the seal, and not the file beside it'
 
 mutante M10 '	elif [ "${vistas}" -eq 0 ]; then
 		rm -f -- "${OUT_DIR}/p2-${RUN_ID}/SEALED.a-medias"
-		echo "gate: the seal has no verdicts line, so it was left exactly as it was and carries no closed line" >&2' \
+		echo "gate: the seal has no verdicts line, so it was left as it was" >&2' \
 '	elif false; then
 		:' 'a seal with no verdicts line is not reported'
 
@@ -231,7 +231,7 @@ mutante M11 '	[ "${SELLO_ESCRITO_AQUI}" -eq 1 ] || return 0
 mutante M12 '	if [ ! -s "${OUT_DIR}/p2-${RUN_ID}/SEALED.a-medias" ]; then
 		rm -f -- "${OUT_DIR}/p2-${RUN_ID}/SEALED.a-medias"
 		echo "gate: the seal could not be completed; it keeps the verdicts the hygiene phase wrote" >&2
-		echo "gate: nothing could be written beside it, so that seal now looks like one from a run that did not reach its end, and there is no way to say otherwise from inside a directory that cannot be written" >&2
+		echo "gate: nothing could be written beside it, so that seal now looks like one of a run that did not reach its end" >&2
 	elif [ "${vistas}" -eq 0 ]; then' '	if [ "${vistas}" -eq 0 ]; then' \
 'a folder that cannot be written gets the message of another cause'
 
@@ -243,7 +243,7 @@ mutante M18 '		rc_a="$(ask_on "$n" '"'"'pid=$(cat naylamp/naylampd-mutante.pid 2
 'a question that is answered no ends the phase under set -e'
 
 # M13 and M14: the two messages of veredicto_del_sello.
-mutante M13 '		fail "P2.hygiene: p2 iron artifacts under gate/out with no SEALED file, which make clean will refuse to sweep:${sin}"' \
+mutante M13 '		fail "P2.hygiene: p2 iron artifacts under gate/out with no SEALED file:${sin}"' \
 '		note "P2.hygiene: p2 iron artifacts under gate/out with no SEALED file:${sin}"' \
 'the outputs with no seal are named and the phase does not fail'
 
@@ -256,7 +256,7 @@ mutante M14 '	if [ "${ES_FIERRO}" -eq 1 ] && [ ! -e "${OUT_LOCAL}/SEALED" ] \
 # the seal that is written.
 mutante M15 '	if [ "${ES_FIERRO}" -eq 1 ] && [ ! -e "${OUT_LOCAL}/SEALED" ] \
 		&& [ -d "${OUT_LOCAL}" ] && [ -n "$(ls -A "${OUT_LOCAL}" 2>/dev/null | grep -vx RUNNING)" ]; then
-		fail "P2.hygiene: this run wrote an artifact and did not seal it, so make clean will refuse to sweep gate/out until somebody seals it by hand"
+		fail "P2.hygiene: this run wrote an artifact and did not seal it"
 	fi' '	:' \
 'the message about this run is gone'
 
@@ -265,7 +265,7 @@ mutante M16 '		while IFS= read -r linea || [ -n "${linea}" ]; do' '		while IFS= 
 
 mutante M17 '	if [ ! -s "${OUT_LOCAL}/SEALED" ]; then
 		rm -f -- "${OUT_LOCAL}/SEALED"
-		echo "gate: the seal could NOT be written at ${OUT_LOCAL}/SEALED, so this run'"'"'s artifact is unsealed and make clean will refuse to sweep gate/out" >&2
+		echo "gate: the seal could not be written at ${OUT_LOCAL}/SEALED, and make clean refuses while an artifact has none" >&2
 		return 0
 	fi' '	:' \
 'a seal that could not be written is announced'
@@ -296,7 +296,7 @@ mitad M22b '		case "${nombre}" in
 				rm -rf -- "${OUT_DIR}/${nombre}"
 				retirados=$((retirados + 1)) ;;
 			*)
-				echo "gate: NOT removing ${d}: not a rehearsal artifact of this gate" >&2 ;;
+				echo "gate: not removing ${d}: not a rehearsal artifact of this gate" >&2 ;;
 		esac' '		rm -rf -- "${OUT_DIR}/${nombre}"
 		retirados=$((retirados + 1))' \
 'the second of two checks: the name is not looked at'
@@ -309,20 +309,20 @@ mutante M22c '	for nombre in $(cd "${OUT_DIR}" 2>/dev/null && ls -dt p2-local-[0
 		[ "${n}" -le "${CONSERVA_ENSAYOS}" ] && continue
 		case "$(marcador_de "${d}")" in
 			vivo)
-				echo "gate: NOT removing ${d}: its run is still alive, marker and live pid inside" >&2
+				echo "gate: not removing ${d}: its run is still alive" >&2
 				continue ;;
 			ilegible)
-				echo "gate: NOT removing ${d}: it carries a marker whose pid cannot be read, and that is not the same as being dead" >&2
+				echo "gate: not removing ${d}: the pid in its marker cannot be read" >&2
 				continue ;;
 			muerto)
-				echo "gate: removing ${d} under the cap: it carries the marker of an unfinished run" >&2 ;;
+				echo "gate: removing ${d}, which is one too many: it has the marker of an unfinished run" >&2 ;;
 		esac
 		case "${nombre}" in
 			p2-local-[0-9]*Z-[0-9]*)
 				rm -rf -- "${OUT_DIR}/${nombre}"
 				retirados=$((retirados + 1)) ;;
 			*)
-				echo "gate: NOT removing ${d}: not a rehearsal artifact of this gate" >&2 ;;
+				echo "gate: not removing ${d}: not a rehearsal artifact of this gate" >&2 ;;
 		esac
 	done' '	for nombre in $(cd "${OUT_DIR}" 2>/dev/null && ls -dt p2-[0-9a-z]*Z-[0-9]* 2>/dev/null); do
 		d="${OUT_DIR}/${nombre}"
@@ -341,18 +341,18 @@ mutante M23 '		[ -d "${OUT_DIR}/p2-local-${id}" ] && continue' '		:' \
 # M24 to M27: a run that is alive is not removed.
 mutante M24 '		case "$(marcador_de "${d}")" in
 			vivo)
-				echo "gate: NOT removing ${d}: its run is still alive, marker and live pid inside" >&2
+				echo "gate: not removing ${d}: its run is still alive" >&2
 				continue ;;
 			ilegible)
-				echo "gate: NOT removing ${d}: it carries a marker whose pid cannot be read, and that is not the same as being dead" >&2
+				echo "gate: not removing ${d}: the pid in its marker cannot be read" >&2
 				continue ;;
 			muerto)
-				echo "gate: removing ${d} under the cap: it carries the marker of an unfinished run" >&2 ;;
+				echo "gate: removing ${d}, which is one too many: it has the marker of an unfinished run" >&2 ;;
 		esac' '		:' \
 'the marker is not looked at'
 
 mutante M25 '			ilegible)
-				echo "gate: NOT removing ${d}: it carries a marker whose pid cannot be read, and that is not the same as being dead" >&2
+				echo "gate: not removing ${d}: the pid in its marker cannot be read" >&2
 				continue ;;' '			ilegible) ;;' \
 'a pid that cannot be read counts as a dead one'
 
@@ -417,7 +417,7 @@ mutante M34 '	if "${GATE_DIR}/deploy.sh" >/dev/null 2>&1; then' '	if true; then'
 mutante M35 '	if "${GATE_DIR}/cluster.sh" start >/dev/null 2>&1; then' '	if true; then' \
 'caliente does not start the nodes' p2-preflight.sh
 
-mutante M36 '	paso "naylamp/data, naylamp/logs and naylamp/data-mutante EMPTY on the three, checked and not assumed"' \
+mutante M36 '	paso "naylamp/data, naylamp/logs and naylamp/data-mutante empty on the three"' \
 '	paso "naylamp/data not looked at"' \
 'caliente does not look at the folders of the data' p2-preflight.sh
 
@@ -466,8 +466,8 @@ mutante M46 '			'"'"'find naylamp/data naylamp/logs naylamp/data-mutante -mindep
 		case "${antes}" in' \
 'the entries of the folders are counted with ls -A' p2-preflight.sh
 
-mutante M47 '		ok "the fleet elected a leader, and host ${quien} wrote it with ${LITERAL_LIDER}; the three were asked because only the one that WINS leaves that line"' \
-'		ok "the fleet elected a leader, read from host 1"' \
+mutante M47 '		ok "there is a leader, and host ${quien} wrote it with ${LITERAL_LIDER}"' \
+'		ok "there is a leader"' \
 'the message of the leader does not say which host it is' p2-preflight.sh
 
 # M50 to M53: the writer that runs while the cut happens, and the marker
@@ -476,9 +476,9 @@ mutante M50 '	veredicto_en_vuelo' '	# the verdict goes away from here' \
 'the verdict of the writer is not given'
 
 mutante M51 '	if grep -q '"'"'^ack '"'"' "${OUT_LOCAL}/en-vuelo.txt" 2>/dev/null; then
-		note "the in-flight writer has at least one acknowledged write; cutting now, so its age at the cut is as close to zero as this gate can put it"' \
+		note "the in-flight writer has at least one acknowledged write; cutting now"' \
 '	if false; then
-		note "the in-flight writer has at least one acknowledged write; cutting now, so its age at the cut is as close to zero as this gate can put it"' \
+		note "the in-flight writer has at least one acknowledged write; cutting now"' \
 'the cut does not wait for the first acknowledgement'
 
 mutante M52 '	if [ -n "${PID_EN_VUELO:-}" ]; then
@@ -531,8 +531,8 @@ mutante M59 '		( if testigo_arma "$n"; then echo 0 > "${OUT_LOCAL}/arma-rc-${n}"
 
 # M60: the rehearsal says nothing about one of the verdicts it does not give,
 # which row 17bi sees.
-mutante M60 'P2.pre.sysrq, P2.cut.bytes, P2.cut.envuelo, P2.red.barrier and P2.red.fires.' \
-'P2.pre.sysrq, P2.cut.bytes, P2.red.barrier and P2.red.fires.' \
+mutante M60 'reason: P2.pre.sysrq, P2.cut.bytes, P2.cut.envuelo, P2.red.barrier and' \
+'reason: P2.pre.sysrq, P2.cut.bytes, P2.red.barrier and' \
 'the text of the rehearsal leaves out P2.cut.envuelo'
 
 echo

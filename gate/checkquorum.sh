@@ -184,7 +184,7 @@ find_leader() {
 		# leader_role returns 2 for a host that cannot be read, which is not the
 		# same as a follower.
 		if ! rl="$(leader_role "$n")"; then
-			echo "gate: find_leader: node ${n} could not be read and is skipped; that is not the same as not being leader" >&2
+			echo "gate: find_leader: node ${n} could not be read and is skipped" >&2
 			unread=1
 			continue
 		fi
@@ -305,13 +305,13 @@ assert_stays_leader() {
 	local alive_rc=0
 	alive_on "${node}" || alive_rc=$?
 	if [ "${counts_ok}" -ne 1 ]; then
-		fail "${id}: the role-line count on node ${node} could not be read; a no-degradation claim cannot be attested on an unread count"
+		fail "${id}: the count of role lines on node ${node} could not be read, so it is not known whether it changed"
 	elif [ "${alive_rc}" -eq 2 ]; then
-		fail "${id}: liveness on node ${node} could not be read; a node nobody can reach is not the phenomenon and is not a pass"
+		fail "${id}: it could not be read whether node ${node} is running"
 	elif [ "${alive_rc}" -eq 1 ]; then
-		fail "${id}: the daemon on node ${node} is not running; a crashed process leaves the same static role log as a mute leader, so liveness is checked explicitly and a dead node is not the phenomenon"
+		fail "${id}: the daemon on node ${node} is not running, and a process that crashed leaves the same last role line as a leader that was cut off"
 	elif [ "${role_ok}" -ne 1 ]; then
-		fail "${id}: the role of node ${node} could not be read; a still-leader claim cannot be attested either way"
+		fail "${id}: the role of node ${node} could not be read"
 	elif [ "${role}" = leader ] && [ "${after}" = "${before}" ]; then
 		pass "${id}: ${why}"
 	else
@@ -337,7 +337,7 @@ precondition() {
 		local alive_rc=0
 		alive_on "$n" || alive_rc=$?
 		if [ "${alive_rc}" -eq 2 ]; then
-			stop "F0: node ${n} could not be read; an unreadable node is not a dead one, and the run stops here either way"
+			stop "F0: node ${n} could not be read"
 		fi
 		if [ "${alive_rc}" -eq 1 ]; then
 			stop "F0: node ${n} is not running; run cluster.sh start and wait until cluster.sh status shows a leader"
@@ -347,14 +347,14 @@ precondition() {
 		local rl0 rl0rc=0
 		rl0="$(leader_role "$n")" || rl0rc=$?
 		if [ "${rl0rc}" -ne 0 ]; then
-			stop "F0: node ${n} answers alive but its role line could not be read, so whether it has one is not known; make the three hosts readable before this gate"
+			stop "F0: node ${n} answers alive but its role line could not be read, and this gate needs to read the three hosts"
 		fi
 		[ -n "${rl0}" ] || stop "F0: node ${n} has no role line yet; run cluster.sh start and wait until cluster.sh status shows a leader"
 	done
 	local f0wc=0
 	wait_converged "${CONVERGE_TIMEOUT_S}" || f0wc=$?
 	if [ "${f0wc}" -eq 2 ]; then
-		stop "F0: whether the cluster converged on a single leader could not be told within ${CONVERGE_TIMEOUT_S}s because a host could not be read; run cluster.sh status and make the three hosts readable before this gate"
+		stop "F0: whether the cluster converged on a single leader could not be told within ${CONVERGE_TIMEOUT_S}s, because a host could not be read; run cluster.sh status to see which"
 	elif [ "${f0wc}" -ne 0 ]; then
 		stop "F0: cluster did not converge on a single leader within ${CONVERGE_TIMEOUT_S}s"
 	fi
@@ -362,7 +362,7 @@ precondition() {
 	[ -n "${LEADER}" ] || stop "F0: no leader found after convergence"
 	BASE_COUNT="$(role_line_count "${LEADER}")" || stop "F0: the role-line count on the leader could not be read; the baseline cannot be taken"
 	note "F0: leader is node ${LEADER}; baseline role-line count on the leader is ${BASE_COUNT}"
-	note "F0: no verdict here reads a term field; a term is printed only by a daemon at dca7e2b or later, and only at a role or leader transition, so term equality and growth are read from the transitions themselves, which grades an old binary and a new one alike, see the header"
+	note "F0: a daemon older than dca7e2b writes no term in its role lines, so whether the term stays or grows is read from the changes of role"
 }
 
 # f1_red (old binary): isolates the leader, waits, and requires it to be leader
@@ -371,7 +371,7 @@ f1_red() {
 	local L="${LEADER}"
 	note "F1 red: isolating leader node ${L} from its two peers with the OLD binary (pre-quorum-check d19bb19)"
 	"${GATE_DIR}/partition.sh" apply "${L}"
-	partition_installed "${L}" || stop "F1: the isolation rules are not installed on node ${L}; apply did not take, so no verdict can be trusted"
+	partition_installed "${L}" || stop "F1: the isolation rules are not installed on node ${L}"
 	note "F1: isolation confirmed on node ${L}"
 	assert_stays_leader "${L}" "${SETTLE_S}" CQ.red "node ${L} is still role=leader with no new role transition after ${SETTLE_S}s of isolation; without the quorum check the isolated leader holds its term as a mute leader, the phenomenon the fix removes"
 	note "F1: healing node ${L}"
@@ -389,12 +389,12 @@ f1_red() {
 		if [ "${nlrc}" -eq 0 ]; then
 			note "F1: cluster reconverged after heal, leader is node ${nl}"
 		elif [ "${nlrc}" -eq 2 ]; then
-			note "F1: cluster reconverged after heal, and the leader could NOT BE NAMED because a node's role line could not be read; that is not the same as there being none"
+			note "F1: cluster reconverged after heal, and the leader could not be named because the role line of a node could not be read"
 		else
 			note "F1: cluster reconverged after heal, and no node reports the leader role"
 		fi
 	elif [ "${wc}" -eq 2 ]; then
-		note "F1: whether the cluster reconverged after heal could NOT BE TOLD within ${CONVERGE_TIMEOUT_S}s, because a host could not be read; that is not the same as it having failed to reconverge"
+		note "F1: whether the cluster reconverged after heal could not be told within ${CONVERGE_TIMEOUT_S}s, because a host could not be read"
 	else
 		note "F1: cluster did not reconverge within ${CONVERGE_TIMEOUT_S}s after heal; inspect the node logs"
 	fi
@@ -406,17 +406,17 @@ f3_green() {
 	local L="${LEADER}" newl="" newleader="" t0 now
 	note "F3 green: isolating leader node ${L} from its two peers with the NEW binary (quorum check on)"
 	"${GATE_DIR}/partition.sh" apply "${L}"
-	partition_installed "${L}" || stop "F3: the isolation rules are not installed on node ${L}; apply did not take"
+	partition_installed "${L}" || stop "F3: the isolation rules are not installed on node ${L}"
 	note "F3: isolation confirmed on node ${L}"
 
 	# (a) CQ.demote: the isolated leader self-degrades to follower leader=0.
 	begin_check
 	if wait_role_leader "${L}" follower 0 "${DEMOTE_TIMEOUT_S}"; then
-		pass "CQ.demote: node ${L} self-degraded to role=follower leader=0 within ${WAITED}s of isolation (mechanism bound about ${BOUND_MS}ms; the observed number is bounded by ssh and the ${POLL_S}s poll). Isolated it could not hear a higher term and it dropped to leader=0, so this is the same-term quorum-check step-down"
+		pass "CQ.demote: node ${L} stepped down to role=follower leader=0 within ${WAITED}s of being cut off (the check itself takes about ${BOUND_MS}ms; the rest is ssh and the ${POLL_S}s between looks). It could hear no higher term there, so it was its own check of the quorum"
 		note "CQ.demote evidence, last role lines on node ${L}:"
 		run_on_ok "${L}" "grep -E 'role=' naylamp/logs/node.log 2>/dev/null | tail -3"
 	else
-		fail "CQ.demote: node ${L} did not reach role=follower leader=0 within ${DEMOTE_TIMEOUT_S}s of isolation; the new binary should self-degrade at the same term"
+		fail "CQ.demote: node ${L} did not reach role=follower leader=0 within ${DEMOTE_TIMEOUT_S}s of being cut off"
 	fi
 	end_check CQ.demote
 
@@ -430,7 +430,7 @@ f3_green() {
 	done
 	begin_check
 	if [ -n "${newleader}" ] && partition_installed "${L}"; then
-		pass "CQ.elect: node ${newleader} is a new role=leader elected by the majority while node ${L} is still isolated, no heal. A new leader wins by campaigning at a higher term, so its term is above the old leader's"
+		pass "CQ.elect: the majority elected node ${newleader} while node ${L} was still cut off. A new leader wins at a higher term, so its term is above the one of the old leader"
 		note "CQ.elect evidence, last role line on node ${newleader}: $(leader_role "${newleader}")"
 	else
 		fail "CQ.elect: no new leader distinct from ${L} appeared on the majority side within ${ELECT_TIMEOUT_S}s with the partition live (found '${newl}')"
@@ -452,7 +452,7 @@ f3_green() {
 		pass "CQ.rejoin: after heal node ${L} is role=follower leader=${newleader} and the cluster converged on leader ${newleader}; the old leader rejoined as a follower at the new term"
 		note "CQ.rejoin evidence, last role line on node ${L}: $(leader_role "${L}")"
 	elif [ "${rj}" -eq 2 ]; then
-		fail "CQ.rejoin: whether node ${L} reintegrated as a follower of ${newleader} and the cluster converged could NOT BE TOLD within ${CONVERGE_TIMEOUT_S}s, because a host could not be read"
+		fail "CQ.rejoin: whether node ${L} reintegrated as a follower of ${newleader} and the cluster converged could not be told within ${CONVERGE_TIMEOUT_S}s, because a host could not be read"
 	else
 		fail "CQ.rejoin: node ${L} did not reintegrate as a follower of ${newleader:-the new leader} and converge within ${CONVERGE_TIMEOUT_S}s"
 	fi

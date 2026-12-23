@@ -42,7 +42,7 @@ REPO_DIR="$(cd "${GATE_DIR}/.." && pwd)"
 RUN_ID="$(date -u '+%Y%m%dT%H%M%SZ')-$$"
 case "${RUN_ID}" in
 	[0-9]*Z-[0-9]*) ;;
-	*) echo "gate: refusing to run: the run id ${RUN_ID} is not the shape this script deletes by" >&2; exit 2 ;;
+	*) echo "gate: refusing to run: the run id ${RUN_ID} does not have the form of the folders this script removes" >&2; exit 2 ;;
 esac
 REMOTE_DIR="naylamp-p1-${RUN_ID}"
 
@@ -77,7 +77,7 @@ if [ "${NAYLAMP_P1_LOCAL:-}" = 1 ]; then
 	for _n in "${NODE_IDS[@]}"; do
 		case "${HOSTS[$_n]}" in
 			127.0.0.1|localhost|::1) ;;
-			*) echo "gate: NAYLAMP_P1_LOCAL=1 refuses to run with a non-loopback address (node ${_n} is ${HOSTS[$_n]}): a rehearsal's hosts line can never name the fleet" >&2; exit 2 ;;
+			*) echo "gate: NAYLAMP_P1_LOCAL=1 refuses to run with a non-loopback address (node ${_n} is ${HOSTS[$_n]})" >&2; exit 2 ;;
 		esac
 	done
 	local_paths() {
@@ -111,8 +111,8 @@ SHIM
 	}
 	echo "gate: REHEARSAL RUN (NAYLAMP_P1_LOCAL=1): the hosts are directories on this machine and the binaries are native; nothing this run prints is gate evidence" >&2
 	echo "gate: REHEARSAL RUN (NAYLAMP_P1_LOCAL=1): the hosts are directories on this machine and the binaries are native; nothing this run prints is gate evidence"
-	echo "gate: rehearsal note, written BEFORE any figure and not after: this machine has 64 GB and 10 cores, and the fleet is Standard_B2pls_v2, 2 vCPU and 4 GiB, burstable. No wall-clock or memory figure of this run predicts the iron session, and the campaign's 226.3 MB of process, invisible here, is within budget there. Do not size the iron session from this artifact" >&2
-	echo "gate: rehearsal note, written BEFORE any figure and not after: this machine has 64 GB and 10 cores, and the fleet is Standard_B2pls_v2, 2 vCPU and 4 GiB, burstable. No wall-clock or memory figure of this run predicts the iron session, and the campaign's 226.3 MB of process, invisible here, is within budget there. Do not size the iron session from this artifact"
+	echo "gate: a host of the fleet has 2 vCPU and 4 GiB, so no time or memory figure of a rehearsal says how long an iron run takes" >&2
+	echo "gate: a host of the fleet has 2 vCPU and 4 GiB, so no time or memory figure of a rehearsal says how long an iron run takes"
 fi
 
 # ---- time limits ----
@@ -219,7 +219,7 @@ end_check() {
 emit_final_verdict() {
 	if [ -z "${EXPECTED}" ]; then
 		[ "${RUN_STARTED}" -eq 0 ] && return 0
-		echo "gate: NOT A SUCCESS; the run began and ended with no verdict set, so no clause was checked and this run attests nothing" >&2
+		echo "gate: NOT A SUCCESS; the run ended before its first check" >&2
 		return 1
 	fi
 	local id v bad=""
@@ -338,13 +338,10 @@ seal_artifact() {
 		echo "expected:    ${EXPECTED:-not recorded}"
 		echo "verdicts:    ${VERDICTS# }"
 		echo
-		echo "This file is what keeps make clean from taking the directory. It is"
-		echo "written on RED as well as on green, because a red run is evidence and"
-		echo "this house archives the output of a red arm. Remove it when the run"
-		echo "stops being cited, which is a decision for a person. A newer sealed run"
-		echo "whose expected set is the SAME string as this one's supersedes it."
-		echo "The seals subcommand of gate/p1.sh says so, and it only proposes:"
-		echo "it never retires anything."
+		echo "make clean keeps a folder that has this file. It is written when a run"
+		echo "fails too. Remove it by hand when nothing cites the run any more."
+		echo "\"p1.sh seals\" names the runs that a newer one with the same expected"
+		echo "line replaces, and removes nothing."
 	} > "${OUT_LOCAL}/SEALED"
 	SEALED_THIS_RUN=1
 	SELLO_ESCRITO_AQUI=1
@@ -411,19 +408,19 @@ completa_el_sello() {
 		# SEALED.a-medias is left. Row 12 of gate/sello-test.sh checks both.
 		rm -f -- "${OUT_DIR}/p1-${RUN_ID}/SEALED.a-medias"
 		echo "gate: the seal could not be completed; it keeps the verdicts phase_hygiene wrote" >&2
-		echo "gate: nothing could be written beside it, so that seal now looks like one from a version that did not finish its seals, and there is no way to say otherwise from inside a directory that cannot be written" >&2
+		echo "gate: nothing could be written beside it, so that seal now looks like one of an older version, which did not finish them" >&2
 	elif [ "${vistas}" -eq 0 ]; then
 		# No line `verdicts:`, so there is nothing to finish. Row 13 of
 		# gate/sello-test.sh.
 		rm -f -- "${OUT_DIR}/p1-${RUN_ID}/SEALED.a-medias"
-		echo "gate: the seal has no verdicts line, so it was left exactly as it was and carries no closed line" >&2
+		echo "gate: the seal has no verdicts line, so it was left as it was" >&2
 	elif [ "$(grep -m1 '^expected:' "${OUT_DIR}/p1-${RUN_ID}/SEALED.a-medias" 2>/dev/null)" = "${esperada}" ] \
 		&& [ "$(grep -c '' "${OUT_DIR}/p1-${RUN_ID}/SEALED.a-medias" 2>/dev/null)" -ge "$(grep -c '' "${OUT_DIR}/p1-${RUN_ID}/SEALED" 2>/dev/null)" ]; then
 		mv -f -- "${OUT_DIR}/p1-${RUN_ID}/SEALED.a-medias" "${OUT_DIR}/p1-${RUN_ID}/SEALED"
 	else
 		rm -f -- "${OUT_DIR}/p1-${RUN_ID}/SEALED.a-medias"
 		echo "gate: the seal could not be completed; it keeps the verdicts phase_hygiene wrote" >&2
-		echo "gate: the rewrite did not match the seal it came from, so nothing was moved on top of it" >&2
+		echo "gate: the rewrite did not match the seal it came from, so it was not used" >&2
 	fi
 }
 
@@ -501,7 +498,7 @@ require_hosts_reachable() {
 		fi
 	done
 	if [ -n "${unreachable}" ]; then
-		stop "unreachable host(s):${unreachable}. Check the instances are started and that NAYLAMP_GATE_HOSTS holds their CURRENT public addresses, which change across a deallocate and start."
+		stop "unreachable host(s):${unreachable}. Check that the machines are started and that NAYLAMP_GATE_HOSTS has their public addresses, which change each time they start."
 	fi
 	HOSTS_REACHABLE=1
 	note "reach: all three hosts answer"
@@ -611,13 +608,13 @@ declared_const() {
 # ---- P1.pre ------------------------------------------------------------------
 
 phase_pre() {
-	note "P1.pre: the door. Nothing here touches a host."
+	note "P1.pre: checks made here, before any host is used"
 	begin_check
 
 	local var
 	for var in ${REFUSED_VARS}; do
 		if [ -n "${!var:-}" ]; then
-			stop "P1.pre: ${var} is exported as ${!var} and it can decide the size of what this gate seals. Unset it and re-run."
+			stop "P1.pre: ${var} is set to ${!var}, and it can change the size of the sweep. Unset it and run this again"
 		fi
 	done
 	pass "P1.pre: none of the sweep variables is set locally (${REFUSED_VARS})"
@@ -625,18 +622,18 @@ phase_pre() {
 	local seeds
 	seeds="$(declared_seeds)"
 	if [ -n "${seeds}" ]; then
-		note "P1.pre: the declared budget is ${seeds} seeds, read from the numSeeds assignment inside func TestDST_ManySeeds"
+		note "P1.pre: the sweep is ${seeds} seeds, as TestDST_ManySeeds sets it"
 	else
-		fail "P1.pre: the seed budget could not be read out of func TestDST_ManySeeds, so this run cannot state the size of the sweep it seals"
+		fail "P1.pre: the number of seeds could not be read from TestDST_ManySeeds"
 	fi
 
 	local built live pdim pk pq
 	built="$(declared_const pointBuilt)"; live="$(declared_const pointLive)"
 	pdim="$(declared_const pointDim)"; pk="$(declared_const pointK)"; pq="$(declared_const pointQueries)"
 	if [ -n "${built}" ] && [ -n "${live}" ] && [ -n "${pdim}" ] && [ -n "${pk}" ] && [ -n "${pq}" ]; then
-		note "P1.pre: the campaign builds ${built}, keeps ${live} live, at dim=${pdim} k=${pk} over ${pq} queries, read from the const block of engine/dst/point_test.go"
+		note "P1.pre: the point test builds ${built}, keeps ${live} live, at dim=${pdim} k=${pk} over ${pq} queries, as engine/dst/point_test.go sets it"
 	else
-		fail "P1.pre: the campaign constants could not be read out of engine/dst/point_test.go, so this run cannot state the size of the point it seals"
+		fail "P1.pre: the constants of the point test could not be read from engine/dst/point_test.go"
 	fi
 
 	# Each selector has to select one test. This asks the local binaries, before
@@ -663,9 +660,9 @@ phase_pre() {
 	local alive
 	alive="$(list_local "${DST_NATIVE}" '.')"
 	if [ "${alive}" -gt 1 ]; then
-		pass "P1.pre: the listing instrument is alive, a selector matching everything picks ${alive} tests"
+		pass "P1.pre: a selector that matches everything selects ${alive} tests, so the list of tests works"
 	else
-		fail "P1.pre: the listing instrument returned ${alive} for a selector that matches everything, so it is DEAD and every count below is meaningless, including the zero that negative arm 2 expects"
+		fail "P1.pre: a selector that matches everything selects ${alive} tests, so the list of tests does not work and no count below says anything"
 	fi
 
 	# ---- the table of failures, line by line ----
@@ -710,7 +707,7 @@ FIXTURE
 	if [ "${bad}" -eq 0 ]; then
 		# Not every line of the table is captured output, so the message speaks
 		# of lines and not of real failures.
-		pass "P1.pre: the failure table gives the expected verdict on every fixture row, matching each failing shape and none of the green lines"
+		pass "P1.pre: the table of failures gives the expected answer on every line it is tested with"
 	fi
 
 	# ---- negative check 1: the refusal works ----
@@ -720,9 +717,9 @@ FIXTURE
 			if [ -n "${!v:-}" ]; then exit 1; fi
 		done
 		exit 0' ) ; then
-		fail "P1.pre: NEGATIVE ARM 1 SURVIVED. With NAYLAMP_DST_SEEDS set, the refusal did not fire, so the only defense this budget has does not work"
+		fail "P1.pre: with NAYLAMP_DST_SEEDS set the run is not refused"
 	else
-		pass "P1.pre: negative arm 1 bites, the refusal fires when NAYLAMP_DST_SEEDS is set"
+		pass "P1.pre: with NAYLAMP_DST_SEEDS set the run is refused"
 	fi
 
 	# ---- negative check 2: -test.list works ----
@@ -730,17 +727,17 @@ FIXTURE
 	# above could pass because -test.list always prints something.
 	n="$(list_local "${DST_NATIVE}" '^TestThisNameDoesNotExistInThisTree$')"
 	if [ "${n}" != 0 ]; then
-		fail "P1.pre: NEGATIVE ARM 2 SURVIVED. A selector matching no test reported ${n}, so the -test.list check above proves nothing"
+		fail "P1.pre: a selector that matches no test selects ${n}, so the counts above say nothing"
 	elif [ "${alive}" -gt 1 ]; then
-		pass "P1.pre: negative arm 2 bites, a selector that matches nothing selects nothing while one that matches everything selects ${alive}"
+		pass "P1.pre: a selector that matches no test selects none"
 	else
 		# With a binary that cannot run, a zero here says nothing, so this check
 		# does not pass.
-		fail "P1.pre: negative arm 2 is NOT ATTESTING anything. Its zero is indistinguishable from the zero a dead instrument returns, and the control above says the instrument is dead"
+		fail "P1.pre: a selector that matches no test selects none, which says nothing when the list of tests does not work"
 	fi
 
 	end_check P1.pre
-	[ "$(verdict_of P1.pre)" = pass ] || stop "P1.pre failed; it gates the whole run and nothing was uploaded"
+	[ "$(verdict_of P1.pre)" = pass ] || stop "P1.pre failed, and nothing else runs without it"
 }
 
 # list_local <binary> <selector>: how many tests that selector picks. The binary
@@ -764,7 +761,7 @@ list_remote() {
 # ---- P1.provenance -----------------------------------------------------------
 
 phase_provenance() {
-	note "P1.provenance: the tree this run is anchored to, and the fleet it ran on"
+	note "P1.provenance: the tree of this run, and the hosts it runs on"
 	begin_check
 
 	# The commit and the time of this run. Both reads of git keep their status.
@@ -774,15 +771,15 @@ phase_provenance() {
 	local sha dirty rc
 	sha="$(cd "${REPO_DIR}" && git rev-parse HEAD)" && rc=0 || rc=$?
 	if [ "${rc}" -ne 0 ]; then
-		fail "P1.provenance: the commit of ${REPO_DIR} could not be read (git exited ${rc}); this run cannot anchor its artifact to a tree"
+		fail "P1.provenance: the commit of ${REPO_DIR} could not be read (git exited ${rc})"
 		end_check P1.provenance
-		stop "P1.provenance failed; the run is not anchored"
+		stop "P1.provenance failed, and nothing else runs without it"
 	fi
 	dirty="$(cd "${REPO_DIR}" && git status --porcelain | wc -l | tr -d ' ')" && rc=0 || rc=$?
 	if [ "${rc}" -ne 0 ]; then
-		fail "P1.provenance: the working tree state of ${REPO_DIR} could not be read (git exited ${rc}); a run that cannot say whether its tree was clean cannot claim provenance"
+		fail "P1.provenance: the working tree state of ${REPO_DIR} could not be read (git exited ${rc})"
 		end_check P1.provenance
-		stop "P1.provenance failed; the run is not anchored"
+		stop "P1.provenance failed, and nothing else runs without it"
 	fi
 	PROV_HEAD="${sha}"
 	PROV_DIRTY="${dirty}"
@@ -791,9 +788,9 @@ phase_provenance() {
 	note "P1.provenance: run id ${RUN_ID}, started $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
 	if [ "${dirty}" != 0 ]; then
 		if [ "${NAYLAMP_P1_LOCAL:-}" = 1 ]; then
-			note "P1.provenance: the working tree carries ${dirty} uncommitted entries, and the rehearsal runs it ON PURPOSE: its job is to debug the script before it costs VM time, uncommitted work included. The banner is what keeps this from ever reading as a seal"
+			note "P1.provenance: the working tree has ${dirty} uncommitted entries, which a rehearsal accepts"
 		else
-			fail "P1.provenance: the working tree carries ${dirty} uncommitted entries, so the binaries this run uploads do not correspond to any commit"
+			fail "P1.provenance: the working tree has ${dirty} uncommitted entries, so the binaries of this run come from no commit"
 		fi
 	else
 		pass "P1.provenance: the tree is clean at ${sha}"
@@ -806,7 +803,7 @@ phase_provenance() {
 	if [ -s "${HOME}/.ssh/known_hosts" ]; then
 		note "P1.provenance: ~/.ssh/known_hosts exists, so a changed host key would be rejected"
 	else
-		note "P1.provenance: NO ~/.ssh/known_hosts on this machine, so a changed host key CANNOT be detected on this run. The fleet identity rests on key authentication alone, which is weaker. Declared, not worked around."
+		note "P1.provenance: there is no ~/.ssh/known_hosts on this machine, so a host key that changed would not be noticed"
 	fi
 
 	local n d first="" same=1
@@ -836,22 +833,22 @@ phase_provenance() {
 	if [ "${same}" -eq 1 ]; then
 		pass "P1.provenance: the three hosts carry byte identical binaries (${first})"
 	else
-		fail "P1.provenance: the three hosts do not carry the same binaries, so nothing below compares like with like"
+		fail "P1.provenance: the three hosts do not carry the same binaries"
 	fi
 
 	# The three hosts run the same binary over the same seeds in one thread, so
 	# they must give the same numbers. A difference means a broken machine or
 	# another binary, and the second is already covered by the sha256.
-	note "P1.provenance: the three-host agreement below can only fire on broken hardware or on a differing binary, and the sha256 covers the second. It is not an independence argument."
+	note "P1.provenance: with the same binary and the same seeds, the three hosts can only disagree if a machine fails"
 
 	end_check P1.provenance
-	[ "$(verdict_of P1.provenance)" = pass ] || stop "P1.provenance failed; the run is not anchored"
+	[ "$(verdict_of P1.provenance)" = pass ] || stop "P1.provenance failed, and nothing else runs without it"
 }
 
 # ---- the sweep: P1.exact, P1.ledger, P1.reach --------------------------------
 
 phase_sweep() {
-	note "P1.exact, P1.ledger, P1.reach: the seeded sweep at its declared budget, on all three hosts"
+	note "P1.exact, P1.ledger, P1.reach: the seeded sweep, on all three hosts"
 	begin_check
 	local seeds n out ok_exact=1 ok_ledger=1 ok_reach=1 got agree=1 first=""
 	seeds="$(declared_seeds)"
@@ -863,7 +860,7 @@ phase_sweep() {
 			if [ -z "${got}" ]; then
 				# A run that passed and has no line with the number of seeds
 				# does not say what it ran.
-				fail "P1.exact/ledger/reach: node ${n} passed but printed no 'all N seeds passed' line, so the artifact cannot state what budget ran"
+				fail "P1.exact/ledger/reach: node ${n} passed but printed no 'all N seeds passed' line, so it is not known how many ran"
 				ok_exact=0; ok_ledger=0; ok_reach=0
 			elif [ "${got}" != "${seeds}" ]; then
 				fail "P1.exact/ledger/reach: node ${n} ran ${got} seeds and the source declares ${seeds}"
@@ -887,21 +884,21 @@ phase_sweep() {
 				fail "P1.reach: node ${n} red, clause (ii): $(grep -m1 -E "$(failure_re P1.reach)" "${out}")"
 				ok_reach=0; ok_exact=0; ok_ledger=0; not_run P1.exact P1.ledger
 			elif refused_on_host "${out}"; then
-				fail "P1.exact/ledger/reach: node ${n} REFUSED to run: a sweep variable is set in that host's own environment. This gate's guard firing, not a red of any clause"
+				fail "P1.exact/ledger/reach: node ${n} refused to run, because a sweep variable is set in the environment of that host"
 				not_run P1.exact P1.ledger P1.reach
 				ok_exact=0; ok_ledger=0; ok_reach=0
 			elif grep -q 'test timed out' "${out}"; then
-				fail "P1.exact/ledger/reach: node ${n} TIMED OUT at ${SWEEP_TIMEOUT}. A run that dies on the clock is not a red of any clause"
+				fail "P1.exact/ledger/reach: node ${n} ran out of time at ${SWEEP_TIMEOUT}, which says nothing of any clause"
 				ok_exact=0; ok_ledger=0; ok_reach=0
 			else
-				fail "P1.exact/ledger/reach: node ${n} failed with no message this gate attributes. Full output in ${out}"
+				fail "P1.exact/ledger/reach: node ${n} failed with a message this gate does not know. The output is in ${out}"
 				ok_exact=0; ok_ledger=0; ok_reach=0
 			fi
 			break
 		fi
 	done
 
-	[ "${agree}" -eq 1 ] || fail "P1.*: the three hosts did not agree on the budget they swept"
+	[ "${agree}" -eq 1 ] || fail "P1.*: the three hosts did not run the same number of seeds"
 
 	# A none written by not_run is not replaced. verdict_of also answers none
 	# for a check that has no verdict yet, so the registry is read directly.
@@ -942,10 +939,10 @@ phase_recall() {
 				if above_floor "${v}" "${floor}"; then
 					note "${id}: node ${n} = ${v}"
 				else
-					fail "${id}: node ${n} passed but its recall line is missing or does not parse above ${floor} (read: '${v}'). A test that never ran and a test that passed produce the same status, so the line is the guard"
+					fail "${id}: node ${n} passed but its recall line is missing or does not parse above ${floor} (read: '${v}'), so it is not known whether the test ran"
 				fi
 			elif refused_on_host "${out}"; then
-				fail "${id}: node ${n} REFUSED to run: a sweep variable is set in that host's own environment. This gate's guard firing, not a red of this point"
+				fail "${id}: node ${n} refused to run, because a sweep variable is set in the environment of that host"
 			elif grep -q 'test timed out' "${out}"; then
 				fail "${id}: node ${n} TIMED OUT at ${RECALL_TIMEOUT}"
 			else
@@ -980,12 +977,12 @@ phase_point() {
 		run_test "$n" p1-dst.test "${RUN_POINT}" "${POINT_TIMEOUT}" > "${out}" || rc=$?
 
 		if grep -q 'test timed out' "${out}"; then
-			fail "P1.point.*: node ${n} TIMED OUT at ${POINT_TIMEOUT}. Not a red of any clause"
+			fail "P1.point.*: node ${n} ran out of time at ${POINT_TIMEOUT}, which says nothing of any clause"
 			ok=0
 			continue
 		fi
 		if refused_on_host "${out}"; then
-			fail "P1.point.*: node ${n} REFUSED to run: a sweep variable is set in that host's own environment. This gate's guard firing, not a red of any clause"
+			fail "P1.point.*: node ${n} refused to run, because a sweep variable is set in the environment of that host"
 			not_run ${ids}
 			ok=0
 			continue
@@ -993,7 +990,7 @@ phase_point() {
 		# The four errors that stop the test, by their prefix followed by a
 		# space, which the five labels do not have.
 		if grep -qE 'point_test\.go:[0-9]+: P1\.point: (corpus digest is|CreateCollection|Upsert|Delete)' "${out}"; then
-			fail "P1.point.*: node ${n} ABORTED before the clauses ran: $(grep -m1 -E 'P1\.point: (corpus digest is|CreateCollection|Upsert|Delete)' "${out}")"
+			fail "P1.point.*: node ${n} stopped before the clauses ran: $(grep -m1 -E 'P1\.point: (corpus digest is|CreateCollection|Upsert|Delete)' "${out}")"
 			not_run ${ids}
 			ok=0
 			continue
@@ -1013,7 +1010,7 @@ phase_point() {
 		# Query fails only on a wrong dimension or on k below one, and both are
 		# constants here, so it is reported as a failure of the test itself.
 		if grep -qE "P1\.point\.query: .*$(failure_re P1.point.query)" "${out}"; then
-			fail "P1.point.*: node ${n} emitted the harness label P1.point.query, which this arrangement makes unreachable: $(grep -m1 -E 'P1\.point\.query: ' "${out}" | sed 's/^[[:space:]]*//')"
+			fail "P1.point.*: node ${n} failed in the query itself, before any clause: $(grep -m1 -E 'P1\.point\.query: ' "${out}" | sed 's/^[[:space:]]*//')"
 			ok=0
 		fi
 		# The line of the floor is printed whether it passes or not, so its
@@ -1026,13 +1023,13 @@ phase_point() {
 			ok=0
 		fi
 		if [ "${rc}" -ne 0 ] && [ "${ok}" -eq 1 ]; then
-			fail "P1.point.*: node ${n} exited ${rc} and none of the five labels carried a failure this gate recognises. That is an unattributed red and it is reported as one rather than published as five greens"
+			fail "P1.point.*: node ${n} exited ${rc} with a message that none of the five checks has"
 			ok=0
 		fi
 		if grep -q 'P1.point.reach: swept' "${out}"; then
 			note "P1.point.reach: node ${n} $(grep -m1 'P1.point.reach: swept' "${out}" | sed 's/.*P1.point.reach: //')"
 		else
-			fail "P1.point.reach: node ${n} printed no sweep line, so the artifact cannot state that the reachability sweep ran over every live id"
+			fail "P1.point.reach: node ${n} printed no sweep line, so it is not known whether every live id was looked for"
 			ok=0
 		fi
 	done
@@ -1145,16 +1142,16 @@ finished_cleanly() {
 red_row() {
 	local id="$1" mut="$2" pkg="$3" sel="$4" tmo="$5" want="$6" gmode="$7" green="${8:-}" ganchor="${9:-}"
 	local bin="${OUT_LOCAL}/${mut}.test" remote="p1-${mut}.test" out="${OUT_LOCAL}/red-${mut}.txt"
-	note "${id}: mutation ${mut}, on node ${RED_NODE}, expecting red in ${want}"
+	note "${id}: mutation ${mut}, on node ${RED_NODE}, which has to fail ${want}"
 	begin_check
 	local brc=0
 	build_mutant "${mut}" "${pkg}" "${bin}" || brc=$?
 	if [ "${brc}" -eq 3 ]; then
-		fail "${id}: MUTATION STALE. The edit did not apply, so its target has moved in the tree. Nothing ran, and this is neither a red nor a NO-BUILD"
+		fail "${id}: the mutation could not be applied, because the text it changes is not in the tree. Nothing ran"
 		end_check "${id}"
 		return
 	elif [ "${brc}" -ne 0 ]; then
-		fail "${id}: NO-BUILD. The mutated tree did not compile, which is never a red of its clause"
+		fail "${id}: the mutated tree did not compile. Nothing ran"
 		end_check "${id}"
 		return
 	fi
@@ -1163,24 +1160,24 @@ red_row() {
 	run_test "${RED_NODE}" "${remote}" "${sel}" "${tmo}" > "${out}" || true
 
 	if refused_on_host "${out}"; then
-		fail "${id}: the host REFUSED to run it, because a sweep variable is set in its own environment. Not a survival and not a red: the row did not run"
+		fail "${id}: the host refused to run it, because a sweep variable is set in its environment"
 		end_check "${id}"
 		return
 	fi
 	if grep -q 'test timed out' "${out}"; then
-		fail "${id}: TIMED OUT at ${tmo}. A row that dies on the clock is not a red of its clause"
+		fail "${id}: it ran out of time at ${tmo}, which says nothing of its clause"
 		end_check "${id}"
 		return
 	fi
 	# Before either conclusion. A row also checks what must keep passing, and a
 	# cut output cannot show that, even with the expected text in it.
 	if ! finished_cleanly "${out}"; then
-		fail "${id}: NOT RUN. The output has no closing line from go test, so it was cut and this row attests nothing, neither survival nor red. Last line: $(tail -n1 "${out}" | sed 's/^[[:space:]]*//')"
+		fail "${id}: NOT RUN. The output has no last line of go test, so it was cut and says nothing. It ends with: $(tail -n1 "${out}" | sed 's/^[[:space:]]*//')"
 		end_check "${id}"
 		return
 	fi
 	if ! grep -qE "${want}" "${out}"; then
-		fail "${id}: SURVIVED. The mutation ran to its end and the check that claims to defend this clause did not go red, so it defends nothing"
+		fail "${id}: SURVIVED. The mutation ran to its end and the check of its clause did not fail"
 		end_check "${id}"
 		return
 	fi
@@ -1190,18 +1187,18 @@ red_row() {
 		none) ;;
 		cut)
 			if grep -qE "${green}" "${out}"; then
-				fail "${id}: the mutation ALSO reddened the check written down as the other side, so the row does not isolate"
+				fail "${id}: the mutation also failed the other check, so this row does not tell the two apart"
 			else
-				note "${id}: the other check was NOT REACHED, not green. The sweep aborts on the first violation, so this row cannot attest what it leaves standing; that attestation needs an instrument that evaluates all three, and this gate does not carry one"
+				note "${id}: the other check was not reached, because the sweep stops at the first failure"
 			fi
 			;;
 		runs)
 			if ! grep -qE "${ganchor}" "${out}"; then
-				fail "${id}: the check written down as the other side printed no line, so it cannot be called green"
+				fail "${id}: the other check printed no line, so it is not known whether it passed"
 			elif grep -qE "${green}" "${out}"; then
-				fail "${id}: the mutation ALSO reddened the check written down as the other side. The row does not isolate"
+				fail "${id}: the mutation also failed the other check, so this row does not tell the two apart"
 			else
-				note "${id}: the other side ran and stayed green, as written"
+				note "${id}: the other check ran and passed, as written"
 			fi
 			;;
 	esac
@@ -1234,7 +1231,7 @@ red_row_floor_rest() {
 		if refused_on_host "${out}"; then
 			fail "P1.red.floor: the host refused the ${id} target, so it did not run"
 		elif [ -z "${v}" ]; then
-			fail "P1.red.floor: the ${id} target printed no recall line, so this row cannot say whether it fell"
+			fail "P1.red.floor: the ${id} target printed no recall line, so it is not known whether it fell"
 		elif above_floor "${v}" 0.95; then
 			fail "P1.red.floor: under efSearch=18 the ${id} target still reads ${v}, above the floor. It SURVIVED the mutation"
 		else
@@ -1244,11 +1241,11 @@ red_row_floor_rest() {
 
 	out="${OUT_LOCAL}/red-ef18-sweep.txt"
 	if run_test "${RED_NODE}" p1-ef18.test "${RUN_SWEEP}" "${SWEEP_TIMEOUT}" > "${out}"; then
-		note "P1.red.floor: the seeded sweep SURVIVES efSearch=18 over its whole budget, as written. That is what lets this row claim it drops clause (iii) without touching clause (ii)"
+		note "P1.red.floor: the seeded sweep passes with efSearch=18, as written, so the mutation breaks clause (iii) and leaves clause (ii) alone"
 	elif refused_on_host "${out}"; then
-		fail "P1.red.floor: the host refused the sweep target, so the declared green of this row did not run"
+		fail "P1.red.floor: the host refused the sweep target, so it did not run"
 	else
-		fail "P1.red.floor: the seeded sweep did NOT survive efSearch=18, so this row reddens two clauses and isolates neither"
+		fail "P1.red.floor: the seeded sweep fails with efSearch=18, so this row breaks two clauses and does not tell them apart"
 	fi
 }
 
@@ -1307,7 +1304,7 @@ phase_hygiene() {
 		case "${listing}" in
 			*__ANSWERED__*) ;;
 			*)
-				fail "P1.hygiene: node ${n} did not answer the listing, so this gate cannot say whether anything was written there"
+				fail "P1.hygiene: node ${n} did not list its folder, so it is not known whether anything else was written there"
 				left=1
 				continue
 				;;
@@ -1336,7 +1333,7 @@ phase_hygiene() {
 				left=1
 				;;
 			*)
-				fail "P1.hygiene: node ${n} gave no answer, so this gate cannot claim its material was retired. Not answering is not the same as being clean"
+				fail "P1.hygiene: node ${n} gave no answer, so it is not known whether its folder is gone"
 				left=1
 				;;
 		esac
@@ -1372,7 +1369,7 @@ phase_hygiene() {
 	# Only when there was something to seal. A run that wrote nothing gets none.
 	if [ "${NAYLAMP_P1_LOCAL:-}" != 1 ] && [ "${SEALED_THIS_RUN}" -eq 0 ] \
 		&& [ -d "${OUT_LOCAL}" ] && [ -n "$(ls -A "${OUT_LOCAL}" 2>/dev/null | grep -vx RUNNING)" ]; then
-		fail "P1.hygiene: this run wrote an artifact and did not seal it, so the next make clean would take it"
+		fail "P1.hygiene: this run wrote an artifact and did not seal it"
 		left=1
 	fi
 	local unsealed iron_seen
@@ -1380,12 +1377,12 @@ phase_hygiene() {
 	iron_seen="${unsealed%% *}"
 	unsealed="${unsealed#"${iron_seen}"}"
 	if [ -n "${unsealed}" ]; then
-		fail "P1.hygiene: iron artifacts under gate/out with no SEALED file, which make clean would take:${unsealed}"
+		fail "P1.hygiene: iron artifacts under gate/out with no SEALED file:${unsealed}"
 		left=1
 	elif [ "${iron_seen}" -eq 0 ]; then
-		note "P1.hygiene: there is no iron artifact under gate/out, so this phase attests nothing about seals. A local rehearsal writes p1-local-* and this is its normal answer"
+		note "P1.hygiene: there is no iron artifact under gate/out, so there are no seals to look at"
 	else
-		note "P1.hygiene: all ${iron_seen} iron artifacts under gate/out carry their seal, counted one by one"
+		note "P1.hygiene: all ${iron_seen} iron artifacts under gate/out are sealed"
 	fi
 
 	if [ "${left}" -eq 0 ]; then
@@ -1402,7 +1399,7 @@ phase_hygiene() {
 phase_build() {
 	mkdir -p "${OUT_DIR}" "${OUT_LOCAL}"
 	if [ "${NAYLAMP_P1_LOCAL:-}" = 1 ]; then
-		note "rehearsal: building the two test binaries NATIVE, because the cross pair cannot exec on this machine; on iron this build is linux/arm64 static"
+		note "rehearsal: building the two test binaries for this machine; an iron run builds them for linux/arm64"
 		( cd "${REPO_DIR}/engine" && go test -c -o "${DST_BIN}" ./dst/ ) \
 			|| stop "the dst test binary did not build"
 		( cd "${REPO_DIR}/engine" && go test -c -o "${HNSW_BIN}" ./hnsw/ ) \
@@ -1425,9 +1422,9 @@ phase_build() {
 	fi
 	note "built $(basename "${DST_BIN}") $(stat -f%z "${DST_BIN}" 2>/dev/null || stat -c%s "${DST_BIN}") bytes and $(basename "${HNSW_BIN}") $(stat -f%z "${HNSW_BIN}" 2>/dev/null || stat -c%s "${HNSW_BIN}") bytes"
 	if [ "${NAYLAMP_P1_LOCAL:-}" = 1 ]; then
-		note "no -race in the rehearsal either: the binaries build exactly as P1.pre's native pair, and on the concurrency axis this gate stays WEAKER than CI"
+		note "no -race in the rehearsal either; CI runs these tests with it"
 	else
-		note "no -race: CGO_ENABLED=0 forbids it, so on the concurrency axis this gate is WEAKER than CI, which keeps that duty whole"
+		note "no -race, because CGO_ENABLED=0 does not allow it; CI runs these tests with it"
 	fi
 }
 
@@ -1440,54 +1437,35 @@ usage() {
 	cat >&2 <<'USAGE'
 usage: p1.sh <all|pre|provenance|sweep|recall|point|red|hygiene|seals>
 
-  all         every phase below, in the only order in which they mean something
-  pre         the door. Refuses the sweep variables, reads the declared budget
-              and the campaign constants out of the source, proves each selector
-              picks exactly one test, and runs two negative arms. Touches no host
-  provenance  the commit anchor, and the two binaries uploaded with their sha256
-              compared across the three hosts
-  sweep       the seeded sweep at its declared budget: P1.exact, P1.ledger and
-              P1.reach, attributed by message out of one invocation
-  recall      the three recall points, one verdict each and never grouped
-  point       the campaign: the three clauses together, through the API, at the
-              top of the point. Five verdicts from one collection
-  red         five mutations, on ONE host, each expecting red in the check that
-              claims to defend its clause
-  hygiene     removes what was uploaded AND checks that it is gone. Takes an
-              optional run id: without one it cleans THIS invocation's directory,
-              which is what "all" wants and which on its own would clean nothing,
-              since every invocation mints a new id
-  seals       the seals under gate/out: which iron artifacts would not survive a
-              make clean, and which the newest sealed run supersedes. Opens no
-              socket, writes nothing, proposes and never retires
+  all         every phase below, in this order
+  pre         refuses the variables that change the sweep, reads its size from
+              the source, and checks that each selector picks one test. Uses no
+              host
+  provenance  records the commit, uploads the two test binaries and compares
+              their sha256 on the three hosts
+  sweep       the seeded sweep: P1.exact, P1.ledger and P1.reach
+  recall      the three recall tests, with a verdict each
+  point       the three clauses together, through the API, over 50,000 vectors.
+              Five verdicts from one collection
+  red         five mutations on one host. Each has to fail the check of its
+              clause
+  hygiene     removes what was uploaded and checks that it is gone. It takes the
+              id of the run to clean; without one it cleans the current run
+  seals       says which iron artifacts under gate/out have no seal, and which
+              ones a newer run replaces. It writes and removes nothing
 
-ORDER MATTERS AND ONLY IN ONE DIRECTION. hygiene runs AFTER red and never before:
-red is what uploads mutated binaries, and a hygiene that ran first would declare
-the hosts clean with a mutant still on them.
+hygiene runs after red, because red uploads the mutated binaries.
 
-pre is the one subcommand that needs no host, so it is the one that can run with
-the machines deallocated. seals opens no socket either and writes nothing: it says
-which iron artifacts under gate/out would not survive a make clean, and which are
-superseded by a newer run with the same verdict set. It proposes and never
-retires. Run it before a sealing run, not after.
+pre and seals use no host, so they run with the machines off. seals still needs
+the three variables of gate/common.sh to be set, to any value of the right form.
 
-seals still needs the three environment variables set, and the honest reason is
-that common.sh demands them the moment this script sources it, before any
-subcommand is read. Their VALUES are not used by seals, which only reads
-directories under gate/out, so anything well formed will do. Defaulting them
-here for one subcommand would be adjusting the code so a precondition goes quiet,
-which is not a reason; the same line is already written in the header of this
-script about NAYLAMP_GATE_PRIVATE, which this gate requires and never uses.
+NAYLAMP_P1_LOCAL=1 runs a rehearsal: the hosts are three folders on this
+machine, the binaries are native, and the artifact is p1-local-<run id>. It
+tests this script and says nothing about the engine.
 
-NAYLAMP_P1_LOCAL=1 runs the REHEARSAL: the three hosts must be loopback, the
-transport is three directories on this machine and the binaries native, and the
-run banners both streams and names its artifact p1-local-<run id>, so nothing it
-prints can later read as gate evidence. It exists to debug this script before
-the script costs VM time.
-
-BEFORE A SEALING RUN, take the full-length probe on one host. The per-VM budgets
-in this file are a house rule of 3 to 5 times the laptop and not a measurement,
-and the SKU is a burst VM: a short probe on a host with credits underestimates.
+The time limits are 3 to 5 times what the tests take on a laptop. They were not
+measured on the hosts, which slow down when they run out of credits, so run the
+whole test on one host before an iron run.
 USAGE
 }
 
@@ -1501,7 +1479,7 @@ if [ "${cmd}" = hygiene ] && [ -n "${2:-}" ]; then
 			# rehearsal would write a folder named p1-<run id>, which only a
 			# real run may have.
 			if [ "${NAYLAMP_P1_LOCAL:-}" = 1 ]; then local_paths; else OUT_LOCAL="${OUT_DIR}/p1-${RUN_ID}"; fi ;;
-		*) echo "gate: ${2} is not the shape of a run id this script writes" >&2; exit 2 ;;
+		*) echo "gate: ${2} does not have the form of a run id" >&2; exit 2 ;;
 	esac
 fi
 case "${cmd}" in
@@ -1520,13 +1498,13 @@ if [ "${cmd}" = seals ]; then
 	iron_seen="${unsealed%% *}"
 	unsealed="${unsealed#"${iron_seen}"}"
 	if [ -n "${unsealed}" ]; then
-		echo "gate: UNSEALED, and make clean would take these:${unsealed}" >&2
+		echo "gate: these have no seal:${unsealed}" >&2
 		echo "gate: seal one by writing gate/out/<name>/SEALED with who cites it and why it is kept" >&2
 		rc=1
 	elif [ "${iron_seen}" -eq 0 ]; then
-		echo "gate: there is no iron artifact under gate/out, so there is no seal to report on"
+		echo "gate: there is no iron artifact under gate/out"
 	else
-		echo "gate: all ${iron_seen} iron artifacts under gate/out carry their seal, counted one by one"
+		echo "gate: all ${iron_seen} iron artifacts under gate/out are sealed"
 	fi
 	newest=""
 	for d in "${OUT_DIR}"/*; do
@@ -1547,9 +1525,9 @@ if [ "${cmd}" = seals ]; then
 		n_esp="$(grep -m1 '^expected:' "${d}/SEALED" 2>/dev/null | sed 's/^expected: *//' | tr ' ' '\n' | grep -c . || true)"
 		n_ver="$(grep -m1 '^verdicts:' "${d}/SEALED" 2>/dev/null | sed 's/^verdicts: *//' | tr ' ' '\n' | grep -c . || true)"
 		if ! grep -q '^closed:' "${d}/SEALED" 2>/dev/null; then
-			echo "gate:         seal written by a version that did not complete its seals: ${n_ver} verdicts of ${n_esp} expected, which is that version's normal shape"
+			echo "gate:         seal of an older version, which did not finish them: ${n_ver} verdicts of ${n_esp} expected"
 		elif [ "${n_esp}" -ne "${n_ver}" ]; then
-			echo "gate:         SHORT: ${n_ver} verdicts of ${n_esp} expected, so that run did not record a verdict for every check it expected; the reason is not in the file"
+			echo "gate:         SHORT: ${n_ver} verdicts of ${n_esp} expected; the file does not say why"
 		fi
 		[ "${b}" \> "${newest}" ] && newest="${b}"
 	done
@@ -1563,11 +1541,11 @@ if [ "${cmd}" = seals ]; then
 		# them does not replace an older one.
 		if [ -n "$(grep -m1 '^expected:' "${OUT_DIR}/${newest}/SEALED" 2>/dev/null)" ] \
 			&& [ "$(grep -m1 '^expected:' "${d}/SEALED" 2>/dev/null)" = "$(grep -m1 '^expected:' "${OUT_DIR}/${newest}/SEALED" 2>/dev/null)" ]; then
-			echo "gate: PROPOSED for retirement, superseded by ${newest} with the same verdict set: ${b}"
+			echo "gate: replaced by ${newest}, which has the same expected line: ${b}"
 			proposed=1
 		fi
 	done
-	[ "${proposed:-0}" -eq 1 ] && echo "gate: nothing is removed by this subcommand. Retiring is a decision for a person."
+	[ "${proposed:-0}" -eq 1 ] && echo "gate: this subcommand removes nothing"
 
 	exit "${rc}"
 fi
@@ -1584,10 +1562,19 @@ echo "subcommand: ${cmd}"
 echo "run id: ${RUN_ID}"
 echo "hosts (pub): ${NAYLAMP_GATE_HOSTS}"
 echo "red arm host: node ${RED_NODE}"
-echo "budgets: sweep=${SWEEP_TIMEOUT} recall=${RECALL_TIMEOUT} point=${POINT_TIMEOUT}, all three ceilings and none of them estimates"
+echo "time limits: sweep=${SWEEP_TIMEOUT} recall=${RECALL_TIMEOUT} point=${POINT_TIMEOUT}"
 # What this gate does not check. The line goes to the output of the run and not
 # to the seal.
-echo "not claimed (24, the live exclusions of G3): 1 result order; 2 speed, latency and throughput; 3 durability; 4 concurrency, where this gate is WEAKER than CI on two counts: no -race, and no interleaving exercised at all, the second half inherited from the struck 23; 5 the corpus/efSearch axis; 6 that the result is THE exact one; 7 the API surface 1.4 promised; 8 isolation between collections; 9 memory and index size; 10 build determinism under seed; 11 every metric but cosine; 12 degenerate vectors and ties; 15 coverage of the dim interval, which is sampled at two values; 16 that the recall floor is a sample over fixed query seeds and not a bound; 18 that the red arm attests ONE VM and not three; 19 that this is a deployed service; 20 ARM64 arithmetic as a contribution, which measurement retired; 21 what the three-host agreement can see, which is little by construction; 22 the reupsert regime above the layer-0 cap; 24 that the degenerate rung runs with layer 0 unpruned; 25 that reachability at the top of the point has no red arm; 26 that no row of this red arm can notice its own metric has stopped measuring; 27 that the set agreement at the top of the point has no red arm either, the twin of 25: the ONE row that covers clause (i) is row 3, fantasma, and it scores against the sweep at dim=16 and maxID=100, and that mutation has never been run at 50k; 28 that none of the five point labels can notice its own check has stopped asserting, except the floor: all five are scored by the ABSENCE of a failure pattern, only P1.point.floor carries a guard on the VALUE, and the swept count in the P1.point.reach line comes from the size of the oracle map and not from a counter of the traversal, so a gutted checkReachability would print the same line"
+cat <<'NOTCHECKED'
+not checked by this gate:
+  the order of the results, speed, durability, concurrency, memory, metrics
+  other than cosine, vectors that tie, isolation between collections, and
+  whether one seed always builds the same graph
+  vectors of dimensions other than 16, 32 and 64
+  the red arm runs on one host, and over 50,000 vectors it only breaks
+  clause (iii)
+  the recall comes from a fixed set of queries: it is a sample, not a bound
+NOTCHECKED
 
 mkdir -p "${OUT_LOCAL}"
 escribe_running
