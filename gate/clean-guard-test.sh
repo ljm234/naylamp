@@ -58,11 +58,8 @@ CAJON=$(mktemp -d "${TMPDIR:-/tmp}/clean-guard-test.XXXXXX")
 # Each row leaves a line in ROW_LOG, and the total at the end is counted from
 # it.
 #
-# The trap also removes the copy of the bench that a red row of the lock may
-# leave in gate/, because gate/p2.sh and gate/p2-preflight.sh count the
-# files git does not track. In bash 3.2 a script that stops under set -e or
-# set -u exits through an EXIT trap with status 0, so COMPLETO says whether
-# the run reached its total.
+# In bash 3.2 a script that stops under set -e or set -u exits through an EXIT
+# trap with status 0, so COMPLETO says whether the run reached its total.
 ROW_LOG="${CAJON}/bench-rows"
 : > "${ROW_LOG}"
 anota_fila() { printf '%s\n' "$1" >> "${ROW_LOG}"; }
@@ -70,10 +67,10 @@ COMPLETO=0
 limpia_y_cierra() {
 	if [ "${COMPLETO}" -ne 1 ]; then
 		echo "test: ABORTADO antes del resumen; lo impreso arriba NO es un resultado" >&2
-		rm -rf -- "$CAJON" 2>/dev/null || true; rm -f -- "${AQUI}/banco-sin-guarda-de-prueba.sh" 2>/dev/null || true
+		rm -rf -- "$CAJON" 2>/dev/null || true
 		exit 1
 	fi
-	rm -rf -- "$CAJON" 2>/dev/null || true; rm -f -- "${AQUI}/banco-sin-guarda-de-prueba.sh" 2>/dev/null || true
+	rm -rf -- "$CAJON" 2>/dev/null || true
 }
 trap limpia_y_cierra EXIT
 
@@ -457,8 +454,6 @@ if [ ! -x "${BANCO}" ]; then
 fi
 
 if [ "${BANCO_OK}" -eq 1 ]; then
-	# These rows never let a whole bench run. They read the line they need, stop
-	# the bench by its pid, and remove what it made by the run id it printed.
 	espera_linea() {
 		# espera_linea <file> <pattern> <seconds>: waits for the pattern to
 		# appear in the file. Returns 0 if it appeared in time and 1 if not.
@@ -470,34 +465,13 @@ if [ "${BANCO_OK}" -eq 1 ]; then
 		done
 		return 1
 	}
-	para_banco_y_barre() {
-		# para_banco_y_barre <pid> <output file>: stops the bench, then what is
-		# left of its rehearsal, and removes its folder by the run id in its
-		# output, never by a pattern. The wait keeps the notice of a killed job
-		# out of the output of this script.
-		kill -9 "$1" 2>/dev/null || true
-		wait "$1" 2>/dev/null || true
-		sleep 1
-		# The executable is read from the command column. The comm column of ps
-		# is cut at sixteen characters on macOS when it is asked for along with
-		# others, and the path of the binary is longer than that.
-		huerfanos=$(ps -Ao pid,ppid,etime,command | awk '$4 ~ /naylampd$|naylampd-mutante$|p2-naylampd$/ && $5 == "node" { print $1 }')
-		for h in ${huerfanos}; do kill -9 "${h}" 2>/dev/null || true; done
-		corrida_b=$(sed -n 's/.*corrida \([0-9]\{8\}T[0-9]\{6\}Z-[0-9]*\).*/\1/p' "$2" 2>/dev/null | head -1)
-		if [ -n "${corrida_b}" ]; then
-			rm -rf -- "${TMPDIR:-/tmp}/naylamp-p2-guard-${corrida_b}"
-		fi
-	}
-
-	MARCA_B="${TMPDIR:-/tmp}/naylamp-p2-bench-EN-CURSO"
-	CERROJO_B="${MARCA_B}.lock"
-	rm -f "${MARCA_B}"; rmdir "${CERROJO_B}" 2>/dev/null || true
 
 	# ---- the start of the bench, without a rehearsal ----
 	#
 	# The rows below run the real start of gate/p2-guard-test.sh, cut where
 	# retira_marca_banco ends, with its marker in a file of this folder. That
-	# runs the real lock and starts no node.
+	# runs the real lock and starts no node, and it leaves alone the marker of a
+	# bench that is running somewhere else on this machine.
 	#
 	# The copies keep p2-guard-test.sh in their names because the guard reads
 	# the command line of the pid: a process with another name is not a bench
@@ -614,17 +588,19 @@ if [ "${BANCO_OK}" -eq 1 ]; then
 	fi
 	limpia_arnes
 
-	# 13f: a bench does not take away the marker of another
+	# 13f: a bench does not take away the marker of another. The function is taken
+	# from the bench, and the row fails if it is not there.
 	printf 'pid: 999998\nrun: de-otro\nstarted: prueba\n' > "${MARCA_A}"
 	mkdir -p "${MARCA_A}.lock"
-	bash -c 'MARCA_BANCO="'"${MARCA_A}"'"; CERROJO="'"${MARCA_A}"'.lock"
-retira_marca_banco() {
-	if [ -f "${MARCA_BANCO}" ] && grep -q "^pid: $$\$" "${MARCA_BANCO}" 2>/dev/null; then
-		rm -f -- "${MARCA_BANCO}"; rmdir "${CERROJO}" 2>/dev/null || true
-	fi
-}
-retira_marca_banco' 2>/dev/null || true
-	if [ -e "${MARCA_A}" ] && grep -q "^pid: 999998\$" "${MARCA_A}"; then
+	RETIRA="${CAJON}/retira-p2-guard-test.sh"
+	{
+		printf 'MARCA_BANCO="%s"\nCERROJO="%s.lock"\n' "${MARCA_A}" "${MARCA_A}"
+		sed -n '/^retira_marca_banco() {/,/^}/p' "${BANCO}"
+		echo retira_marca_banco
+	} > "${RETIRA}"
+	bash "${RETIRA}" 2>/dev/null || true
+	if grep -q 'rm -f -- "${MARCA_BANCO}"$' "${RETIRA}" \
+		&& [ -e "${MARCA_A}" ] && grep -q "^pid: 999998\$" "${MARCA_A}"; then
 		anota_fila OK; echo "13f ajeno:  OK, la retirada respeta el marcador de otro banco"
 	else
 		anota_fila FAILING; mal "13f ajeno:  FALLA, borro un marcador que no era suyo"

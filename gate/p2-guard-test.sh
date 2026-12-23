@@ -437,12 +437,13 @@ fi
 
 # A subcommand that the usage does not list has to be refused in the same way
 # and leave nothing behind, no folder under gate/out either.
+antes="$(ls -d "${REPO_DIR}"/gate/out/p2-local-* 2>/dev/null | wc -l | tr -d ' ' || true)"
 set +e
 salida="$(NAYLAMP_P2_LOCAL=1 "${P2}" hygiene 2>&1)"; rc=$?
 set -e
 FILAS=$((FILAS + 1))
-sobra="$(ls -d "${REPO_DIR}"/gate/out/p2-local-* 2>/dev/null | wc -l | tr -d ' ' || true)"
-if [ "${rc}" -eq 2 ] && [[ ${salida} == *'usage:'* ]] && ! [[ ${salida} == *'gate: verdict '* ]]; then
+despues="$(ls -d "${REPO_DIR}"/gate/out/p2-local-* 2>/dev/null | wc -l | tr -d ' ' || true)"
+if [ "${rc}" -eq 2 ] && [ "${despues}" = "${antes}" ] && [[ ${salida} == *'usage:'* ]] && ! [[ ${salida} == *'gate: verdict '* ]]; then
 	anota_fila OK; echo "F1b-subcomando-no-cableado   'hygiene', que el uso no anuncia   rc=2 y ningun veredicto                      OK"
 	NO_EMPIEZAN=$((NO_EMPIEZAN + 1))
 else
