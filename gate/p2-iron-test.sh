@@ -853,6 +853,23 @@ roja 17bb "1|1|1|0" "$(printf '%s' "${BANNER_ENSAYO}" | grep -c 'NOT gate eviden
 # red while nothing is broken. What this row wants to know is whether the phrase IS THERE.
 fila 17bc "yes|yes" "$([[ ${BANNER_FIERRO} == *'sysrq-trigger'* ]] && echo yes || echo no)|$([[ ${BANNER_FIERRO} == *'caching: ReadWrite'* ]] && echo yes || echo no)" "and the iron one carries its real cut and the boundary of the host cache, which is the exclusion the design hangs on this banner"
 
+# The verdicts that only a run on the hosts gives are the ones of its list that
+# the list of the rehearsal does not have. The text of the rehearsal has to name
+# each of them, and its phases have to report it as not run. The names of the
+# phases are in quotes because gate/sitio-test.sh would read them as calls.
+LISTAS="$(sed -n 's/^[[:space:]]*EXPECTED="\(P2[.]build P2[.]pre[.]fleet .* P2[.]hygiene\)"$/\1/p' "${GATE_DIR}/p2.sh")"
+LISTA_HOSTS="$(printf '%s\n' "${LISTAS}" | sed -n 1p)"
+LISTA_ENSAYO="$(printf '%s\n' "${LISTAS}" | sed -n 2p)"
+FASES_ENSAYO="$(declare -f "phase_pre" "phase_cut" "phase_red")"
+SOLO_HOSTS=0; SIN_NOMBRAR=""; SIN_DECIR=""
+for v in ${LISTA_HOSTS}; do
+	case " ${LISTA_ENSAYO} " in *" ${v} "*) continue ;; esac
+	SOLO_HOSTS=$((SOLO_HOSTS + 1))
+	[[ ${BANNER_ENSAYO} == *"${v}"* ]] || SIN_NOMBRAR="${SIN_NOMBRAR} ${v}"
+	[[ ${FASES_ENSAYO} == *"not_run ${v} "* ]] || SIN_DECIR="${SIN_DECIR} ${v}"
+done
+roja 17bi "yes||" "$([ "${SOLO_HOSTS}" -gt 0 ] && echo yes || echo no)|${SIN_NOMBRAR}|${SIN_DECIR}" "the text of the rehearsal names the verdicts that only a run on the hosts gives, and its phases report them as not run"
+
 # ---- B1, the other half: the closing line ------------------------------------
 #
 # It is the LAST line of the log, the one that gets cited, and it said "all

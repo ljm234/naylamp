@@ -636,6 +636,12 @@ mutante M59 '		( if testigo_arma "$n"; then echo 0 > "${OUT_LOCAL}/arma-rc-${n}"
 '		( if testigo_arma "$n"; then echo 0; else echo 1; fi > "${OUT_LOCAL}/arma-rc-${n}" ) &' \
 'the file with the status of the arming also takes what testigo_arma prints'
 
+# M60: the rehearsal says nothing about one of the verdicts it does not give,
+# which row 17bi sees.
+mutante M60 'P2.pre.sysrq, P2.cut.bytes, P2.cut.envuelo, P2.red.barrier and P2.red.fires.' \
+'P2.pre.sysrq, P2.cut.bytes, P2.red.barrier and P2.red.fires.' \
+'the text of the rehearsal leaves out P2.cut.envuelo'
+
 echo
 # The last line has the form that gate/msg-cifras.sh reads: the rows, and how
 # many of them fail. A failing row here is a mistake that no row of the bench

@@ -397,8 +397,8 @@ three replicas, the binaries are native, and there is no fleet.
 
 WHAT IT DOES NOT EXERCISE: the property. Its cut is kill -9, which takes the
 process and leaves the page cache alone, so an acked write survives it whether or
-not anything ever called fsync. Four verdicts are NOT RUN here by construction:
-P2.pre.sysrq, P2.cut.bytes, P2.red.barrier and P2.red.fires.
+not anything ever called fsync. Five verdicts are NOT RUN here by construction:
+P2.pre.sysrq, P2.cut.bytes, P2.cut.envuelo, P2.red.barrier and P2.red.fires.
 
 THE SENTENCE THE IRON ARTIFACT WILL CARRY, printed here so the rehearsal and the
 run declare the same boundary: this gate exercises over a real kernel, a real
@@ -1901,6 +1901,7 @@ phase_cut() {
 		[ "${after}" -lt "${before}" ] && cut_any=$((cut_any + 1))
 	done
 	not_run P2.cut.bytes "kill -9 does not evict the page cache, so nothing on disk can be lost here and a green would attest nothing; measured this run, bytes lost across the cut: ${cut_any} of 2 replicas, ${ilegibles} unreadable readings. The iron path does not measure the log at all here: it measures a third canary written unsynced inside a bounded window, which is the only reading that separates a dry cut from a healthy barrier"
+	not_run P2.cut.envuelo "nothing is written while the nodes are cut here; the writer that does it runs on the hosts"
 }
 
 # phase_cut_fierro: seed the canary, arm it, cut the three, and prove they went
