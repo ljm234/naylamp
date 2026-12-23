@@ -118,6 +118,18 @@ jobs:
       - name: P2 iron path guard
         working-directory: .
         run: ./gate/p2-iron-test.sh
+      # A row of the step above can call a function of gate/p2.sh by its name
+      # while nothing tests the place where the script calls it. This finds
+      # those calls and fails if one is not declared in it, with a reason.
+      - name: Call guard
+        working-directory: .
+        run: ./gate/sitio-test.sh
+      # Tests gate/common.sh, and what the other gates do when a host answers
+      # yes, answers no or does not answer. Its hosts are folders behind a stub
+      # of ssh, under gate/out.
+      - name: Shared scripts guard
+        working-directory: .
+        run: ./gate/common_red.sh
       # Tests that the scripts of gate/ read the same on every machine: the
       # patterns of grep, the files they load, and the benches for sh, which it
       # runs again under dash and under bash.
