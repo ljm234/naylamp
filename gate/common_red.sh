@@ -439,7 +439,7 @@ cp "${RED}/state/node1.log.kept" "${RED}/home/1/naylamp/logs/node.log"
 # PREVIOUS definition stays in scope. A guard written against a dead instrument,
 # dead itself.
 fl_src=""
-fl_take() { # $1 fichero, $2 funcion, $3 minimo de lineas, $4 texto obligatorio
+fl_take() { # $1 file, $2 function, $3 fewest lines, $4 text it has to hold
 	fl_src="$(awk -v fn="^$2\\\\(\\\\) \\\\{" '$0 ~ fn {f=1} f{print} f&&/^\}$/{exit}' "$1")"
 	if [ "$(printf '%s\n' "${fl_src}" | grep -c . || true)" -lt "$3" ] || ! grep -q -- "$4" <<< "${fl_src}"; then
 		echo "common_red: ${2} did not come whole out of ${1}; the F rows would test nothing" >&2
@@ -448,8 +448,8 @@ fl_take() { # $1 fichero, $2 funcion, $3 minimo de lineas, $4 texto obligatorio
 	return 0
 }
 
-# El cajon de la seccion: los tres nodos con pid VIVO, para que alive_on conteste
-# 0 salvo donde el modo diga otra cosa, y las filas monten su estado a mano.
+# The state of this section: the three nodes have a live pid, so alive_on
+# answers 0 unless the mode says otherwise, and each row sets up the rest.
 cp "${RED}/home/1/naylamp/logs/node.log" "${RED}/state/node1.log.f"
 cp "${RED}/home/2/naylamp/logs/node.log" "${RED}/state/node2.log.f"
 cp "${RED}/home/3/naylamp/logs/node.log" "${RED}/state/node3.log.f"
@@ -463,7 +463,7 @@ eval "${fl_src}"
 fl_take "${GATE_DIR}/omnibus.sh" find_leader 14 'unread=1' || exit 1
 eval "${fl_src}"
 
-# El nodo 2 lleva la oficina y su log no se puede leer; los otros dos, seguidores.
+# Node 2 is the leader and its log cannot be read; the other two are followers.
 printf "${SEGUIDOR}" > "${RED}/home/1/naylamp/logs/node.log"
 printf "${LIDER}" 2 > "${RED}/home/2/naylamp/logs/node.log"
 printf "${SEGUIDOR}" > "${RED}/home/3/naylamp/logs/node.log"
@@ -474,26 +474,26 @@ rc=0; out="$(find_leader 2>/dev/null)" || rc=$?
 row "F2" "2/" "${rc}/${out}" "find_leader, guarded shape, unreadable ROLE LINE: no leader found AND a host unreadable answers 2, not the 1 that means there is none"
 printf '' > "${RED}/state/2.mode"
 
-# La otra via de la forma con guarda: la sonda de VIVEZA es la que no se puede leer.
+# The other way in: what cannot be read is whether the node is alive.
 printf 'down' > "${RED}/state/2.mode"
 rc=0; out="$(find_leader 2>/dev/null)" || rc=$?
 row "F3" "2/" "${rc}/${out}" "find_leader, guarded shape, unreadable LIVENESS: the other way into the third value, which no row reached before"
 printf '' > "${RED}/state/2.mode"
 
-# Y el contrario, que es lo que la guarda existe para no confundir: un nodo MUERTO
-# no levanta el tercer valor, porque un nodo muerto no tiene oficina y eso se sabe.
+# And the case it must not be confused with: a dead node does not give the third
+# value, because a dead node is known not to lead.
 sleep 0 & muerto=$!
 wait "${muerto}" 2>/dev/null || true
 printf '%s' "${muerto}" > "${RED}/home/3/naylamp/naylampd.pid"
-# Y el nodo 2 pasa a seguidor, que las filas de arriba lo dejaron con la oficina:
-# con un lider vivo delante la funcion devuelve 0 antes de mirar al muerto, y esta
-# fila estaria midiendo el hallazgo en vez de la ausencia del hallazgo.
+# Node 2 becomes a follower. With a live leader the function returns 0 before it
+# looks at the dead node, and this row would test something else.
 printf "${SEGUIDOR}" > "${RED}/home/2/naylamp/logs/node.log"
 rc=0; out="$(find_leader 2>/dev/null)" || rc=$?
 row "F4" "1/" "${rc}/${out}" "find_leader, guarded shape: a DEAD node does not raise the third value, which is the distinction the guard exists for"
 printf '%s' "$$" > "${RED}/home/3/naylamp/naylampd.pid"
 
-# La forma SIN guarda, que llevan tres de los cinco, sobre el mismo estado.
+# The form without that check, which three of the five scripts
+# carry, on the same state.
 fl_take "${GATE_DIR}/servicehealth.sh" find_leader 12 'unread=1' || exit 1
 eval "${fl_src}"
 printf "${LIDER}" 2 > "${RED}/home/2/naylamp/logs/node.log"
@@ -502,33 +502,30 @@ rc=0; out="$(find_leader 2>/dev/null)" || rc=$?
 row "F5" "2/" "${rc}/${out}" "find_leader without the guard: the same state gives the same 2, so the two code shapes agree"
 printf '' > "${RED}/state/2.mode"
 
-# El 2 no se traga al 1: con todo legible y sin lider, sigue siendo un no llano.
+# 2 does not take the place of 1: with every host readable and no leader,
+# the answer is a plain no.
 printf "${SEGUIDOR}" > "${RED}/home/2/naylamp/logs/node.log"
 rc=0; out="$(find_leader 2>/dev/null)" || rc=$?
 row "F6" "1/" "${rc}/${out}" "find_leader: no leader with every host readable is still a plain no, and answers 1"
 
-# Y un lider encontrado es un lider aunque otro host no se lea, con el ilegible
-# DELANTE del lider en el recorrido, que es el unico orden que prueba la frase:
-# con el ilegible detras, la funcion devuelve antes de llegar a el.
+# A leader that is found is a leader even when another host cannot be read.
+# The unreadable one comes before the leader; after it, the function would
+# return before it got there.
 printf 'nolog' > "${RED}/state/1.mode"
 printf "${LIDER}" 3 > "${RED}/home/3/naylamp/logs/node.log"
 rc=0; out="$(find_leader 2>/dev/null)" || rc=$?
 row "F7" "0/3" "${rc}/${out}" "find_leader: a leader found AFTER an unreadable host is still a leader, which is the order that proves it"
 printf '' > "${RED}/state/1.mode"
 
-# ---- F8: LA NOTA, punta a punta, por el camino que acaba en VERDE ------------
+# ---- F8: the note, from end to end, on a path that ends green ----
 #
-# Esta es la fila que prueba lo que la clasificacion afirma y no solo el
-# mecanismo: el bucle imprime su nota, un redibujado posterior encuentra lider,
-# la funcion devuelve 0 y la corrida SIGUE, o sea que la frase entra en un
-# artefacto verde. El cluster.sh falso es lo que hace posible el redibujado: su
-# "start" devuelve el log del nodo 2 a legible, que es lo que haria un arranque
-# de verdad. Sin esa recuperacion la funcion devolveria 1 y esta fila estaria
-# midiendo el camino que NO mete la mentira en el sello.
+# The loop prints its note, a later look finds a leader, the function returns 0
+# and the run goes on, so the note ends up in a green artifact. The cluster.sh
+# of this row makes the log of node 2 readable again when it is told to start,
+# as a real start would.
 #
-# Se capturan LOS DOS canales, y la razon es un hallazgo: la nota no nombra al
-# host, lo nombra find_leader por el canal de error. Contar solo la nota habria
-# dejado la fila afirmando un nombrado que no ocurre en el canal que mira.
+# Both outputs are captured: the note does not name the host, and
+# find_leader names it on stderr.
 mkdir -p "${RED}/fakegate"
 cat > "${RED}/fakegate/cluster.sh" <<'FAKE'
 #!/usr/bin/env bash
@@ -536,16 +533,14 @@ cat > "${RED}/fakegate/cluster.sh" <<'FAKE'
 exit 0
 FAKE
 chmod +x "${RED}/fakegate/cluster.sh"
-# Y find_leader vuelve a ser el de omnibus.sh, que es de donde sale la funcion
-# que esta fila corre: dejarla con el de servicehealth.sh que cargo la F5 haria
-# que ensure_leader_off_1 de un guion corriera con el find_leader de otro, y la
-# linea de error que la fila cuenta es distinta en las dos formas.
+# find_leader goes back to the one of omnibus.sh, which is where the
+# function of this row comes from. The message this row counts is
+# different in the two forms.
 fl_take "${GATE_DIR}/omnibus.sh" find_leader 14 'unread=1' || exit 1
 eval "${fl_src}"
 
-# LOS TRES LOGS SE FIJAN, y no solo los dos que esta fila mira: la F7 dejo la
-# oficina en el nodo 3, y con un lider legible ahi el bucle no llega a entrar,
-# devuelve 0 en la primera vuelta y la fila mide una nota que nunca se imprimio.
+# The three logs are set, not only the two this row looks at. F7 left node 3 as
+# the leader, and with a leader to be read the loop would not start.
 printf "${SEGUIDOR}" > "${RED}/home/1/naylamp/logs/node.log"
 printf "${LIDER}" 2 > "${RED}/home/2/naylamp/logs/node.log"
 printf "${SEGUIDOR}" > "${RED}/home/3/naylamp/logs/node.log"
@@ -573,20 +568,14 @@ cp "${RED}/state/node2.log.f" "${RED}/home/2/naylamp/logs/node.log"
 cp "${RED}/state/node3.log.f" "${RED}/home/3/naylamp/logs/node.log"
 cp "${RED}/state/node1.pid.f" "${RED}/home/1/naylamp/naylampd.pid"
 
-# ---- G: wait_converged's third value, the tenth site and the widest path -----
+# ---- G: the third value of wait_converged ----
 #
-# cluster_converged used to read every node through role_of and leaderfield_of,
-# which flatten an unreadable host to the empty string, so ONE unreadable node
-# made it answer "not converged" about a fleet that was converged. That 1 came
-# out of wait_converged into a note that ASSERTS the cluster did not reconverge,
-# in a run whose only verdict is registered before it: a false line inside a
-# GREEN artifact. And it was the WIDE path, not a race: with a host unreadable
-# the answer is never 0, so that branch is where a reader lands.
-# Y el leader_role de ESTE guion, que si no las filas G correrian el
-# cluster_converged de checkquorum.sh contra el leader_role de omnibus.sh que
-# dejo la seccion F. Hoy los cinco cuerpos son identicos byte a byte y el
-# numero saldria igual, pero la fila afirmaria de un fichero una propiedad que
-# esta leyendo de otro, y un mutante sobre el de checkquorum.sh pasaria verde.
+# An unreadable host must not make cluster_converged answer that a fleet has not
+# converged. That answer reaches a note, and the note would state something
+# false in a green artifact.
+#
+# leader_role is taken from this same script, checkquorum.sh, and not left as
+# section F had it, so that the rows speak of one file.
 fl_take "${GATE_DIR}/checkquorum.sh" leader_role 4 read_on || exit 1
 eval "${fl_src}"
 fl_take "${GATE_DIR}/checkquorum.sh" cluster_converged 18 'return 2' || exit 1
@@ -611,16 +600,13 @@ printf "${CONV}" follower > "${RED}/home/1/naylamp/logs/node.log"
 rc=0; wait_converged 0 || rc=$?
 row "G3" "1" "${rc}" "wait_converged: no leader with every host readable is still a plain no, so the 2 does not swallow the 1"
 
-# ---- H: las TRES ramas del if que la clasificacion llamo decimo sitio --------
+# ---- H: the three branches that use the answer ----
 #
-# G1..G3 disparan wait_converged. Estas disparan lo que se HACE con su respuesta,
-# que es otra cosa y es donde vivia la mentira: un if de f1_red cuyas tres ramas
-# son notas y ninguna registra veredicto. Una fila por rama, porque una rama sin
-# estado en el brazo es una rama que puede pudrirse, y porque la version anterior
-# de este arreglo reescribio una de las tres y dejo intacta la que mas se pisa.
+# G1 to G3 run wait_converged. These run what f1_red does with its answer: three
+# branches that write a note and give no verdict, with a row for each.
 #
-# El bloque se saca POR TEXTO del guion real, desde el comentario del if hasta su
-# fi, y se corre con wait_converged forzado a cada uno de sus tres valores.
+# The block is taken from the script by its text, from the comment of the `if`
+# to its `fi`, and runs with wait_converged set to each of its three values.
 h_src="$(awk '/# AND THE ELSE OF THIS IF WAS THE WIDE PATH/{f=1} f{print} f&&/^\tfi$/{exit}' "${GATE_DIR}/checkquorum.sh")"
 if [ "$(printf '%s\n' "${h_src}" | grep -c . || true)" -lt 12 ] || ! [[ ${h_src} == *'wc}" -eq 2'* ]]; then
 	echo "common_red: el bloque de las tres ramas no salio entero de checkquorum.sh; las filas H no medirian nada" >&2
@@ -632,7 +618,7 @@ if [ "$(printf '%s\n' "${w_src}" | grep -c . || true)" -lt 20 ] || ! [[ ${w_src}
 	exit 1
 fi
 
-h_rama() { # $1 lo que devuelve wait_converged, $2 lo que devuelve find_leader
+h_rama() { # $1 what wait_converged returns, $2 what find_leader returns
 	(
 		set +e
 		CONVERGE_TIMEOUT_S=1
@@ -653,21 +639,17 @@ row "H2" "1/0" "${got}/${lie}" "and with 2 it says the answer could not be told,
 got="$(h_rama 1 0 | grep -c 'did not reconverge' || true)"
 row "H3" "1" "${got}" "and with 1 it still says the cluster did not reconverge, because that one is true and the fix must not swallow it"
 
-# H4 y H5: el if INTERNO, el de find_leader, cuyas otras dos ramas no tenia
-# ninguna fila. Se pueden borrar enteras y el brazo se queda verde, que es lo
-# mismo que le paso al if de fuera antes de las tres de arriba.
+# H4 and H5: the other two branches of the inner `if`, the one of find_leader.
 got="$(h_rama 0 2 | grep -c 'could NOT BE NAMED because' || true)"
 row "H4" "1" "${got}" "the inner if names the read as unreadable when find_leader answers 2, instead of reporting no leader"
 got="$(h_rama 0 1 | grep -c 'no node reports the leader role' || true)"
 row "H5" "1" "${got}" "and with 1 it says no node reports it, which is the true one and must survive the fix"
 
-# H6: que wait_converged NO se rinde a la primera lectura ilegible, que es lo
-# que su comentario promete y lo que ninguna fila media: G1 a G3 la llaman con
-# presupuesto CERO, o sea una sola vuelta, y el bucle entero queda sin tocar.
-# Aqui cluster_converged va sustituido a proposito, porque lo que se mide es la
-# POLITICA del bucle y no la lectura; va dicho para que la fila no se lea como
-# que dispara el guion entero.
-h_bucle() { # $1 el valor de la primera vuelta, $2 el de las siguientes
+# H6: wait_converged does not give up at the first unreadable answer. G1 to G3
+# call it with no time to wait, so they go through its loop once.
+# cluster_converged is replaced here, because the row is about the loop and
+# not about the reading.
+h_bucle() { # $1 the value of the first turn, $2 the one of the others
 	(
 		set +e
 		POLL_S=0
@@ -703,14 +685,13 @@ row "H6" "rc=1" "${got}" "wait_converged does not let one unreadable read taint 
 got="$(h_bucle 2 2 | tail -1)"
 row "H7" "rc=2" "${got}" "and when the budget really runs out with a read still missing, it does answer 2"
 
-# H8 y H9: las dos ramas nuevas de la precondicion de F0, que no tenian fila
-# ninguna: un mutante que mata su condicion dejaba el brazo entero verde.
+# H8 and H9: the two branches of the precondition of F0.
 p_src="$(awk '/^precondition\(\) \{/{f=1} f{print} f&&/^\}$/{exit}' "${GATE_DIR}/checkquorum.sh")"
 if [ "$(printf '%s\n' "${p_src}" | grep -c . || true)" -lt 25 ] || ! [[ ${p_src} == *'rl0rc}" -ne 0'* ]]; then
 	echo "common_red: precondition no salio entera de checkquorum.sh; las filas H8 y H9 no medirian nada" >&2
 	exit 1
 fi
-h_pre() { # $1 lo que devuelve leader_role, $2 lo que devuelve wait_converged
+h_pre() { # $1 what leader_role returns, $2 what wait_converged returns
 	(
 		set +e
 		CONVERGE_TIMEOUT_S=1

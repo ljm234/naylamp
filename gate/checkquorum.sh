@@ -298,11 +298,10 @@ wait_converged() {
 		if [ "${rc}" -eq 0 ]; then
 			return 0
 		fi
-		# EL PESTILLO DESCRIBE LA ULTIMA LECTURA Y NO EL HISTORIAL. Dejandolo
-		# pegado, una sola lectura ilegible en la primera vuelta tenia el
-		# veredicto de todo el presupuesto aunque las siguientes leyeran los
-		# tres hosts y dijeran que no converge, y eso es esta misma clase del
-		# reves: decir que no se pudo saber cuando si se pudo.
+		# unread speaks of the last reading and not of the ones before it. If it
+		# stayed set, one unreadable host in the first turn would decide the
+		# answer, even when every later turn read the three hosts and found that
+		# they had not converged.
 		if [ "${rc}" -eq 2 ]; then
 			unread=1
 		else

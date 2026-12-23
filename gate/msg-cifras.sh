@@ -99,20 +99,13 @@ BEGIN {
 	NOM["findings"]="hallazgos"; NOM["hallazgos"]="hallazgos"
 }
 {
-	# EL PUNTO Y EL GUION BAJO NO SEPARAN, y esa linea la puso una medida. Con
-	# ellos como separador, `phase_red launches three mutant daemons` daba
-	# rojas=3 y `P2.red.barrier` ofrecia otro `red` suelto: el nombre de una
-	# fase se leia como el nombre de un recuento. Manteniendolos dentro del
-	# token, `phase_red` y `P2.red.barrier` no son ningun nombre contado, y
-	# `red.` al final de una frase se recupera recortando los signos de los
-	# bordes.
-	# UNA COMA CORTA LA VENTANA, y sin esto el lector fabricaba totales que el
-	# crudo no dice. Medido sobre la linea que imprime gate/p2-guard-test.sh,
-	# `filas: 24, veredictos rojos obtenidos: 15, filas que no cuadran: 0`: la
-	# ventana de tres saltaba la coma y sacaba `veredictos=24` por `24,
-	# veredictos` y `filas=15` por `15, filas`. Dos de los tres totales eran
-	# invencion, y nombrar ese crudo hacia rechazar un mensaje correcto. Se
-	# recorre CAMPO a campo, y un recuento no cruza una coma ni un punto y coma.
+	# A dot and an underscore are part of a word, so that phase_red and
+	# P2.red.barrier are not read as the word red. A dot at the end of a
+	# sentence is cut off with the other signs at the edges.
+	#
+	# A comma or a semicolon ends a count. A total such as `filas: 24,
+	# veredictos rojos obtenidos: 15` is read field by field, or the 24 would be
+	# joined to the word that comes after the comma.
 	n_campos = split($0, CAMPOS, /[,;]/)
 	for (ci = 1; ci <= n_campos; ci++) {
 	linea = CAMPOS[ci]
@@ -126,11 +119,8 @@ BEGIN {
 	for (i = 1; i <= n; i++) {
 		v = valor(T[i])
 		salto = 0
-		# DECENA MAS UNIDAD, que el guion no leia y hacia rechazar prosa
-		# correcta. Medido: `Twenty two rows` daba filas=2 y filas=20, y
-		# `Cincuenta y tres filas` daba filas=3. Se admite la decena seguida de
-		# unidad, con o sin `y`/`and` en medio. Lo que sigue SIN leerse son las
-		# centenas, en los dos idiomas, y va declarado en vez de disimulado.
+		# Tens and units: twenty two, and cincuenta y tres, with or without
+		# `and` or `y` between them. Hundreds are not read, in either language.
 		if (v >= 20 && v % 10 == 0) {
 			u = -1
 			if (i + 1 <= n) u = valor(T[i+1])
@@ -141,17 +131,17 @@ BEGIN {
 			}
 		}
 		if (v >= 0) {
-			# numero primero, nombre despues, ventana de tres desde el final
-			# del numero, para que la decena compuesta no se coma la ventana
+			# The number first and the name after it, within three words of
+			# the end of the number.
 			for (j = i + salto + 1; j <= i + salto + 3 && j <= n; j++)
 				if (tolower(T[j]) in NOM) { print NOM[tolower(T[j])] "=" v; break }
 		}
 	}
 	}
-	# NOMBRE PRIMERO SOLO CON DOS PUNTOS DETRAS, que es como los bancos de este
-	# arbol escriben un total: `filas: 24`. Sin la restriccion, una frase como
-	# "red rows appeared 3 times" daria un recuento que nadie afirmo. Se mira la
-	# linea SIN tocar, porque los dos puntos son justo lo que el gsub borra.
+	# The name first only with a colon after it, `filas: 24`, which is how the
+	# benches of this tree write a total. Without the colon, `red rows appeared
+	# 3 times` would be a count that nobody gave. The line is read as it came,
+	# because the step above removes the colon.
 	cruda = $0
 	while (match(cruda, /[A-Za-z]+[ \t]*:[ \t]*[A-Za-z0-9-]+/)) {
 		trozo = substr(cruda, RSTART, RLENGTH)

@@ -2018,9 +2018,9 @@ if [ "${OMITIDAS}" -ne 0 ]; then
 	echo "${OMITIDAS} fila(s) no aplican en este entorno y no se cuentan como filas; el motivo va impreso arriba"
 fi
 echo "RESULTADO: ${FILAS} rows, ${ROJAS} of them red, ${FALLAS} failing"
-# COMPLETO IS SET HERE, behind the summary and in front of the anti-vacuity check, for the
-# reason written in the other benches: exiting with 1 with COMPLETO at zero makes
-# the trap print "ABORTADO antes del resumen" right below the summary.
+# COMPLETO is set here, after the summary and before the check that some row
+# ran. With it at 0, leaving with 1 would make the trap say that the bench
+# stopped before its summary.
 COMPLETO=1
 if [ "${FILAS}" -eq 0 ]; then
 	echo "p2-iron-test: VACIO. Cero filas, asi que este banco no ha probado nada, y eso NO es un pase" >&2
