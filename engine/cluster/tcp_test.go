@@ -141,47 +141,31 @@ func TestTCP_RejectsUnauthenticatedPeer(t *testing.T) {
 	}
 }
 
-// TestTCP_RejectsTrustedCertificateWithWrongNodeID covers a case nothing in
-// this tree covered. TestTCP_RejectsUnauthenticatedPeer takes the RECEIVING
-// side's chain check, a certificate from a stranger authority and no
-// certificate at all. This one takes the dialing side's identity check: a
-// certificate the cluster's own CA really did sign, whose common name is a
-// DIFFERENT node than the one being dialed. Nothing else presents that
-// combination, so without this test the comparison in verifyPeerIdentity could
-// be deleted and every package would stay green.
+// TestTCP_RejectsTrustedCertificateWithWrongNodeID checks the identity on the
+// dialing side: a certificate the cluster's own CA really did sign, whose
+// common name is a different node than the one being dialed.
 //
-// The four boxes are worth naming. Two directions, dial and accept, times two
-// properties, chain and identity. This test is dial-and-identity, the one below
-// is accept-and-identity, TestTCP_RejectsUnauthenticatedPeer is accept-and-chain,
-// and TestTCP_RejectsServerCertificateNotSignedByTheClusterCA is dial-and-chain.
-// All four are filled; when this comment first went in, the fourth was still
-// pinned by nothing.
+// There are two directions, dial and accept, and two properties, chain and
+// identity. This test is dial and identity.
+// TestTCP_AttributesFrameToCertificateIdentity is accept and identity,
+// TestTCP_RejectsUnauthenticatedPeer is accept and chain, and
+// TestTCP_RejectsServerCertificateNotSignedByTheClusterCA is dial and chain.
 //
-// The property is the one the dialer alone can hold. A listener has no
-// expectation to check a peer against, so only the side that chose which node
-// to dial can refuse a stand-in: were the check absent, any holder of a valid
-// cluster certificate that sits on another node's address would be dialed,
-// trusted, and fed that node's consensus traffic.
+// Only the dialer can check this, because only it chose which node to
+// reach. Without the check, any holder of a valid cluster certificate that
+// sits on another node's address would be dialed, trusted, and fed that
+// node's consensus traffic.
 //
-// The shape: the impostor is a real transport carrying node 7's certificate,
-// and the sender is told node 2 lives at its address, so the dial expects the
-// common name 2 and is offered 7. In TLS 1.3 the client verifies the server's
-// flight before sending its own, so the connection dies inside the dial and
-// takes the frame with it; the impostor's handler never runs.
+// The impostor is a real transport carrying node 7's certificate, and the
+// sender is told node 2 lives at its address. In TLS 1.3 the client verifies
+// the server's flight before sending its own, so the connection dies inside the
+// dial and takes the frame with it.
 //
-// The control runs FIRST and is what gives the silence afterwards a meaning.
-// Same sender, same address, same certificates, only the expected id corrected
-// to 7: the frame arrives. Everything the second half depends on is therefore
-// known to work before it is asked to stay quiet, so the silence can only be
-// the identity mismatch, never a wrong address, an untrusted CA or a transport
-// that never sent.
-//
-// The window is sized against the failure that matters. A false red costs a
-// rerun; a false GREEN would hide exactly the impersonation this test exists to
-// catch, so the wait is deliberately long. An accepted impostor delivers over
-// the same loopback dial, handshake and write the control just completed in
-// milliseconds, and two seconds leaves room for that path to run some hundreds
-// of times slower under the race detector on a loaded host and still be caught.
+// The control runs first: the same sender, address and certificates, with the
+// expected id corrected to 7, and the frame arrives. The silence afterwards can
+// then only be the wrong identity, and not a wrong address or a transport that
+// never sent. The wait is two seconds, hundreds of times what the control
+// takes, because an impostor that was only slow would go unnoticed.
 func TestTCP_RejectsTrustedCertificateWithWrongNodeID(t *testing.T) {
 	ca := mustCA(t)
 
@@ -232,28 +216,18 @@ func TestTCP_RejectsTrustedCertificateWithWrongNodeID(t *testing.T) {
 	}
 }
 
-// TestTCP_AttributesFrameToCertificateIdentity is the accepting side of the
-// same property, and it is a different claim, not a mirror of the one above.
-// The dialer compares an identity it expects; a listener has none to compare
-// against, so its half is that the identity it hands the handler is READ OFF
-// the verified certificate and can come from nowhere else. A peer holding real
-// cluster material is confined to the single id that material carries.
+// TestTCP_AttributesFrameToCertificateIdentity checks the identity on the
+// accepting side. A listener has no id to expect, so what it must do is
+// take the identity it gives the handler from the verified certificate
+// and from nowhere else.
 //
-// The peer here holds node 9's certificate and sends a well formed envelope
-// whose own From field declares node 2, which is the shape an authenticated
-// node would use to pass itself off as another: the envelope carries From and
-// To precisely so a receiver need not trust connection state alone, and that
-// same field is the one an attacker controls. The receiver must attribute the
-// frame to 9, the common name it verified, and never to 2, the number the
-// frame asserts about itself. This is the self-declared identity the transport
-// stopped trusting, handed back to it to check that it stays ignored.
+// The peer holds node 9's certificate and sends a well formed envelope whose
+// own From field declares node 2, as a node would to pass itself off as
+// another. The receiver must attribute the frame to 9.
 //
-// Scope, stated so the green is not read as more than it is: what this pins is
-// the identity the TRANSPORT attributes, and the transport is where it stops.
-// Every consumer above discards it and reads the envelope's own From instead,
-// the raft core included, so nothing here says an authenticated member cannot
-// still name another node inside a frame. That is a property of the layers
-// above and it is not defended anywhere yet.
+// This is about the id the transport gives. The layers above read the From of
+// the envelope, and Host.deliver and RouterHost.deliver, in engine/naylamp,
+// refuse a frame whose two ids differ.
 func TestTCP_AttributesFrameToCertificateIdentity(t *testing.T) {
 	ca := mustCA(t)
 	const (
@@ -270,9 +244,8 @@ func TestTCP_AttributesFrameToCertificateIdentity(t *testing.T) {
 
 	// A well formed envelope declaring a sender this peer holds no certificate
 	// for. The transport treats the payload as opaque and never reads that
-	// field, which is the whole point: the declaration is put on the wire in the
-	// exact shape a layer above would act on, so a transport that ever started
-	// preferring it would be caught here rather than in production.
+	// field. The declaration is there so that a transport that started to
+	// prefer it would fail here.
 	frame, err := EncodeMessage(Envelope{From: claimedID, To: 1, Kind: 7, Payload: []byte("a node id this peer cannot prove")})
 	if err != nil {
 		t.Fatalf("encode envelope: %v", err)
@@ -309,52 +282,28 @@ func TestTCP_AttributesFrameToCertificateIdentity(t *testing.T) {
 	}
 }
 
-// TestTCP_RejectsServerCertificateNotSignedByTheClusterCA fills the last of the
-// four boxes named on TestTCP_RejectsTrustedCertificateWithWrongNodeID. That one
-// takes the dialer's IDENTITY half, a certificate the cluster CA really signed
-// carrying the wrong node id. This one takes the dialer's CHAIN half, the
-// leaf.Verify call in verifyPeerIdentity: a certificate carrying the RIGHT node
-// id that no cluster authority ever signed. Neutering that call used to leave
-// engine/cluster, engine/naylamp and both engine/cmd packages green.
+// TestTCP_RejectsServerCertificateNotSignedByTheClusterCA checks the chain on
+// the dialing side, the leaf.Verify call in verifyPeerIdentity: a certificate
+// carrying the right node id that no cluster authority ever signed.
 //
-// The two halves have to be separated by construction or neither is pinned,
-// because verifyPeerIdentity runs them in sequence and any refusal looks alike
-// from outside. So the impostor's common name is the id being dialed, exactly
-// right: the identity comparison cannot be what refuses it, and the chain is the
-// only thing left that can.
+// verifyPeerIdentity checks the chain and the identity in sequence, and from
+// outside both refusals look alike. So the impostor's common name is the id
+// being dialed, and only the chain can refuse it.
 //
-// The property is the dialer's alone, but NOT for the reason the identity half
-// is: there the listener genuinely has no expected id to check against, while
-// here it runs a chain check of its own, RequireAndVerifyClientCert against
-// ClientCAs, and TestTCP_RejectsUnauthenticatedPeer pins that one. What belongs
-// to the dialer is the SERVER half of the chain. Only the side that chose which
-// node to reach ever sees the certificate the answer arrives on, so only it can
-// insist that certificate came from an authority it trusts.
-// Were the check absent, anyone able to occupy a peer's address would be dialed
-// and fed that node's consensus traffic on the strength of a certificate they
-// minted themselves, which is the whole vulnerability mutual TLS is here to
-// close.
+// A listener checks the chain of a client with RequireAndVerifyClientCert, and
+// TestTCP_RejectsUnauthenticatedPeer covers that. The certificate of the server
+// is seen only by the side that dials. Without this check, anyone able to
+// occupy a peer's address would be fed that node's consensus traffic with a
+// certificate they signed themselves.
 //
-// The impostor trusts the REAL cluster CA for the clients it admits while
-// presenting a certificate from the stranger authority. The asymmetry is
-// deliberate and it is what makes the silence mean something: an impostor that
-// also refused the cluster's certificates would turn the frame away for a second
-// reason. The control is what refuses to let that pass for a verdict, since it
-// carries the same cluster-signed certificate: such an impostor would never land
-// the control frame, so this test would go red at the link check rather than
-// fall quiet in the wrong place. It is also the realistic attacker, who wants
-// the cluster's connections to land.
+// The impostor trusts the real cluster CA for the clients it admits, so that it
+// does not turn the frame away for a reason of its own.
 //
-// The control runs FIRST, as on the sibling test, and here it pins one variable
-// exactly: both senders carry the SAME node 1 certificate, dial the SAME
-// address and expect the SAME node id, differing only in which root they trust.
-// The control trusts the stranger authority, so its chain check passes and its
-// frame arrives, which leaves the trusted root as the only thing the silence
-// below can be about.
-//
-// The window is sized against the failure that matters, as on the sibling test.
-// An accepted impostor delivers over the same loopback dial, handshake and write
-// the control just finished in milliseconds.
+// The control runs first and changes one thing. Both senders carry the
+// same node 1 certificate, dial the same address and expect the same node
+// id, and the control trusts the authority of the impostor. Its frame
+// arrives, so the silence afterwards can only be about the chain. The wait
+// is sized as in the test above.
 func TestTCP_RejectsServerCertificateNotSignedByTheClusterCA(t *testing.T) {
 	ca := mustCA(t)
 	stranger := mustCA(t)
@@ -591,22 +540,15 @@ func TestTCP_SimultaneousDialConverges(t *testing.T) {
 	}
 }
 
-// TestTCPSendBoundedByDialTimeout proves a Send toward an unreachable peer
+// TestTCPSendBoundedByDialTimeout checks that a Send toward an unreachable peer
 // never parks the caller. The peer address is 192.0.2.1:9, in the TEST-NET-1
-// block RFC 5737 reserves for documentation and which no host routes: a
-// connect there is dropped silently on the way out or answered with an
-// unreachable, and never completes. Before the dial and socket timeouts were
-// split, this Send blocked for the whole socket timeout; after the split it
-// still rode the dial for up to dialTimeout; under the per-peer outbox it
-// does not ride anything: Send copies the frame onto the outbox and returns
-// nil, the accepted-for-sending half of the Transport contract, while the
-// dial happens on the peer's writer goroutine, where dialTimeout still bounds
-// every connection attempt and a failed dial costs exactly the frame that
+// block RFC 5737 reserves for documentation and which no host routes, so a
+// connect there never completes. Send copies the frame onto the outbox of the
+// peer and returns nil. The dial happens on the peer's writer goroutine, where
+// dialTimeout bounds every attempt, and a failed dial costs the frame that
 // provoked it, which at-most-once permits.
 //
-// The assertion is a BOUND on the caller's latency, never a delivery promise:
-// what it proves is that Send no longer hangs for any dial's duration, let
-// alone the socket timeout, which is the regression this pin closes.
+// The assertion is about how long the caller waits, and not about delivery.
 func TestTCPSendBoundedByDialTimeout(t *testing.T) {
 	ca := mustCA(t)
 	tr, err := NewTCPTransport(1, "127.0.0.1:0", func(NodeID, []byte) {}, mustMaterial(t, ca, 1))
@@ -638,52 +580,29 @@ func TestTCPSendBoundedByDialTimeout(t *testing.T) {
 	if serr != nil {
 		t.Fatalf("Send to a registered peer must be accepted for sending under the outbox contract, got %v", serr)
 	}
-	// The bound: comfortably under the 30s socket timeout the dial used to
-	// inherit and under the dial timeout the caller used to ride; an enqueue is
-	// microseconds, so 2s only guards against a regression to any blocking path
-	// without flaking on a loaded CI host.
+	// An enqueue takes microseconds, so 2s only catches a blocking path, and
+	// leaves room for a loaded CI host.
 	if elapsed >= 2*time.Second {
 		t.Fatalf("Send took %v, want under 2s: the caller is riding a socket wait again", elapsed)
 	}
 	t.Logf("Send to a black hole returned in %v", elapsed)
 }
 
-// TestTCPSendBoundedWhenPeerStopsDraining pins the caller-latency contract of
-// Send: it must return to the caller promptly even when a CONNECTED peer stops
-// draining, the remaining hole after the dial and socket timeouts were split.
-// Send holds the peer link across the whole write with only the socket
-// deadline as a bound, so once the kernel buffers between the two ends fill,
-// one Send parks the calling goroutine until that deadline; on a node the
-// caller is the consensus ticker or an inbound read loop, and the
-// real-infrastructure gate showed a silently partitioned peer wedging exactly
-// those while every other Send toward the same peer queued behind the link
-// mutex. The per-peer outbox makes Send enqueue-or-drop; this test is the pin
-// that flips green with it and red on any regression to a blocking send path.
+// TestTCPSendBoundedWhenPeerStopsDraining checks that Send returns
+// promptly when a connected peer stops reading. On a node the caller is
+// the consensus ticker or an inbound read loop, so a Send that waited for
+// the socket would stop the node. The per-peer outbox makes Send either
+// queue the frame or drop it.
 //
-// The physics: the receiver completes the mutual TLS handshake and its read
-// loop reads exactly one frame, then parks inside the handler, so no further
-// frame is ever drained and every byte after the first accumulates in the
-// kernel buffers until they fill. The sender pushes up to 64 frames of 512
-// KiB, 32 MiB in total, which exceeds what any loopback pair can buffer (a
-// few megabytes at most on macOS and Linux), so a Send is guaranteed to hit
-// full buffers within the first few dozen iterations. The 500ms bound is
-// orders of magnitude above a legitimate loopback write, which is
-// microseconds, and above the first Send's dial plus handshake, which is
-// milliseconds, so a loaded CI host cannot trip it; yet it sits far below the
-// 2s socket timeout a blocking write rides to, so the two outcomes cannot be
-// confused. The observed red is in fact WORSE than the socket timeout alone:
-// after the write deadline expires, dropLink closes the TLS connection, and
-// crypto/tls Close overrides the expired deadline with a hardcoded 5 second
-// budget to write its close_notify alert into the same full pipe, so one
-// blocked Send can park the caller for up to socket timeout plus 5s when the
-// alert does not fit either (with the 30s production default, up to 35s per
-// expired write).
+// The receiver completes the mutual TLS handshake, reads one frame and then
+// parks inside the handler, so every byte after the first frame stays in the
+// kernel buffers until they fill. The sender pushes up to 64 frames of 512 KiB,
+// 32 MiB in total, which exceeds what any loopback pair can buffer. The bound
+// of 500ms is far above a loopback write and the first dial with its handshake,
+// and far below the 2s socket timeout a blocking write would wait for.
 //
-// The assertion is about latency alone, never about the Send result: a write
-// that rides to the deadline returns an error and drops the link, while an
-// outbox Send returns nil even when it must drop the frame, and both are
-// legitimate under the at-most-once contract. What is not legitimate is
-// parking the caller.
+// The assertion is about time and not about the result of Send: an error and a
+// dropped frame are both legitimate under the at-most-once contract.
 func TestTCPSendBoundedWhenPeerStopsDraining(t *testing.T) {
 	ca := mustCA(t)
 
@@ -702,7 +621,7 @@ func TestTCPSendBoundedWhenPeerStopsDraining(t *testing.T) {
 	}
 	defer func() { _ = sender.Close() }()
 
-	// Declared after the Close defers so it runs FIRST on unwind (defers are
+	// Declared after the Close defers so it runs first on unwind (defers are
 	// LIFO): it releases the parked handler before the Close calls join their
 	// read loops, otherwise Close would wait on a read loop that is still
 	// stuck inside the handler.
@@ -739,16 +658,13 @@ func TestTCPSendBoundedWhenPeerStopsDraining(t *testing.T) {
 	t.Logf("64 sends of 512 KiB returned promptly (worst %v): the caller-latency contract holds", worst)
 }
 
-// TestTCP_AcceptsMaterialWhoseCommonNameIsTheSelfID is the positive arm of the
-// construction guard, and it runs first because everything the negative arm
-// asserts is an absence. A guard that refused every certificate would satisfy
-// "construction failed" perfectly, and this is what says it does not.
+// TestTCP_AcceptsMaterialWhoseCommonNameIsTheSelfID checks that the guard of
+// the constructor accepts the right certificate. A guard that refused every one
+// would pass the test below.
 //
-// It also pins the branch the whole test tree depends on. A certificate built in
-// memory carries DER and no parsed Leaf, so the guard has to parse it rather
-// than wave it through; if it waved a missing Leaf through instead, every
-// transport in this package would construct without the identity ever being
-// looked at, and the negative arm below would be the only thing that noticed.
+// A certificate built in memory carries DER and no parsed Leaf, so the guard
+// has to parse it. If it let a missing Leaf through, every transport in this
+// package's tests would be built without the identity ever being looked at.
 func TestTCP_AcceptsMaterialWhoseCommonNameIsTheSelfID(t *testing.T) {
 	ca := mustCA(t)
 	mat := mustMaterial(t, ca, 4)
@@ -762,16 +678,10 @@ func TestTCP_AcceptsMaterialWhoseCommonNameIsTheSelfID(t *testing.T) {
 	defer func() { _ = tr.Close() }()
 }
 
-// TestTCP_RejectsMaterialWhoseCommonNameIsNotTheSelfID is the guard itself. Self
-// and the TLS material arrive as independent arguments, so a node started
-// against another node's certificate used to run: peers attributed it by the
-// name it presented and it answered to the id it thought it had, which was
-// merely strange. Once a frame is refused unless its declared sender is the
-// authenticated one, that strangeness becomes total silence, with everything the
-// node sends dropped by everyone and nothing on its own side saying why.
-//
-// The error has to name both numbers, because the whole value of failing here is
-// telling the operator which of the two is wrong.
+// TestTCP_RejectsMaterialWhoseCommonNameIsNotTheSelfID is the guard itself:
+// a node started with the certificate of another one must fail at
+// construction. The error has to name both numbers, so that the operator
+// knows which of the two is wrong.
 func TestTCP_RejectsMaterialWhoseCommonNameIsNotTheSelfID(t *testing.T) {
 	ca := mustCA(t)
 	_, err := NewTCPTransport(4, "127.0.0.1:0", func(NodeID, []byte) {}, mustMaterial(t, ca, 9))

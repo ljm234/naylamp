@@ -77,7 +77,7 @@ func measureRecall(t *testing.T, store *vector.Store, idx *Index, dim, k, nQuery
 // is expected to be high but may dip below 100%. This documents the real
 // quality of the index, not just that it works on toy inputs.
 //
-// This case is NOT -short skipped, on purpose: it is the only recall floor
+// This case is not -short skipped, on purpose: it is the only recall floor
 // above toy size that CI executes. Measured under the race detector, which is
 // what CI runs, it costs 20.6s against a CI run of roughly six minutes.
 //
@@ -99,9 +99,7 @@ func TestHNSW_RecallAtScale(t *testing.T) {
 	recall := measureRecall(t, store, idx, dim, k, nQuery, 99)
 	t.Logf("recall@%d at scale (n=%d, dim=%d, %d queries) = %.3f", k, n, dim, nQuery, recall)
 
-	// Same 0.95 floor as the basic case, and for the same reason: it is the
-	// number Phase 1 claims. This assertion read 0.85 until 449d98c.
-	// Measured at that point: 1.000 on this seed at n=5000.
+	// The same 0.95 floor as the basic case. This seed gives 1.000 at n=5000.
 	if recall < 0.95 {
 		t.Errorf("recall at scale = %.3f, want >= 0.95", recall)
 	}
@@ -127,36 +125,18 @@ func TestHNSW_RecallLargeScale(t *testing.T) {
 	recall := measureRecall(t, store, idx, dim, k, nQuery, 99)
 	t.Logf("recall@%d at LARGE scale (n=%d, dim=%d, %d queries) = %.3f", k, n, dim, nQuery, recall)
 
-	// The only 50k recall instrument in the tree. It measures 0.994, and the
-	// assertion below read 0.80 until 449d98c, so the tree tolerated losing
-	// nineteen points of recall without turning red.
+	// The largest corpus for which this suite asserts a recall. It gives 0.994.
+	// Recall depends on the data as well as on n: with efSearch at 300,
+	// gaussian vectors of dim 64 give 0.994 here and 0.790 at n=1.5M, and
+	// SIFT1M gives 0.9990 at n=1,000,000.
 	//
-	// What this comment does NOT claim: that 0.994 and the "99.4% a 50k" in
-	// NAYLAMP_PHASE_1.md are the same measurement. The sibling figure on that
-	// same doc line, 98.9% at 5k, does not reproduce here, since the n=5000 case
-	// above measures 1.000 under today's defaults.
+	// It is skipped with -short because it takes minutes. CI runs it in a step
+	// of its own, by its anchored name and without the race detector:
 	//
-	// Nor does it explain the 0.044 margin by size alone. At a fixed efSearch of
-	// 300 the corpus matters as much as n: gaussian dim=64 gives 0.994 here and
-	// 0.790 at n=1.5M (DEFER-008), while real SIFT1M holds 0.9990 at n=1,000,000
-	// (sift_result_2026-07-11.txt). Both axes move it, and this suite measures
-	// the synthetic-gaussian arm only. 50k is the largest regime this suite
-	// asserts on, not the largest Phase 1 sealed.
+	//	go test -run '^TestHNSW_RecallLargeScale$' -count=1 -timeout 600s ./hnsw/
 	//
-	// This one STAYS behind the -short skip, and the number is why: 849.9s under
-	// the race detector, against a CI run of roughly six minutes. The n=5000
-	// case carries the per-push duty at 20.6s instead.
-	//
-	// Nothing schedules this one, so today it runs only when someone remembers
-	// to, and the assertion below guards nothing on a push. The fix is a
-	// scheduled workflow off the push path, running this test by anchored name:
-	//
-	//	go test ./hnsw/ -run '^TestHNSW_RecallLargeScale$' -race -timeout 30m
-	//
-	// Not `make test-scale`. That target is -run 'Scale' unanchored against a
-	// 60m timeout, which also matches TestHNSW_ScaleRecallSweep, TestHNSW_BuildScale
-	// and TestHNSW_SIFTScale; two of those are multi-hour runs, so the target
-	// cannot finish inside its own timeout and is the wrong vehicle for a timer.
+	// `make test-scale` is not the way to run it alone. Its pattern, Scale,
+	// also matches tests that take hours.
 	if recall < 0.95 {
 		t.Errorf("recall at large scale = %.3f, want >= 0.95", recall)
 	}

@@ -14,7 +14,7 @@ import (
 )
 
 // faultlog is the red half of the log-fidelity gate: it reads a clean cold copy
-// of a replica's durable state and writes a NEW directory that carries one
+// of a replica's durable state and writes a new directory that carries one
 // deliberate defect, so verify-log can be shown to catch each one. It lives in
 // the demo binary, never in naylampd, because a tool that fabricates corruption
 // has no place in the production daemon. It never mutates its source: the source
@@ -30,15 +30,13 @@ import (
 //	         it, so an acked id loses its final op. verify-log must red on "acked
 //	         id ... missing" and a replay mismatch.
 //	corrupt  the log rebuilt into several small segments with a byte flipped inside
-//	         a NON-final segment, where a raft replay treats the damage as real
-//	         corruption (ErrCorruptLog) rather than a torn tail. verify-log must red
-//	         on "corrupt-open". A single-segment flip would be swallowed as a torn
+//	         a segment that is not the last, where a raft replay treats the damage as
+//	         real corruption (ErrCorruptLog) rather than a torn tail. verify-log must
+//	         red on "corrupt-open". A single-segment flip would be swallowed as a torn
 //	         tail and is deliberately not used.
 //	dup      a byte-identical copy of the last committed upsert appended and
-//	         committed. This is the NEGATIVE control: an idempotent duplicate is
-//	         expected under the log-fidelity semantics, so verify-log must stay
-//	         GREEN. It is here to prove the checker does not false-red on a
-//	         legitimate re-issue.
+//	         committed. This is the negative control: an idempotent duplicate is
+//	         expected, so verify-log must stay green.
 //
 // The command layout it needs is minimal and stable: the id sits at bytes [1:9]
 // of a command payload for every op, and an upsert is any command longer than the
@@ -158,14 +156,12 @@ func injectPhantom(out string, entries []raft.Entry, hs raft.HardState, phantomI
 // several idempotent duplicates; dropping only the last copy would leave an
 // earlier one and the id would stay live. This walks back over the contiguous
 // committed-tail run of the last command's id (past any interleaved no-op) and
-// lowers commit below the earliest of them. Its correctness rests on one
-// precondition the gate's workload guarantees: because each client operation runs
-// to completion before the next, every committed copy of the final write, however
-// many were re-emitted, is that contiguous tail, with no other id interleaved. If
-// that precondition did not hold, some copies could survive; the checker would
-// still red, but on a value or live-set mismatch rather than a clean missing id.
-// The entries stay on disk unchanged; only the commit watermark moves, a clean
-// gap rather than a hole in a segment.
+// lowers commit below the earliest of them. It needs one thing from the
+// workload: each client operation runs to completion before the next, so every
+// committed copy of the final write is in that contiguous tail, with no other
+// id interleaved. Otherwise some copies could survive, and the checker would
+// still red, but on a value or live-set mismatch and not on a clean missing id.
+// The entries stay on disk unchanged; only the commit watermark moves.
 func injectMissing(out string, entries []raft.Entry, hs raft.HardState) error {
 	last := -1
 	for i, e := range entries {

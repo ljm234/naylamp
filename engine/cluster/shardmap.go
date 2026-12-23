@@ -7,8 +7,7 @@ import (
 
 // ShardMap is the static partition of a collection: K shards, each an
 // independent raft replica group. The map is fixed for the lifetime of the
-// cluster in this phase; rebalancing a live cluster is a deliberate
-// deferral, so the map carries no versioning and no state of its own.
+// cluster, so it carries no versioning and no state of its own.
 //
 // Routing is by hash of the record id, not by vector geometry: ids spread
 // uniformly across shards regardless of insertion order, every shard holds

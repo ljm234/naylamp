@@ -44,8 +44,8 @@ func runNode(args []string) {
 		os.Exit(2)
 	}
 	if dir == "" {
-		// Outside the repo and stable across the session, so a future restart
-		// recovers from the same directory.
+		// Outside the repository and the same on every start, so a
+		// restart recovers from it.
 		dir = fmt.Sprintf("/tmp/naylamp/node%d", id)
 	}
 	nid := cluster.NodeID(id)

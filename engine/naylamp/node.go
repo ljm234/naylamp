@@ -121,9 +121,9 @@ type Node struct {
 	pendingSearches map[uint64]pendingSearch
 	searchQueue     []uint64
 
-	// droppedKind counts envelopes of a family this node does not serve. Zero
-	// in a healthy cluster: a nonzero value is either a peer running a version
-	// that frames something this one does not know, or somebody probing.
+	// droppedKind counts envelopes of a family this node does not serve. It is
+	// zero in a healthy cluster. Another value means that a peer runs a version
+	// that frames something this one does not know, or that someone is probing.
 	droppedKind uint64
 
 	opts NodeOptions
@@ -249,23 +249,14 @@ func (n *Node) HandleEnvelope(env cluster.Envelope) ([][]byte, error) {
 		return n.handleClientRequest(env)
 	default:
 		// A ClientRespKind frame, or any unknown kind, is dropped and counted.
-		// It used to be fatal, on the reasoning that a response or a foreign
-		// family here could only be a routing bug or version skew and never a
-		// value to act on. The first half of that still holds: there is still
-		// nothing to act on. What stopped holding is the "only", which was true
-		// of a closed cluster and is not true of this one. Any principal the
-		// cluster CA signed can reach this switch, and the deployment signs one
-		// that is a member of nothing, so a frame arriving here can equally be
-		// someone choosing the kind byte precisely because it is fatal. Since
-		// Host.deliver latches the error it gets back, that made one well
-		// formed frame a permanent remote kill switch for any node.
+		// It must not be an error, because Host.deliver latches the ones it
+		// gets back. Any holder of a certificate of the cluster can reach this
+		// switch, and the routing client, which is a member of nothing, holds
+		// one, so a single well formed frame would stop the node for good.
 		//
-		// Dropping is the same answer the malformed-request path below already
-		// reaches, in the same words, and for the same reason: poisoning a
-		// healthy replica over remote garbage would be a denial of service.
-		// This branch simply never caught up with it. A frame the node itself
-		// produces and cannot route is a different matter and stays fatal, in
-		// routeFrames, because that one really is our own bug.
+		// The malformed-request path below drops for the same reason. A
+		// frame the node itself produces and cannot route is our own bug,
+		// and stays fatal in routeFrames.
 		n.droppedKind++
 		return nil, nil
 	}
@@ -321,7 +312,7 @@ func (n *Node) handleClientRequest(env cluster.Envelope) ([][]byte, error) {
 
 // proposeWrite proposes one command and parks its client until the entry
 // commits. On a non-leader it answers StatusNotLeader with a hint instead. The
-// pending write is registered BEFORE the ready is processed, because a single
+// pending write is registered before the ready is processed, because a single
 // node commits within that same call and the acknowledgement must ride out on
 // it.
 func (n *Node) proposeWrite(from cluster.NodeID, reqID uint64, cmd []byte) ([][]byte, error) {
@@ -342,7 +333,7 @@ func (n *Node) proposeWrite(from cluster.NodeID, reqID uint64, cmd []byte) ([][]
 // beginClientSearch registers a linearizable read and parks the client search
 // on its context until the round confirms. A follower answers StatusNotLeader
 // with a hint and a leader without a commit in its own term answers
-// StatusNotReady, both retryable. The pending search is registered BEFORE the
+// StatusNotReady, both retryable. The pending search is registered before the
 // ready is processed, for the same single-node reason as a write.
 func (n *Node) beginClientSearch(from cluster.NodeID, reqID uint64, query []float32, k int) ([][]byte, error) {
 	ctx, rd, err := n.core.RequestRead()
@@ -430,7 +421,7 @@ func (n *Node) Delete(id uint64) (uint64, [][]byte, error) {
 }
 
 // Search returns the k nearest neighbors to the query from this node's local
-// index. This is a LOCAL read: it reflects only what this node has applied,
+// index. This is a local read: it reflects only what this node has applied,
 // which on a follower can lag the leader and is not linearizable on any node.
 // For a linearizable read, call BeginRead, drive the returned messages,
 // and serve the Search once ReadServable reports true for its context.
@@ -483,16 +474,11 @@ func (n *Node) ReadServable(ctx uint64) bool {
 	return true
 }
 
-// ReadIndex returns the read index captured for a confirmed linearizable read
-// under ctx, or false when no confirmed read is registered there. Unlike
-// ReadServable it is READ-ONLY and does NOT consume the ctx: it only reads
-// n.reads, leaving ReadServable as the one path that resolves and forgets the
-// read. It exists to make a read's linearizability literal for the audit
-// (DEFER-014): a caller can observe the read index R and assert R is at least
-// the commit index of a write that landed before the read, while ReadServable
-// still reports when the served state has applied >= R. It touches neither the
-// wire nor consensus: it proposes nothing, applies nothing, emits no frame and
-// mutates no state, and it leaves the search-without-index wire guard untouched.
+// ReadIndex returns the read index of a confirmed linearizable read under ctx,
+// or false when none is registered. Unlike ReadServable it does not consume the
+// ctx. It is for tests and audits, which can check that the read index is at
+// least the commit index of a write that landed before the read. It proposes
+// nothing, applies nothing, emits no frame and changes no state.
 func (n *Node) ReadIndex(ctx uint64) (uint64, bool) {
 	idx, ok := n.reads[ctx]
 	return idx, ok
@@ -553,24 +539,22 @@ func (n *Node) StateHash() [32]byte {
 	return sha256.Sum256(storeImage(n.index.Export()))
 }
 
-// CommittedCommand is one decoded committed command, exposed read-only for the
-// log-fidelity audit (DEFER-013). Op is the raw command opcode, ID the record
-// id, and Vec the vector of an upsert (nil on a delete).
+// CommittedCommand is one decoded committed command, as an audit of the log
+// reads it. Op is the raw command opcode, ID the record id, and Vec the vector
+// of an upsert (nil on a delete).
 type CommittedCommand struct {
 	Op  byte
 	ID  uint64
 	Vec []float32
 }
 
-// CommittedCommands decodes this replica's committed log into the client
+// CommittedCommands decodes the committed log of this replica into the client
 // commands it carries, in index order, skipping the consensus no-ops exactly as
-// apply does. It is a read-only audit accessor (DEFER-013): it reads the core's
-// committed entries through Raft.CommittedEntries and decodes each with the same
-// decoder apply uses, without proposing, applying, emitting a frame or mutating
-// any state, and it is wired into no consensus or client path. Duplicate entries
-// for one id, which a re-issue or a retransmission produces legitimately, are
-// returned as they appear: the caller replays them in order and idempotency
-// absorbs the repeats, so a duplicate is expected, never a fault.
+// apply does. It is read-only and for audits. It reads the entries through
+// Raft.CommittedEntries, decodes them with the decoder apply uses, and is on no
+// consensus or client path. An operation that was repeated or sent again leaves
+// duplicate entries for one id, and they are returned as they are: replayed in
+// order, the repeats change nothing.
 func (n *Node) CommittedCommands() ([]CommittedCommand, error) {
 	entries := n.core.CommittedEntries()
 	out := make([]CommittedCommand, 0, len(entries))
@@ -587,30 +571,18 @@ func (n *Node) CommittedCommands() ([]CommittedCommand, error) {
 	return out, nil
 }
 
-// PersistedCommands decodes the commands this replica restored from DISK,
-// including any its hard state does not yet cover as committed. That is the
-// DURABILITY question; CommittedCommands is the AGREEMENT question. An audit of
-// a cold copy taken after a power cut wants the first one: a follower cut
-// milliseconds after an acknowledgement holds the entry durably and learns it is
-// committed only on a later message, so asking the second question there calls a
-// correct engine unfaithful.
+// PersistedCommands decodes the commands this replica restored from disk,
+// including the ones its hard state does not show as committed yet.
+// CommittedCommands says what this replica knows the group agreed on, and this
+// one what it has stored. An audit of a copy taken after a power cut needs this
+// one: a follower that was cut just after an acknowledgement holds the entry,
+// and would have learned that it is committed only from a later message.
 //
-// Read-only over already durable state. It appends nothing, repairs nothing and
-// decides nothing: the same decode apply uses, over the entries raft restored.
-//
-// THE COMPACTION BOUNDARY IT INHERITS, written down because it was missing here
-// and because the sibling boundary declares it: Raft.PersistedEntries reads the
-// log as it stands, and what was already folded into a snapshot sits below the
-// compaction base and is not in it. A replica that compacted therefore answers
-// with its restored suffix, not with the whole record, and an auditor that needs
-// the whole record runs with compaction disabled. Measured at the only caller an
-// audit has, engine/cmd/naylampd/verifylog.go: it opens the node with
-// naylamp.NodeOptions{}, so CompactEvery is 0 and nothing is folded while the
-// audit reads, and that same path refuses outright when a snapshot file is
-// present instead of attesting a suffix. Written anyway, for the cost of the
-// other case: a cold copy returning fewer commands than the manifest reds the
-// recovery check on a CORRECT engine, and a false red of the property is the one
-// this house never re-runs.
+// It is read-only, and it decodes with the decoder apply uses. It reads the log
+// as it stands (see Raft.PersistedEntries), so what was folded into a snapshot
+// is not in it. An audit that needs the whole record runs with compaction off,
+// as engine/cmd/naylampd/verifylog.go does. That command also refuses a
+// directory that holds a snapshot.
 func (n *Node) PersistedCommands() ([]CommittedCommand, error) {
 	entries := n.core.PersistedEntries()
 	out := make([]CommittedCommand, 0, len(entries))

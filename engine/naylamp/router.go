@@ -42,10 +42,9 @@ type Router struct {
 	searchOps map[uint64]*searchOp   // op id -> the search operation in flight
 	results   map[uint64]RouteResult // op id -> its terminal (or exhausted) result
 
-	// Timeout-rotation tuning, all inert unless rotateOnTimeout is set. When it is
-	// off the coordinator behaves exactly as it did before rotation existed, and
-	// retransmitTicks alone is read, defaulting to retransmitTimeout so the sealed
-	// timeout behavior is unchanged.
+	// Timeout-rotation tuning, all inert unless rotateOnTimeout is
+	// set. When it is off only retransmitTicks is read, and it
+	// defaults to retransmitTimeout.
 	rotateOnTimeout     bool
 	rotateAfterTimeouts int          // consecutive timeouts against a target before abandoning it
 	retransmitTicks     cluster.Tick // unanswered-attempt timeout before a resend or rotation
@@ -71,13 +70,12 @@ type rotState struct {
 	holdUntil        cluster.Tick
 }
 
-// pendingRef correlates a response to the attempt that provoked it. The
-// correlation is by attempt AND by leg, because a search lives as independent
-// legs and a response must find exactly its own; leg -1 marks a write.
-// emittedAt records the tick the attempt went out on, so Tick can time out and
-// retransmit a frame that was lost (DEFER-011). target records the node the
-// attempt was aimed at, so a reply bearing this reqID from any other node is
-// dropped as stale and never resolves the operation (DEFER-012).
+// pendingRef correlates a response to the attempt that provoked it, by attempt
+// and by leg: a search has independent legs, and a response must find its own.
+// Leg -1 marks a write. emittedAt records the tick the attempt went out on, so
+// that Tick can send again a frame that was lost. target is the node the
+// attempt was aimed at, so a reply with this reqID from any other node is
+// dropped as stale and never resolves the operation.
 type pendingRef struct {
 	opID      uint64
 	leg       int
@@ -318,8 +316,8 @@ func (r *Router) emitAttempt(opID uint64, o *routeOp) ([][]byte, error) {
 	target := group[o.targetIdx].ID
 	r.reqSeq++
 	reqID := r.reqSeq
-	// emittedAt stamps this attempt for the DEFER-011 retransmit timeout, and
-	// target records where it was aimed for the DEFER-012 stale-origin drop.
+	// emittedAt is for the retransmit timeout, and target for dropping a
+	// reply from another node.
 	r.pending[reqID] = pendingRef{opID: opID, leg: -1, emittedAt: r.now, target: target}
 	o.attemptsLeft--
 	// A write coordinator only carries upsert and delete, so the record id
@@ -333,9 +331,9 @@ func (r *Router) emitAttempt(opID uint64, o *routeOp) ([][]byte, error) {
 }
 
 // emitLegAttempt sends one leg's current attempt to its current target, or
-// retires the WHOLE operation as exhausted when that leg's budget is spent. It
+// retires the whole operation as exhausted when that leg's budget is spent. It
 // emits at most one frame. When a leg exhausts, the sibling legs' pending
-// entries are deliberately NOT cleaned: their late replies land on the stale
+// entries are deliberately not cleaned: their late replies land on the stale
 // path (op absent -> nil, nil), which is already deterministic.
 func (r *Router) emitLegAttempt(opID uint64, o *searchOp, leg int) ([][]byte, error) {
 	lg := &o.legs[leg]
@@ -348,8 +346,8 @@ func (r *Router) emitLegAttempt(opID uint64, o *searchOp, leg int) ([][]byte, er
 	target := group[lg.targetIdx].ID
 	r.reqSeq++
 	reqID := r.reqSeq
-	// emittedAt stamps this attempt for the DEFER-011 retransmit timeout, and
-	// target records where it was aimed for the DEFER-012 stale-origin drop.
+	// emittedAt is for the retransmit timeout, and target for dropping a
+	// reply from another node.
 	r.pending[reqID] = pendingRef{opID: opID, leg: leg, emittedAt: r.now, target: target}
 	lg.attemptsLeft--
 	k := uint32(o.k) //nolint:gosec // the API bounds k to uint32, so the conversion cannot truncate
@@ -367,29 +365,26 @@ func (r *Router) emitLegAttempt(opID uint64, o *searchOp, leg int) ([][]byte, er
 // short enough to recover a dropped frame within a couple of election cycles.
 const retransmitTimeout cluster.Tick = 50
 
-// Tick advances the Router's logical clock to now and retransmits every live
-// attempt that has gone unanswered for at least retransmitTimeout ticks
-// (DEFER-011). now is monotonic: it is the fabric's clock, which only advances.
-// A retransmit walks the SAME re-emission path a retryable response takes,
-// emitAttempt for a write and emitLegAttempt for a search leg, so it spends one
-// attempt from the op's budget and retires the op as exhausted on the last try,
-// exactly as a live response would; retransmitting is idempotent at the router
-// because the superseded attempt's request id is consumed, so at most one reply
-// ever resolves the op.
+// Tick advances the logical clock of the Router to now and sends again every
+// live attempt that has gone unanswered for at least retransmitTimeout ticks.
+// now only advances. A retransmission takes the same path as a retryable
+// response, emitAttempt for a write and emitLegAttempt for a search leg, so it
+// spends one attempt of the budget and retires the operation as exhausted on
+// the last one. The request id of the superseded attempt is consumed, so at
+// most one reply ever resolves the operation.
 //
-// The clock is the argument, never time.Now, so a seeded simulation feeds the
-// same ticks and replays the same retransmissions. To hold the determinism rule
-// that no emitting path ranges a map, the due attempts are gathered from
-// r.pending and sorted by request id, and only then does the loop emit, in the
-// attempts' own emission order.
+// The clock is the argument, never time.Now, so a seeded simulation replays
+// the same retransmissions. The attempts that are due are collected from
+// r.pending and sorted by request id before any is sent, so nothing depends
+// on the order of a map.
 func (r *Router) Tick(now cluster.Tick) ([][]byte, error) {
 	r.now = now
 	var out [][]byte
 
-	// Phase 1: retransmit due pending attempts. Gather first, emit second: ranging
-	// r.pending only collects the due request ids into a slice; the sorted slice
-	// below is what the emitting loop walks. With rotation on, retransmit also
-	// counts the timeout toward abandoning a silent target.
+	// First, send again the attempts that are due. Ranging r.pending only
+	// collects their request ids, and the loop that emits walks the
+	// sorted slice. With rotation on, a timeout also counts toward
+	// abandoning a silent target.
 	var due []uint64
 	for reqID, ref := range r.pending {
 		if now-ref.emittedAt >= r.retransmitTicks {
@@ -415,9 +410,9 @@ func (r *Router) Tick(now cluster.Tick) ([][]byte, error) {
 		out = append(out, frames...)
 	}
 
-	// Phase 2: re-probe parked operations whose paced hold has elapsed, so a peer
-	// keeps being reached while a mute leader's hint is suppressed. Inert unless
-	// rotation is on, so an idle tick with nothing due stays byte-for-byte a no-op.
+	// Then, probe the parked operations whose hold has elapsed, so a peer keeps
+	// being reached while the hint of a mute leader is suppressed. Without
+	// rotation this does nothing, and a tick with nothing due emits nothing.
 	if r.rotateOnTimeout {
 		frames, err := r.probeHeld(now)
 		if err != nil {
@@ -593,13 +588,10 @@ func (r *Router) HandleEnvelope(env cluster.Envelope) ([][]byte, error) {
 		return nil, fmt.Errorf("naylamp: router got an undecodable response: %w", err)
 	}
 
-	// DEFER-012: a response resolves an operation only when it comes from the
-	// exact node the live attempt was aimed at. A frame carrying our reqID but a
-	// From other than that target is a superseded replica answering late, after
-	// the op advanced to a new target; correlating it would let a stale node
-	// resolve the operation. Drop it and leave the attempt live for the real
-	// target's reply. A reply from the right target is untouched, so the check is
-	// purely additive.
+	// A response resolves an operation only when it comes from the node the
+	// live attempt was aimed at. A frame with our reqID from any other node is
+	// the late answer of a replica the operation has moved on from. It is
+	// dropped, and the attempt stays live for its real target.
 	if held, ok := r.pending[resp.ReqID]; ok && env.From != held.target {
 		return nil, nil
 	}

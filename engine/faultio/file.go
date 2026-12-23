@@ -35,12 +35,13 @@
 //     macOS, fsync(2) is not: it hands the bytes to the drive without asking it
 //     to flush its own cache. That is what F_FULLFSYNC is for, and it is why
 //     SyncFull exists in this package. The two halves are complementary and
-//     neither substitutes for the other: the injector proves the code USES the
-//     barrier, F_FULLFSYNC makes the barrier EXIST.
+//     neither substitutes for the other: the injector proves the code uses the
+//     barrier, F_FULLFSYNC makes the barrier exist.
 //  3. Directory metadata. Renames, removes and the directory's own fsync are
 //     not intercepted, and the model treats them as durable the instant they
 //     happen, which is optimistic. A missing directory fsync cannot be caught
-//     here; see DEFER-028 for the one this analysis found.
+//     here. One is known: openActiveSegment, in engine/persist, creates a
+//     segment without syncing its directory.
 //  4. Torn sectors, bit rot and partial page writes, which are already the job
 //     of the byte-sabotage tests in engine/persist.
 package faultio
@@ -89,16 +90,10 @@ const (
 	SyncFull
 )
 
-// fullSyncs counts the calls to FullSync this process has made. It is real
-// observability, since an operator can ask how many strong barriers were paid
-// for, and one atomic add against a barrier that costs milliseconds is not a
-// measurable price.
-//
-// It counts CALLS, not fcntls. FullSync increments it whatever its body does,
-// so a body rewritten as f.Sync() keeps the number moving, and a test that reads
-// this cannot tell the two apart. That is why the guard against a degraded body
-// is fullsync_darwin_test.go and not this counter. The distinction is written
-// here because a previous version of these comments got it wrong.
+// fullSyncs counts the calls to FullSync this process has made, so that an
+// operator can ask how many strong barriers were paid for. It counts calls and
+// not fcntls: a FullSync whose body called f.Sync() would still move the
+// number. The test that checks the body is in fullsync_darwin_test.go.
 var fullSyncs atomic.Uint64
 
 // FullSyncCount returns how many full barriers this process has issued through

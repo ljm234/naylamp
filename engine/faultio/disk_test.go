@@ -138,20 +138,10 @@ func TestDisk_LoseSuffixNeverEatsSyncedBytes(t *testing.T) {
 	}
 }
 
-// TestDisk_CrashVisitsFilesInSortedOrder is the guard for the sort in Crash,
-// and it asks the question directly instead of inferring it.
-//
-// The first version of this guard ran the same seed twice and demanded the same
-// bytes back, reasoning that Go's randomized map iteration would produce a
-// different order on one of the two runs. It usually does. A mutation run caught
-// it not doing so: with five files the two iterations coincided, the cuts
-// matched, and a Crash with no sort at all came out green. A guard that catches
-// its bug most of the time is a guard that reports a coin flip as a verdict.
-//
-// So the policy records the order it is called in, and the assertion is that
-// order. Remove the sort and this fails on the first run where the map hands
-// back anything but ascending paths, which is nearly every run, and it fails on
-// the reason rather than on a downstream symptom.
+// TestDisk_CrashVisitsFilesInSortedOrder is the guard for the sort in Crash.
+// The policy records the order it is called in, and the assertion is that
+// order. Comparing the bytes of two runs would not do: with few files, two
+// iterations of a map can coincide, and a Crash with no sort would pass.
 func TestDisk_CrashVisitsFilesInSortedOrder(t *testing.T) {
 	dir := t.TempDir()
 	d := NewDisk(SyncFsync)
@@ -414,14 +404,11 @@ func TestDisk_RenamedAwayFileIsNotAnError(t *testing.T) {
 	}
 }
 
-// TestDisk_FollowsAFileThroughARename is the guard for the hole an adversarial
-// review found and the reason the Disk stopped keying on paths.
-//
-// The tree replaces its hard state, its snapshots and its manifest by writing a
-// temp file, fsyncing it and renaming it into place. Keyed on the temp path, the
-// crash found nothing there and skipped the file, so those four writers were
-// laundered: deleting the fsync from raft.SaveHardState left every package
-// green, and that fsync is what stops a node from forgetting its vote.
+// TestDisk_FollowsAFileThroughARename checks that a file is found at crash time
+// after it was renamed. The hard state, the snapshots and the manifest are
+// replaced by writing a temporary file, syncing it and renaming it into place.
+// A Disk that went by the first name would skip them, and a missing fsync in
+// raft.SaveHardState would not show.
 func TestDisk_FollowsAFileThroughARename(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -464,10 +451,9 @@ func TestDisk_FollowsAFileThroughARename(t *testing.T) {
 	}
 }
 
-// TestDisk_CutPathsNamesOnlyWhatItCut is the guard for the accessor a cluster
-// arm leans on to say WHERE its fault landed. A reviewer moved the append one
-// block outward so every visited file reported as cut, and the whole suite
-// stayed green: that guard could no longer fail.
+// TestDisk_CutPathsNamesOnlyWhatItCut checks the accessor that tells a
+// cluster test where its fault landed. A file that was visited and not
+// cut must not be in it.
 func TestDisk_CutPathsNamesOnlyWhatItCut(t *testing.T) {
 	dir := t.TempDir()
 	clean := filepath.Join(dir, "aaa-fully-synced")
@@ -500,15 +486,13 @@ func TestDisk_CutPathsNamesOnlyWhatItCut(t *testing.T) {
 	}
 }
 
-// TestDisk_AFailedBarrierDoesNotMoveTheMark pins what diskFile.Sync's comment
-// promises and nothing checked. The false direction here is the dangerous one:
-// a mark that advances on a failed fsync would call unsynced bytes durable, on
-// exactly the EIO or ENOSPC the promise is about.
+// TestDisk_AFailedBarrierDoesNotMoveTheMark pins what the comment of
+// diskFile.Sync promises. A mark that advanced on a failed fsync would call
+// unsynced bytes durable, on exactly the EIO or ENOSPC the promise is about.
 //
-// It substitutes the Disk's barrier rather than breaking the descriptor, and the
-// first version did the opposite and was worthless for it. Closing the file out
-// from under the handle makes the Stat fail too, so Sync bailed one line later
-// than the line under test and the mutation that inverts the ordering survived.
+// It substitutes the Disk's barrier and does not break the descriptor. With the
+// file closed from under the handle the Stat fails too, and Sync returns before
+// it reaches the line under test.
 func TestDisk_AFailedBarrierDoesNotMoveTheMark(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "log")

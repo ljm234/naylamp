@@ -7,83 +7,40 @@ import (
 	"naylamp/engine/raft"
 )
 
-// This file defends the STRONG read claim of 3.5, and names which one on
-// purpose, because the choice decides what the seal above it may assert.
+// This file defends the strong claim about reads: a linearizable read is
+// answered only after a majority confirms its round. Read-your-writes, which
+// checkReadYourWrite in cluster_dst_test.go covers, is weaker. If
+// beginClientSearch (node.go) answered at once from the local index of the
+// leader, with no round and no applied >= R barrier, a client would still read
+// its own writes, because the state of that leader already has them, and the
+// seeded sweep would stay green.
 //
-// The two claims are not the same, and the three places that state them are
-// named rather than numbered, for the reason at the bottom of this comment.
-// The invariant scope note of Subphase 3.5 promises "linealizabilidad
-// read-your-writes"; the Validation Criteria and the Objective of that same
-// subphase promise the strong one, "linealizabilidad de ReadIndex contra el
-// log" and "toda lectura ReadIndex refleja un prefijo >= su indice". All three
-// are in NAYLAMP_PHASE_3.md. checkReadYourWrite in cluster_dst_test.go already
-// carries the scope note, and carries it honestly: it reads the client's own
-// write back the instant that write acked. What it cannot carry is the
-// Validation Criteria, and the reason
-// is structural rather than a matter of degree. Replace beginClientSearch
-// (node.go) with an immediate answer out of the leader's local index, with no
-// majority confirmation round, no applied >= R barrier and no parking, and
-// read-your-writes still holds by construction, because the leader's own state
-// already contains the write that same client just made. The seeded sweep stays
-// green over 60 seeds, 118 reads checked. The strong claim is broken and nothing
-// turns red. That gap is what this file closes.
+// The property: a leader that cannot confirm a majority serves no read. A
+// leader cannot tell from its own state whether it has been deposed. Only the
+// answers of a majority can say so.
 //
-// WHY BY NAME AND NOT BY LINE NUMBER, corrected on 17 August 2026. This comment
-// cited NAYLAMP_PHASE_3.md by line, and four of its five anchors had the
-// document name elided down to a bare ":415", which resolves to nothing at all.
-// That document LIVES OUTSIDE THIS REPOSITORY, in the workspace directory
-// beside it, so a clone does not carry it and a line number gives a reader with
-// a fresh checkout no way to look anything up. Anyone who cannot find the names
-// above is missing the workspace and not reading a broken reference. The rule,
-// with the rest of its reasoning, is in the hard rule of DEFER-035.
+// How long that can last: raft.DefaultOptions leaves CheckQuorum off and
+// OpenNode turns it on for every node, so an isolated leader demotes itself.
+// That takes up to 3 x ElectionTicks = 30 ticks from the cut. Tick reads
+// quorumActive() before sweepActive(), so the window in which the cut falls
+// still counts the heartbeats from before it, and then checkQuorumWindows whole
+// windows have to pass without a majority.
 //
-// The property, stated so it can fail: A LEADER THAT CANNOT CONFIRM A MAJORITY
-// MUST SERVE NO READ. The round is not a formality. At the instant it is asked
-// for a read, a leader cannot tell from local state alone whether it has already
-// been deposed; only a majority answering the round can tell it. Serving before
-// that answer is what makes a read non-linearizable, whatever the served bytes
-// happen to be.
+// The scenario asks for a read inside that time, while the node still
+// reports RoleLeader and no peer can be reached, and then runs well past
+// the demotion. A correct node never answers that request with a result:
+// the round gets no answers, the search stays parked, and the demotion
+// ends it with StatusNotLeader. A node that read its local state would
+// answer StatusOK at once.
 //
-// How long that window lasts here, stated exactly, because an earlier draft of
-// this file assumed otherwise and passed for the wrong reason.
-// raft.DefaultOptions leaves CheckQuorum off (raft.go:72-75), but OpenNode turns
-// it ON for every node (node.go:183), so an isolated leader is never stranded
-// believing it leads: it demotes itself once checkQuorumWindows windows pass with
-// no majority answering.
+// The seeded sweep does not reach this case, because it sends no reads to
+// a shard with a fault. That is right there, and it is why this scenario
+// has a driver of its own.
 //
-// The bound from the cut is 30 ticks, and NOT the 2 x ElectionTicks = 20 that the
-// window count alone suggests. The extra window is deliberate rather than slack.
-// Tick reads quorumActive() BEFORE sweepActive() (raft.go:377-378), so the window
-// straddling the cut is still scored against the active set the pre-cut
-// heartbeats filled, and it resets failedWindows instead of counting against it;
-// that ordering is what keeps a healthy leader from being misread as quorumless
-// on the first tick of a window. The cost is the remainder of the straddling
-// window plus two full ones, so 3 x ElectionTicks. Measured on this scenario,
-// tick by tick from the cut: still leader through 29, follower at 30.
-//
-// The window is therefore BOUNDED, which is a property of this system worth
-// stating plainly, and it is not empty, which is what matters here. The scenario
-// issues its read inside that window,
-// with the node still reporting RoleLeader and every peer already unreachable,
-// then drives far past the demotion. A correct node answers nothing for that
-// request, ever: the round dies on the cut, the search stays parked, and the
-// demotion flushes it as StatusNotLeader. A node that answers from local state
-// answers StatusOK on the first pass.
-//
-// Why the sweep cannot host this. runClusterSeed guards every read probe with
-// shardImpaired and sends no writes to an impaired shard, so the one window in
-// which a shard's leader is cut off from its own followers is the window the
-// sweep declines to probe. That guard is correct for what the sweep is, since an
-// unimpaired-shard read that does not complete asserts nothing. It also means no
-// strengthening of the sweep reaches this state, so the state gets its own
-// scenario, driven frame by frame.
-//
-// The non-vacuity witness, which carries more weight than usual because the
-// primary assertion is that something does NOT happen. A read path that answered
-// nothing ever would pass it for entirely the wrong reason. So the majority side
-// goes on committing while the isolated node refuses, and after the heal the same
-// query over the same client wire must come back OK and reflect BOTH records.
-// Only then is the refusal a refusal rather than a dead path.
+// The main assertion is that something does not happen, so the test also
+// shows that the read path works. The majority goes on committing while the
+// isolated node refuses, and after the heal the same query has to come back
+// OK and reflect both records.
 
 // The two record ids. staleReadSeedID lands before the cut and reaches every
 // replica. staleReadFreshID is committed by the majority while the old leader is
@@ -102,7 +59,7 @@ const staleReadDemotionBound = 60
 
 // staleReadNet drives three nodes by hand over a set of directed edges the test
 // owns. It is a node-level driver rather than a SimNet-and-router one because the
-// property under test is what ONE NAMED node does when it cannot reach a
+// property under test is what one named node does when it cannot reach a
 // majority: a router that redirected the client to a reachable leader would
 // answer correctly and hide the node whose behavior is in question.
 type staleReadNet struct {
@@ -191,7 +148,7 @@ func (d *staleReadNet) okSearch(reqID uint64) (ClientResponse, bool) {
 	return ClientResponse{}, false
 }
 
-// respFor returns the first response of ANY status siphoned for reqID. It is how
+// respFor returns the first response of any status siphoned for reqID. It is how
 // the bounded-refusal check tells a request that was answered and told to retry
 // from one that was left hanging.
 func (d *staleReadNet) respFor(reqID uint64) (ClientResponse, bool) {
@@ -234,8 +191,8 @@ func (d *staleReadNet) holds(node cluster.NodeID, id uint64) bool {
 }
 
 func TestClusterDST_IsolatedLeaderServesNoRead(t *testing.T) {
-	// seed is a runtime var so the per-node mix wraps mod 2^64 exactly as the
-	// sealed sweep's does; a const would overflow at compile time.
+	// seed is a runtime var so the per-node mix wraps mod 2^64, as in the
+	// seeded sweep; a const would overflow at compile time.
 	var seed uint64 = 0x5A1EDEAD
 	ids := []cluster.NodeID{1, 2, 3}
 	cfg := cluster.Config{Nodes: []cluster.NodeAddr{{ID: 1}, {ID: 2}, {ID: 3}}}
@@ -308,7 +265,7 @@ func TestClusterDST_IsolatedLeaderServesNoRead(t *testing.T) {
 	if got, ok := d.okSearch(isolatedReqID); ok {
 		t.Fatalf("node %d answered a client search StatusOK on the first pass while cut off from every peer: no majority can have confirmed the read, so the answer is not linearizable. neighbors=%+v", oldLeader, got.Neighbors)
 	}
-	// The silence has to be a refusal to COMPLETE, not a refusal to start, or it
+	// The silence has to be a refusal to complete, not a refusal to start, or it
 	// says nothing about quorum. A search rejected before any round exists, on a
 	// dimension mismatch or a k of zero, answers StatusInvalidArgument and stamps
 	// no append, and would satisfy the check above for a reason that has nothing to
@@ -317,15 +274,11 @@ func TestClusterDST_IsolatedLeaderServesNoRead(t *testing.T) {
 		t.Fatalf("node %d emitted no append stamped with a read context, so its search never opened a confirmation round and the silence above is not about quorum (%d frames out)", oldLeader, len(out))
 	}
 
-	// The refusal must also be BOUNDED, which is a SEPARATE property from the
-	// refusal itself and needs its own assertion: a node that simply never answers
-	// anything also serves no read, and would satisfy every check above while
-	// leaving the client hung forever. What bounds it is CheckQuorum, turned on at
-	// node.go:183, and nothing else in this tree pins that line. Flipping it to
-	// false leaves the whole suite green, this test included, with the isolated
-	// node holding office for the full budget and the client never answered. So the
-	// two facts the header works out are asserted here rather than only narrated:
-	// the node leaves office, and the parked request comes back answered.
+	// The refusal must also end, which is another property. A node that never
+	// answers anything serves no read either and would pass the checks above,
+	// while the client waits forever. What ends it is CheckQuorum, which
+	// OpenNode turns on. So the test asserts that the node leaves office and
+	// that the parked request is answered.
 	demoteTick, answerTick := -1, -1
 	for tick := 1; tick <= staleReadDemotionBound; tick++ {
 		d.advance(1)
@@ -379,19 +332,17 @@ func TestClusterDST_IsolatedLeaderServesNoRead(t *testing.T) {
 	}
 
 	// (5) Non-vacuity. Heal, then require the same query over the same client wire
-	// to come back OK and to reflect BOTH records. A read path broken toward
+	// to come back OK and to reflect both records. A read path broken toward
 	// refusing too much, one that answers nothing on any path, passes (3) and
 	// fails here, which is why this arm runs.
 	d.healAll()
 	d.advance(400)
 
-	// The heal has to DO something, or this arm would pass with the cut still in
-	// place and would not be about healing at all: the query below goes to
-	// whichever node leads, which is always a majority node whose round closes
-	// with its one uncut peer. Deleting the heal outright used to leave this arm
-	// green. The observable consequence that only a heal can produce is the ex
-	// leader catching up on the record it was cut off from, so that is what is
-	// required here.
+	// The heal has to do something, or this arm would pass with the cut still
+	// in place: the query below goes to whichever node leads, which is always a
+	// majority node whose round closes with its one uncut peer. What only a
+	// heal can produce is the old leader catching up on the record it was cut
+	// off from, so that is what is required here.
 	if !d.holds(oldLeader, staleReadFreshID) {
 		t.Fatalf("node %d did not catch up on record %d after the heal, so the heal changed nothing this arm can see", oldLeader, staleReadFreshID)
 	}

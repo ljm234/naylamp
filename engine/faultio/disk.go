@@ -16,42 +16,31 @@ import (
 var ErrPowerLost = errors.New("faultio: the simulated machine lost power")
 
 // Disk is a fault-injecting stand-in for the file system underneath a durable
-// write path. It is a TEST INSTRUMENT: nothing in production opens one.
+// write path. It is a test instrument: nothing in production opens one.
 //
-// It writes through. Every Write reaches the real file immediately, exactly as
-// a write(2) reaches the page cache, so a concurrent reader sees what it would
-// see in production and no behavior diverges. What the Disk adds is a single
-// number per file, the size at the last Sync that returned, which is the fsync
-// boundary itself. Crash cuts each file back into the region past that number.
+// It writes through. Every Write reaches the real file immediately, exactly
+// as a write(2) reaches the page cache, so a concurrent reader sees what it
+// would see in production. What the Disk adds is a single number per file,
+// the size at the last Sync that returned, which is the fsync boundary
+// itself. Crash cuts each file back into the region past that number. The
+// number comes from Stat and not from counting the bytes on the way, which
+// could be counted wrong.
 //
-// The number comes from Stat rather than from counting bytes on the way past.
-// Counting would work and would also introduce a class of accounting bug that
-// an instrument meant to adjudicate durability cannot afford.
-//
-// FILES ARE FOLLOWED BY IDENTITY, NOT BY NAME, and that is not a refinement.
-// An earlier version keyed everything on the path it was opened under, and an
-// adversarial review showed what that costs: the tree replaces its hard state,
-// its snapshots and its manifest by writing a temp file, fsyncing it and
-// renaming it into place, so at crash time the tracked name is gone and the
-// bytes are living under a name the Disk never heard of. It skipped them. The
-// consequence was measured, not reasoned: deleting the fsync from
-// raft.SaveHardState left every package green, and that fsync is what stops a
-// node from forgetting its vote and voting twice in one term. Following
-// os.SameFile instead means a renamed file is found where it now lives and cut
-// there, so the atomic-replace path is inside the model rather than laundered
-// by it.
+// Files are followed by identity (os.SameFile) and not by name. The hard state,
+// the snapshots and the manifest are replaced by writing a temporary file,
+// syncing it and renaming it into place, so at crash time the name a file was
+// opened under is gone. A Disk that went by names would skip those files, and a
+// missing fsync in raft.SaveHardState would not show.
 type Disk struct {
 	mu      sync.Mutex
 	mode    SyncMode
 	tracked []*trackedFile
 	handles []*diskFile
 	crashed bool
-	// barrier is how a Sync reaches the medium. The mode picks it, and it is a
-	// field rather than a branch inside Sync for one reason: a barrier that
-	// FAILS must leave the durable mark where it was, and no ordinary file on
-	// this machine can be made to fail its fsync while still answering Stat, so
-	// without a seam that property was documented and unprovable. A reviewer
-	// inverted the ordering and nothing went red.
+	// barrier is how a Sync reaches the medium, and the mode picks it. It is a
+	// field so that a test can give one that fails. A barrier that fails must
+	// leave the durable mark where it was, and no ordinary file can be made to
+	// fail its fsync while it still answers Stat.
 	barrier func(*os.File) error
 
 	// armed counts writes remaining before an armed crash fires; zero means no
@@ -138,14 +127,10 @@ func (d *Disk) CutPaths() []string {
 // ArmCrashAfter cuts the power once the given number of further writes have
 // landed, rather than waiting for the caller to ask.
 //
-// This is the case worth testing, and the reason is that an engine which fsyncs
-// before it acknowledges has NOTHING unsynced while it sits still: by the time
-// an append returns, its bytes are already past the barrier. Crash it at rest
-// and the injector removes nothing, so the green says only that the instrument
-// did no damage. Cut the power between a record reaching the page cache and its
-// fsync, which is the window an armed crash lands in, and there is real
-// unsynced data on the floor: a half-written record the caller was never
-// acknowledged for. Surviving that is the claim worth making.
+// An engine that syncs before it acknowledges has nothing unsynced while it is
+// at rest, so a crash there removes nothing and proves nothing. An armed crash
+// lands between a record reaching the page cache and its fsync, where there is
+// unsynced data: a record that was never acknowledged.
 //
 // The write that trips the crash still succeeds and reports its bytes, because
 // it did reach the page cache. What fails is everything after it, starting with
@@ -184,18 +169,11 @@ func (d *Disk) open(path string, flag int, perm os.FileMode) (File, error) {
 		tf = &trackedFile{info: fi, dir: filepath.Dir(path), path: path, durable: fi.Size()}
 		d.tracked = append(d.tracked, tf)
 	} else {
-		// Reopening a file the Disk already knows. Its durable mark carries over
-		// untouched: identity is what decides that, so what an earlier handle
-		// never made durable does not become durable by being reopened, and the
-		// mark needs no adjusting here.
-		//
-		// It used to be clamped down when the file had shrunk. A mutation run
-		// showed that clamp could not change an outcome, because crashLocked
-		// clamps against the size it reads at crash time anyway, which is the
-		// only size that decides anything. Two clamps for one invariant, and
-		// only one of them reachable. The redundant one is gone by the same rule
-		// that removed the O_TRUNC branch: what no test can defend does not stay
-		// in an instrument that adjudicates durability.
+		// Reopening a file the Disk already knows. Its durable mark carries
+		// over untouched, because identity decides it: what an earlier handle
+		// never made durable does not become durable by being reopened.
+		// crashLocked clamps the mark against the size it reads at crash time,
+		// so a file that shrank needs no adjusting here.
 		tf.path, tf.dir = path, filepath.Dir(path)
 	}
 
@@ -246,8 +224,8 @@ func (tf *trackedFile) resolve() (string, os.FileInfo, bool) {
 // randomizes map iteration.
 //
 // A file that has been unlinked by now is skipped: a checkpoint reclaiming a
-// covered segment leaves nothing to cut. A file that was RENAMED is not skipped,
-// which it used to be. It is found under its new name and cut there.
+// covered segment leaves nothing to cut. A file that was renamed is found under
+// its new name and cut there.
 //
 // The policy is called with the Disk's lock held, so a policy that calls back
 // into the Disk deadlocks. See CutPolicy.
@@ -322,11 +300,9 @@ func (d *Disk) crashLocked(cut CutPolicy) error {
 // everything at or under durable was fsynced. Losing it would model a
 // filesystem that eats acknowledged data, and that is a different claim.
 //
-// IT MUST NOT TOUCH THE DISK. Crash holds the Disk's lock while it calls the
-// policy, and that lock is not reentrant, so a policy that calls Crashed,
-// Writes, BytesCut or anything on a file it was handed will hang rather than
-// fail. Recording what it was called with is fine and is what the ordering
-// guard does; asking the Disk anything is not.
+// A policy must not use the Disk. Crash holds the lock of the Disk while it
+// calls the policy, and that lock is not reentrant, so a call to Crashed,
+// Writes, BytesCut or to one of its files would hang.
 type CutPolicy func(path string, durable, size int64) int64
 
 // LoseAllUnsynced cuts every file back to its last fsync. This is the harshest

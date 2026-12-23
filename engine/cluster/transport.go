@@ -6,7 +6,7 @@ package cluster
 type Tick uint64
 
 // Clock exposes the current logical tick. The simulator advances a ManualClock
-// explicitly; the real runtime (3.3) adapts wall time into ticks at its edge,
+// explicitly; the real runtime adapts wall time into ticks at its edge,
 // keeping the core pure.
 type Clock interface {
 	Now() Tick

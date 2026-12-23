@@ -43,7 +43,7 @@ func TestStorage_HardStateRoundTripAndFatalCorruption(t *testing.T) {
 	if err := s2.Close(); err != nil {
 		t.Fatalf("close2: %v", err)
 	}
-	// Corrupt one byte: opening must FAIL, never default to zero (a node
+	// Corrupt one byte: opening must fail, never default to zero (a node
 	// that forgets its vote can vote twice).
 	path := filepath.Join(dir, hardStateFile)
 	raw, err := os.ReadFile(path) //nolint:gosec // test-controlled path
@@ -271,7 +271,7 @@ func TestStorage_SnapshotRoundTripAndFatalCorruption(t *testing.T) {
 	if err := s2.Close(); err != nil {
 		t.Fatalf("close2: %v", err)
 	}
-	// Corrupt one byte: opening must FAIL, never silently drop the snapshot.
+	// Corrupt one byte: opening must fail, never silently drop the snapshot.
 	path := filepath.Join(dir, snapshotFile)
 	raw, err := os.ReadFile(path) //nolint:gosec // test-controlled path
 	if err != nil {
@@ -299,7 +299,7 @@ func TestStorage_CrashBetweenSnapshotAndCompactIsTolerated(t *testing.T) {
 	if err := s.SaveSnapshot(Snapshot{Index: 7, Term: 1, Data: []byte("st")}); err != nil {
 		t.Fatalf("save snapshot: %v", err)
 	}
-	// Crash HERE: no CompactThrough. The covered entries are still on disk.
+	// Crash here: no CompactThrough. The covered entries are still on disk.
 	if err := s.Close(); err != nil {
 		t.Fatalf("close: %v", err)
 	}

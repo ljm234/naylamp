@@ -9,7 +9,7 @@ import (
 )
 
 // buildCollection returns a real collection driven through the public API, with
-// ids 1..n upserted. The tests below diverge the ORACLE from it rather than
+// ids 1..n upserted. The tests below diverge the oracle from it rather than
 // mutating the engine, so everything here runs on an untouched engine and on
 // every push.
 func buildCollection(t *testing.T, n uint64) *naylamp.Collection {
@@ -37,7 +37,7 @@ func vectorFor(id uint64) []float32 {
 // defender of the whole point of the second invariant. The oracle expects ten
 // ids and the index holds ten ids, so the cardinals agree and the count check
 // passes; but one id on each side is different, which is the compensated pair a
-// count can never see. It also pins the ORDER: the failure has to be reported as
+// count can never see. It also pins the order: the failure has to be reported as
 // a set mismatch, not as unreachability, even though id 99 is unreachable too.
 func TestCheckInvariants_CompensatedPairSurvivesTheCountAndDiesOnTheSet(t *testing.T) {
 	col := buildCollection(t, 10)
@@ -68,12 +68,10 @@ func TestCheckInvariants_CompensatedPairSurvivesTheCountAndDiesOnTheSet(t *testi
 	if !strings.Contains(msg, "the oracle expects 1 ids the index does not hold ([99])") {
 		t.Errorf("message does not name the missing id 99: %q", msg)
 	}
-	// The verdict this one must not be confused with: it is what would be
-	// reported if the set check ran after reachability, and the gate splits its
-	// verdicts by exactly these strings. There is no guard against the count
-	// verdict here because there could not be one: the setup above fails the test
-	// unless the two cardinals already agree, so invariant 1 cannot fire. What
-	// pins invariant 1 is TestCheckInvariants_ShortOracleIsACountFailure below.
+	// This is what would be reported if the set check ran after reachability.
+	// There is no check against the count verdict, because the setup above
+	// fails the test unless the two counts already agree, so invariant 1 cannot
+	// fire. TestCheckInvariants_ShortOracleIsACountFailure pins that one.
 	if strings.Contains(msg, "expected as closest match") || strings.Contains(msg, "query returned nothing") {
 		t.Errorf("a set failure was reported as unreachability: %q", msg)
 	}
@@ -94,13 +92,10 @@ func TestCheckInvariants_GreenWhenTheOracleAgrees(t *testing.T) {
 	}
 }
 
-// TestCheckInvariants_ShortOracleIsACountFailure is the positive defender of
-// invariant 1, and it was missing: with it gone, deleting the count check
-// outright left every other test in this file green, so the rule that the count
-// and the set each keep a red arm of their own was held up by an instrument that
-// only exists on a mutation copy. Here the oracle is simply one id short, which
-// breaks the cardinal and the set at once, and the assertion is that the count
-// is what reports it. That also pins the 1-before-2 order for this shape.
+// TestCheckInvariants_ShortOracleIsACountFailure makes invariant 1 fail. The
+// oracle is one id short, which breaks the count and the set at once, and the
+// assertion is that the count is what reports it. That also pins that invariant
+// 1 runs before invariant 2.
 func TestCheckInvariants_ShortOracleIsACountFailure(t *testing.T) {
 	col := buildCollection(t, 10)
 
@@ -118,13 +113,11 @@ func TestCheckInvariants_ShortOracleIsACountFailure(t *testing.T) {
 	}
 }
 
-// TestCheckInvariants_MissingIdIsAttributedToTheSetAndNotToReachability covers
-// the direction DEFER-049 files as already covered, in NAYLAMP_DEFERRED_BACKLOG.md,
-// which is not in this repository. It is: an id the oracle expects
-// and the index does not hold cannot come back as its own nearest neighbor, so
-// invariant 3 would catch it. What it would NOT do is say what broke, and that
-// is what this pins. The counts are made to agree so the first invariant stays
-// out of the way.
+// TestCheckInvariants_MissingIdIsAttributedToTheSetAndNotToReachability
+// covers an id the oracle expects and the index does not hold. It cannot come
+// back as its own nearest neighbor, so invariant 3 would catch it too, but
+// would not say what broke. The counts are made to agree so that the first
+// invariant stays out of the way.
 func TestCheckInvariants_MissingIdIsAttributedToTheSetAndNotToReachability(t *testing.T) {
 	col := buildCollection(t, 5)
 
@@ -188,10 +181,10 @@ func TestCompareIDSets(t *testing.T) {
 			want:   "index set mismatch: the index holds 0 ids the oracle does not expect ([]), the oracle expects 2 ids the index does not hold ([1 2])",
 		},
 		{
-			// A repeated id is one id. Neither caller can produce one today,
-			// since both sides come from map keys, but the counts in the message
-			// are meant to be set sizes and this is the input class that would
-			// turn them into occurrence tallies.
+			// A repeated id is one id. Neither caller can produce one,
+			// since both sides come from map keys, but the counts in the
+			// message are meant to be set sizes, and a repeated id would
+			// turn them into tallies.
 			name:   "a repeated id counts once on either side",
 			index:  []uint64{4, 4, 4, 7},
 			oracle: []uint64{7, 9, 9},

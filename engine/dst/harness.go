@@ -51,16 +51,10 @@ func (o *oracle) count() int {
 	return len(o.vectors)
 }
 
-// ids returns all ids the oracle currently holds, in ascending order.
-//
-// The order is sorted and not the map's, because a caller that stops at the
-// FIRST id it finds wrong turns the map's traversal into part of the message.
-// checkReachability does exactly that, so a state with two ids violating at
-// once stayed reproducible in its FAILURE and not in its TEXT, which is what
-// TestDST_Reproducible compares. Measured on one state of 40 ids with four
-// sharing a vector, 200 calls in a single process: thirty distinct messages
-// unsorted, one sorted. The cost is a single pass over ids the caller is about
-// to walk anyway.
+// ids returns all ids the oracle currently holds, in ascending order. A caller
+// that stops at the first id it finds wrong, as checkReachability does, puts
+// that id in its message, and with the order of a map the message would change
+// from run to run. TestDST_Reproducible compares those messages.
 func (o *oracle) ids() []uint64 {
 	out := make([]uint64, 0, len(o.vectors))
 	for id := range o.vectors {

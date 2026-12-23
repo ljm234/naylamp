@@ -38,10 +38,10 @@ func makeQueries(q, dim int, seed uint64) [][]float32 {
 	return queries
 }
 
-// TestDB_RecoversAfterReopen is the core durability test for Phase 2: data
-// written to a DB survives closing and reopening. It inserts vectors, records
-// query answers, closes the DB, reopens it (triggering recovery from the WAL),
-// and verifies the recovered DB answers identically and reports the same size.
+// TestDB_RecoversAfterReopen checks that data written to a DB survives closing
+// and reopening. It inserts vectors, records query answers, closes the DB,
+// reopens it (triggering recovery from the WAL), and verifies the recovered DB
+// answers identically and reports the same size.
 func TestDB_RecoversAfterReopen(t *testing.T) {
 	const (
 		n    = 800

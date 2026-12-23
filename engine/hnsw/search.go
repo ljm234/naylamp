@@ -13,7 +13,7 @@ type candidate struct {
 	dist float32
 }
 
-// minHeap is a priority queue that pops the SMALLEST distance first. We use it
+// minHeap is a priority queue that pops the smallest distance first. We use it
 // for the frontier of nodes to explore: always expand the closest one next.
 type minHeap []candidate
 
@@ -29,7 +29,7 @@ func (h *minHeap) Pop() any {
 	return item
 }
 
-// maxHeap pops the LARGEST distance first. We use it to hold the best results
+// maxHeap pops the largest distance first. We use it to hold the best results
 // found so far: when it is full and we find something closer, we drop the
 // current farthest (the top of this heap).
 type maxHeap []candidate

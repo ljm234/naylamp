@@ -25,11 +25,9 @@ func sendVia(t *testing.T, tr cluster.Transport, frames [][]byte) {
 func TestRouter_LeaderFailoverMidQuery(t *testing.T) {
 	ids := []cluster.NodeID{1, 2, 3}
 	cfg := cluster.Config{Nodes: []cluster.NodeAddr{{ID: 1}, {ID: 2}, {ID: 3}}}
-	// A lossless, duplication-free fabric with a fixed one-tick latency, seeded.
-	// Client traffic has no retransmission of its own yet; the timeouts arrive
-	// in a later piece with the fabric's clock. This test isolates the failover
-	// property, and the client path's tolerance to loss will be exercised once
-	// the mechanism that pays for it exists.
+	// A lossless, duplication-free fabric with a fixed one-tick latency,
+	// seeded. This test is about the failover. Nothing here ticks the router,
+	// so a lost message would not be sent again.
 	net := cluster.NewSimNet(314, cluster.SimConfig{MinLatency: 1, MaxLatency: 1})
 	defer net.Close()
 

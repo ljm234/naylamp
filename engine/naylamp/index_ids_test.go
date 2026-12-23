@@ -6,25 +6,14 @@ import (
 	"naylamp/engine/vector"
 )
 
-// These are the defenders of Collection.IndexIDs, and the first one exists
-// because nothing else in the tree can fail if that accessor is wired to the
-// wrong object. A Collection writes every id to the store and to the index
-// together and deletes it from both together, so through the public API the two
-// hold the same set at all times: an IndexIDs that enumerated the store would
-// return the right answer for every sequence a caller can produce, and the
-// deterministic simulation would pass its whole seed budget with the accessor
-// pointed at the store while clause (i) of the central property of Phase 1
-// speaks about the index. Measured, not assumed: with the accessor reading the
-// store AND the mutation that leaves ghosts in the index applied on top, so
-// that the red row for that class should have fired, all 1000 seeds pass in
-// 215.21s. The clause is stated in NAYLAMP_PHASE_1.md and the row is archived
-// in NAYLAMP_D1_REDARM_2026-08-18, neither of them in this repository: they
-// live in the workspace directory above it.
+// These tests defend Collection.IndexIDs. A Collection writes every id to the
+// store and to the index together and deletes it from both together, so through
+// the public API the two hold the same set at all times. An IndexIDs that read
+// the store would give the right answer for every sequence a caller can
+// produce, and the deterministic simulation would pass all its seeds.
 //
-// So the two halves are driven apart here on purpose, through the unexported
-// fields, which is what a test in this package can reach and a test outside it
-// cannot. It is not a mutation of the engine and it is not a red arm: it runs
-// on every push.
+// So the two are driven apart here through the unexported fields, which a test
+// in this package can reach.
 
 // TestCollection_IndexIDsReadsTheIndexNotTheStore drives the store and the index
 // apart in both directions and asserts which object each method follows. The
@@ -47,7 +36,7 @@ func TestCollection_IndexIDsReadsTheIndexNotTheStore(t *testing.T) {
 		t.Fatalf("Len after five upserts = %d, want 5", col.Len())
 	}
 
-	// Direction one: drop id 3 from the STORE only. The index keeps its node,
+	// Direction one: drop id 3 from the store only. The index keeps its node,
 	// so an accessor that reads the index still reports 3 and one that reads
 	// the store no longer does.
 	if err := col.store.Delete(3); err != nil {
@@ -60,7 +49,7 @@ func TestCollection_IndexIDsReadsTheIndexNotTheStore(t *testing.T) {
 		t.Fatalf("Len after dropping id 3 from the store = %d, want 4", col.Len())
 	}
 
-	// Direction two: drop id 4 from the INDEX only. The store keeps its vector,
+	// Direction two: drop id 4 from the index only. The store keeps its vector,
 	// so its count does not move and the index's set does.
 	col.index.Delete(4)
 	if got, want := col.IndexIDs(), []uint64{1, 2, 3, 5}; !sameIDs(got, want) {

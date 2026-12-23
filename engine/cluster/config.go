@@ -25,9 +25,8 @@ type NodeAddr struct {
 	Addr string
 }
 
-// Config is the static cluster membership for Phase 3: the full list of nodes.
-// Dynamic membership changes are layered on top later (single-server changes
-// in 3.3); the substrate only needs to know who exists and how to reach them.
+// Config is the static cluster membership: the full list of nodes. It says who
+// exists and how to reach them, and it does not change while a cluster runs.
 type Config struct {
 	Nodes []NodeAddr
 }

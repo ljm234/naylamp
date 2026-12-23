@@ -7,9 +7,8 @@ import "io"
 // the WAL, snapshots and the manifest; the cluster layer reuses the same
 // framing for its wire messages, so every byte that crosses the network
 // carries the same integrity guarantees as every byte that touches disk. The
-// wrappers are additive: nothing in the sealed persistence paths changes.
-// The block type registry below is the single authority for cross-package
-// types, so two packages can never collide on a number.
+// block type registry below is the single authority for cross-package types, so
+// two packages can never collide on a number.
 
 // BlockClusterMessage frames a cluster wire message. It extends the block
 // type registry defined in format.go.

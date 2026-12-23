@@ -18,9 +18,9 @@ import (
 // drive them apart on purpose and each says why where it does it: the multi-shard
 // probe test, which needs both muted leaders to hold office, and the targeting
 // grid and the aim-placement measurement, which need the client's target to stop
-// moving on a timeout. The harness brings its own pump that ticks the RouterHost,
-// exactly as the router's silent-target retransmit test does, so the sealed
-// 500-seed sweep in cluster_dst_test.go stays untouched.
+// moving on a timeout. The harness has its own pump that ticks the
+// RouterHost, as the silent-target test does, so the seeded sweep in
+// cluster_dst_test.go does not change.
 
 // reachParams are the tunable knobs of the recovery. windows is the leader-side
 // hysteresis H; rotateK is the router's consecutive-timeout threshold K before it
@@ -48,7 +48,7 @@ func defaultReachParams() reachParams {
 // suppression. A deployment gets both or neither, and the option comments in the
 // node and the router say so, because the signal alone deadlocks the recovery and
 // the rotation alone reopens the redirect bounce. featureOn and featureOff are
-// those two configurations. A mismatched pair is NOT a supported deployment; it is
+// those two configurations. A mismatched pair is not a supported deployment; it is
 // an isolation instrument. The pairing the grid uses, signal on and rotation off,
 // stops a timeout from moving the client's target, though a redirect the client
 // can still hear moves it anyway, so it pins the aim only where no answer reaches
@@ -148,13 +148,12 @@ const (
 	// is the deadlock the hint suppression was built for, not a client that nobody
 	// can reach.
 	muteLeaderBothWays
-	// muteEveryNodeAnswersOnly drops every node's answers to the client while the
-	// client keeps sending. It is the regime the availability study named as the
-	// one where a step-down is pure loss: no node can complete a request, so a
-	// leader that steps down hands the client to a successor that is equally
-	// unable to serve it, and every OTHER client pays for the churn. Because the
-	// client still gets through, every node keeps framing answers it cannot
-	// deliver, so this is NOT the same fault as cutting the client off entirely.
+	// muteEveryNodeAnswersOnly drops the answers of every node to the client
+	// while the client keeps sending. No node can complete a request, so a
+	// step-down gains nothing: the next leader cannot serve that client either,
+	// and the other clients pay for the change. It is not the same as cutting
+	// the client off, because every node still receives requests and frames
+	// answers it cannot deliver.
 	muteEveryNodeAnswersOnly
 	// muteEveryNodeBothWays isolates the client from every node in both
 	// directions, so nothing it sends arrives and nothing sent to it lands.
@@ -215,7 +214,7 @@ const naturalOrder = -1
 // group in configuration order. It elects a leader, drops the client edges the
 // scope names, issues one client write and re-issues a fresh one whenever the
 // current attempt exhausts, and measures whether the leader ceded at its own term
-// and whether the client was served WITHOUT any edge being healed. It then heals
+// and whether the client was served without any edge being healed. It then heals
 // and reconverges, asserting the durability and equality invariants, so safety is
 // checked whatever the cede decision was.
 func runReachRecovery(t *testing.T, seed uint64, p reachParams, mute muteScope, layers reachLayers, budget int) reachOutcome {
@@ -434,11 +433,11 @@ func TestClusterDST_HealthyLeaderNeverCedesByReach(t *testing.T) {
 	}
 }
 
-// TestClusterDST_MuteLeaderCedesAndRecovers cuts ONE node off from the client in
+// TestClusterDST_MuteLeaderCedesAndRecovers cuts one node off from the client in
 // both directions and leaves every peer's client edge intact, so the client is
 // still reachable by a node other than the leader. The leader cedes at its own
 // term, a peer takes over, and the client's write is served by the new leader
-// WITHOUT the edge being healed, with the client-edge drops counted apart from any
+// without the edge being healed, with the client-edge drops counted apart from any
 // peer partition. This is the arm the hint suppression was built for. It is not a
 // client that no node can reach; that case is measured separately below.
 func TestClusterDST_MuteLeaderCedesAndRecovers(t *testing.T) {
@@ -492,15 +491,13 @@ func TestClusterDST_MuteLeaderAnswersOnlyIsMeasured(t *testing.T) {
 	}
 }
 
-// TestClusterDST_ServiceHealthSeeded sweeps the one-node-cut-off recovery across
-// many seeds with the signal ON and OFF. With it on, every seed cedes at term and
-// the client is served without a heal; with it off, the leader holds and the mute
-// is never recovered, the pre-signal status quo, which is what proves the option
-// gates the whole behavior. NAYLAMP_REACH_SEEDS overrides the count for the seal
-// gate. Every seed logs its own cede and serve rounds, so the tail of the
-// distribution is read off a saved run instead of a remembered one, and the two
-// arms carry unequal budgets by design: the on arm must be given room for the slow
-// tail, while the off arm only has to show the leader holding.
+// TestClusterDST_ServiceHealthSeeded sweeps the recovery from one node cut off
+// across many seeds, with the signal on and off. With it on, every seed cedes
+// at its own term and the client is served without a heal. With it off, the
+// leader holds and the mute is never recovered, which shows that the option
+// controls the whole behavior. NAYLAMP_REACH_SEEDS overrides the number of
+// seeds. Every seed logs the rounds of its cede and of its serve. The run with
+// the signal on has the larger budget, to leave room for the slow seeds.
 func TestClusterDST_ServiceHealthSeeded(t *testing.T) {
 	seeds := 4
 	if testing.Short() {
@@ -560,28 +557,20 @@ func TestClusterDST_ServiceHealthSeeded(t *testing.T) {
 		worstCede, worstCedeSeed, worstServe, worstServeSeed, worstReWins, worstReWinsSeed)
 }
 
-// TestClusterDST_NoNodeAnswersClientIsMeasured runs the regime where a step-down
-// is pure loss: every node's answers to the client are dropped while the client
-// KEEPS SENDING, so no node can complete a request and handing the client to a
-// successor gains nothing while every other client pays the churn.
+// TestClusterDST_NoNodeAnswersClientIsMeasured drops the answers of every node
+// to the client while the client keeps sending, so no node can complete a
+// request and a step-down gains nothing.
 //
-// The measured answer is that the leader steps down here in all but a handful of
-// seeds, 95 of 100 in the grid run below and 478 of 500 in a longer one, so the
-// signal does not tell this regime apart from the one where a peer could take over.
-// The reason is that the bit is set when a node FRAMES an answer, not when one
-// arrives: a follower that receives the request frames a redirect it can never
-// deliver and lights its bit all the same. The leader's own bit then goes dark
-// simply because the client's router stopped aiming at it, either because the
-// first attempt went to another member or because the timeout rotation moved on.
-// So the asymmetry that fires the step-down is produced by the client's targeting,
-// not by any difference in who can serve. Contrast the arm below, where the
-// client's requests are dropped too: there no node frames anything, no peer bit
-// lights, and the leader correctly holds. What the signal actually separates is
-// whether SOME node received a client request this window, which is a broken
-// client send path, not a broken client receive path.
+// The leader steps down here in nearly every seed, so the signal does not tell
+// this case from the one where a peer could take over. The bit is set when a
+// node frames an answer, not when one arrives. A follower that receives the
+// request frames a redirect it cannot deliver and sets its bit. The bit of the
+// leader goes dark because the router of the client stopped aiming at it. So
+// what the signal detects is that some node received a request of the client in
+// the window and the leader did not. In the test below the requests are dropped
+// too, no bit is set, and the leader holds.
 //
-// The cede decision is measured and logged, never asserted, so this test records
-// the behavior instead of freezing a claim about it. Safety is asserted.
+// The cede is counted and logged, not asserted. Safety is asserted.
 func TestClusterDST_NoNodeAnswersClientIsMeasured(t *testing.T) {
 	p := defaultReachParams()
 	seeds := uint64(30)
@@ -626,20 +615,16 @@ func TestClusterDST_NoNodeAnswersClientIsMeasured(t *testing.T) {
 		seeds, cedes, serves, totalReWins, worstReWins, reachRecoverBudget)
 }
 
-// TestClusterDST_NoNodeReachesClientIsMeasured runs the neighboring fault: the
-// client is cut off from EVERY node in BOTH directions, so nothing it sends
-// arrives either. Every muting arm before the one above cut a single node off and
-// left its peers' client edges intact, so a peer could always take over. The
-// leader must hold, and here it does. The cede condition needs positive
-// evidence that some peer FRAMED an answer to the client this window, and with the
-// client's own requests dropped no node ever receives one, so no bit anywhere
-// lights and the condition cannot be met. It holds by construction rather than by
-// timing. It is the same outcome as the arm above but for the opposite reason, and
-// the pair is what pins down that the signal keys on a client request ARRIVING,
-// not on an answer reaching the client.
-// The arm runs on the same budget the recoverable arm gets, so "did not cede" is
-// measured over the window in which the recoverable arm cedes and recovers many
-// times over, not over a short one.
+// TestClusterDST_NoNodeReachesClientIsMeasured cuts the client off from
+// every node in both directions, so nothing it sends arrives either. The
+// leader must hold. To cede it needs to see that some peer framed an
+// answer to the client in the window, and here no node receives a request,
+// so no bit is set anywhere.
+//
+// Together with the test above, it shows that the signal depends on a request
+// that arrives and not on an answer that reaches the client. It runs on the
+// budget of the recoverable case, so "did not cede" covers a window in which
+// that case cedes and recovers many times.
 func TestClusterDST_NoNodeReachesClientIsMeasured(t *testing.T) {
 	p := defaultReachParams()
 	seeds := uint64(30)
@@ -677,14 +662,11 @@ func TestClusterDST_NoNodeReachesClientIsMeasured(t *testing.T) {
 	t.Logf("no-node-reaches: seeds=%d cedes=%d serves=%d budget=%d", seeds, cedes, serves, reachRecoverBudget)
 }
 
-// reachMeasurementSeeds gates the three arms that exist to MEASURE rather than to
-// guard: the targeting grid and its two controls. They only run when
-// NAYLAMP_REACH_SEEDS names a seed count, which is what the saved runs pass, and
-// the reason is arithmetic rather than taste. This package already sits near the
-// ten minute default the go tool allows a test binary under the race detector,
-// and these arms drive their full budget on every seed, so leaving them in the
-// default set pushed the package past it. The shared driver they exercise is
-// covered by the arms above, which do run every time.
+// reachMeasurementSeeds gates the three tests that measure: the targeting grid
+// and its two controls. They run only when NAYLAMP_REACH_SEEDS gives a number
+// of seeds. They use their whole budget on every seed, and under the race
+// detector that would take this package past the ten minutes `go test` allows.
+// The driver they share is covered by the tests above.
 func reachMeasurementSeeds(t *testing.T) uint64 {
 	t.Helper()
 	env := os.Getenv("NAYLAMP_REACH_SEEDS")
@@ -706,30 +688,24 @@ type reachGridCell struct {
 	layers reachLayers
 }
 
-// TestClusterDST_ClientTargetingGridIsMeasured crosses the two answer-dropping
-// faults with the router's timeout rotation on and off. The step-down fires on an
-// asymmetry, a peer reporting a framed client answer this window while the leader
-// framed none, and the arms above read the code and concluded that the client's
-// aim, and not any difference in who can serve, is what produces it. This grid
-// measures that instead of arguing it. Rotation off alongside the signal is NOT a
-// supported deployment, as the option comments say; here it is the instrument.
+// TestClusterDST_ClientTargetingGridIsMeasured crosses the two faults that drop
+// answers with the timeout rotation of the router on and off. The step-down
+// depends on an asymmetry: a peer reports that it framed an answer to the
+// client in the window, and the leader framed none. This grid measures whether
+// the aim of the client is what produces it. Rotation off with the signal on is
+// not a supported deployment, as the comments of the option say. Here it is
+// part of the measurement.
 //
-// Turning the rotation off does NOT do the same thing in both rows, and the rows
-// have to be read apart. Only the suppression branch of a redirect is gated by
-// the rotation (router.go redirectWrite), so a usable hint is obeyed either way.
-// With every node's answers dropped no answer reaches the client at all, so no
-// hint exists, the aim stays where the first attempt put it for the whole run,
-// and whether the leader sits at group[0] is the only thing that decides who ever
-// frames: that row is where the targeting explanation is actually under test.
-// With only the leader's answers dropped, a peer's redirect DOES arrive and aims
-// the client back at the mute leader, which keeps its bit lit; that row measures
-// the redirect bounce that was argued on paper and never measured.
+// The two rows are read apart. When every node is mute, no answer reaches the
+// client, so it has no hint, and without rotation it aims at the same member
+// for the whole run: whether the leader is at group[0] decides who frames
+// answers. When only the leader is mute, the redirect of a peer arrives and
+// aims the client back at the leader, which keeps its bit set.
 //
-// So each seed records whether the leader sat at the member the first attempt
-// targets, and each cell counts the cedes both ways. Safety is asserted; the cede
-// decision is counted and logged, never required. Every cell carries the same
-// budget, though a cell whose client can be served stops at the serve, so the
-// cede counts compare across cells and the round and re-win figures do not.
+// Each seed records whether the leader was at the member the first attempt
+// targets, and each cell counts the cedes both ways. Safety is asserted. The
+// cedes are counted and logged. A cell stops when its client is served, so the
+// cedes can be compared across cells and the rounds cannot.
 func TestClusterDST_ClientTargetingGridIsMeasured(t *testing.T) {
 	seeds := reachMeasurementSeeds(t)
 	p := defaultReachParams()
@@ -786,18 +762,12 @@ func TestClusterDST_ClientTargetingGridIsMeasured(t *testing.T) {
 	}
 }
 
-// TestClusterDST_LeaderHoldsUnderAnswerDropsWithFeatureOff is the baseline every
-// cede count in the grid is read against. Both answer-dropping faults are driven
-// with the whole feature off, over the SAME long budget the grid gives its cells,
-// and the leader must hold office throughout. Without it, a cede in the grid only
-// says the leader stopped being leader: the harness reads that from the role, and
-// a role change could also come from CheckQuorum, which the node turns on
-// unconditionally, or from an election the schedule produced on its own. With the
-// baseline flat, a cede under the same fault with the signal on is the signal's.
-//
-// A red here does not mean the feature regressed. It means the attribution the
-// grid rests on is unsound and the grid has to be read again, so it is asserted
-// rather than logged.
+// TestClusterDST_LeaderHoldsUnderAnswerDropsWithFeatureOff is the baseline of
+// the grid. It drives both faults with the whole feature off, over the same
+// budget, and the leader must hold office throughout. Without it, a cede in the
+// grid could come from CheckQuorum, which the node always turns on, or from an
+// election of the schedule, because the harness reads it from the role. If this
+// test fails, the counts of the grid have to be read again.
 func TestClusterDST_LeaderHoldsUnderAnswerDropsWithFeatureOff(t *testing.T) {
 	seeds := reachMeasurementSeeds(t)
 	p := defaultReachParams()
@@ -827,23 +797,18 @@ func TestClusterDST_LeaderHoldsUnderAnswerDropsWithFeatureOff(t *testing.T) {
 	}
 }
 
-// TestClusterDST_ClientAimPlacementIsMeasured sets what the grid could only
-// observe. In the grid, whether the leader sat at the member the client's first
-// attempt targets was decided by the election, so a cede rate that splits along it
-// is a correlation across seeds that differ in everything else too. Here the
-// client's view of the group is rotated so the leader sits at that first target,
-// and then so it does not, on the SAME seeds, with the same fault and the same
-// budget. Nothing else moves.
+// TestClusterDST_ClientAimPlacementIsMeasured sets what the grid only
+// observes. There the election decides whether the leader is at the member the
+// first attempt targets. Here the view the client has of the group is rotated
+// so that it is, and then so that it is not, on the same seeds, with the same
+// fault and the same budget.
 //
-// The fault is every node's answers dropped, because that is the one where no
-// redirect can reach the client, so the first attempt fixes the aim for the whole
-// run and placement is the entire difference. Under the fault where only the
-// leader is mute a peer's redirect arrives and aims the client back at the leader
-// whatever the order was, which is why that one is not run here. The router's
-// rotation is off for the same reason the grid turns it off, and carries the same
-// warning: that pairing is an instrument, not a deployment.
-//
-// Same discipline as the grid above on what is asserted and what is only counted.
+// The fault is the one that drops the answers of every node: no redirect
+// reaches the client, so the first attempt fixes the aim for the whole run.
+// When only the leader is mute, the redirect of a peer aims the client back at
+// the leader whatever the order, so that case is not run. The rotation of the
+// router is off, as in the grid, and what is asserted and what is only counted
+// are the same as there.
 func TestClusterDST_ClientAimPlacementIsMeasured(t *testing.T) {
 	seeds := reachMeasurementSeeds(t)
 	p := defaultReachParams()
@@ -887,15 +852,14 @@ func TestClusterDST_ClientAimPlacementIsMeasured(t *testing.T) {
 	}
 }
 
-// TestClusterDST_MultiShardSearchProbeNoPanic exercises the paced-probe path with a
-// MULTI-shard search, the one shape the single-group recovery harnesses never hit:
-// a search fans one leg per shard, and two legs of the same operation can be parked
-// and re-probed together, so when one leg exhausts its budget and retires the whole
-// operation its sibling must not be dereferenced through the now-absent operation.
-// Both shard leaders are muted toward the client with the rotation on and the cede
-// signal off, so neither leader steps down and both legs probe until they exhaust,
-// driving many parked-sibling re-probes. The assertion is simply that no probe ever
-// panics or poisons the host, and that the cluster stays healthy.
+// TestClusterDST_MultiShardSearchProbeNoPanic exercises the paced probe with a
+// search over several shards, which the harnesses of one group never do. A
+// search has one leg per shard, and two legs of the same operation can be
+// parked and probed together, so when one leg uses up its budget and retires
+// the operation, the other must not reach for it. Both leaders are mute toward
+// the client, with the rotation on and the cede signal off, so both legs probe
+// until they are exhausted. The test asserts that no probe panics or poisons
+// the host, and that the cluster stays healthy.
 func TestClusterDST_MultiShardSearchProbeNoPanic(t *testing.T) {
 	p := defaultReachParams()
 	seeds := uint64(4)

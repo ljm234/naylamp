@@ -9,7 +9,7 @@ import (
 )
 
 // newStdin swaps os.Stdin for a file holding exactly the given bytes and returns
-// a function that puts it back. The file is CREATED rather than opened, so the
+// a function that puts it back. The file is created rather than opened, so the
 // test hands the scanner a descriptor it made itself and no path is ever read
 // from a variable, which is what gosec's G304 is about.
 func newStdin(t *testing.T, input string) {
@@ -33,16 +33,14 @@ func newStdin(t *testing.T, input string) {
 }
 
 // A stream that dies mid-read and a stream the operator ended look identical at
-// the prompt: the Scan loop stops and the function returns. Only the exit status
-// and the message can tell them apart, and before this row existed neither did:
-// the REPL returned as if end of input had been typed and the process exited
-// zero.
+// the prompt: the Scan loop stops and the function returns. Only the exit
+// status and the message can tell them apart.
 //
-// The reachable way in is a line past the scanner's ceiling, which is what
-// pasting a large vector at the prompt produces. The input below is two such
-// lines' worth, so Scan stops with its own error before it can hand a single
-// field to dispatch, and the row asserts that the error comes back instead of
-// being swallowed. It exercises no command, so the zero client is enough.
+// A line past the scanner's ceiling gets there, which is what pasting a large
+// vector at the prompt produces. The input below is two such lines' worth, so
+// Scan stops with its own error before it hands a single field to dispatch, and
+// the test asserts that the error comes back. It exercises no command, so the
+// zero client is enough.
 func TestClientReplReportsAReadFailureInsteadOfEndingSilently(t *testing.T) {
 	newStdin(t, strings.Repeat("a", 2*bufio.MaxScanTokenSize)+"\n")
 
@@ -56,7 +54,7 @@ func TestClientReplReportsAReadFailureInsteadOfEndingSilently(t *testing.T) {
 }
 
 // The control, and it is the half that keeps the row above honest: a stream that
-// ends is NOT a failure, so the ordinary path must still answer nil. Without
+// ends is not a failure, so the ordinary path must still answer nil. Without
 // this, a REPL that reported every ending as an error would pass the row above.
 func TestClientReplAcceptsEndOfInput(t *testing.T) {
 	newStdin(t, "")

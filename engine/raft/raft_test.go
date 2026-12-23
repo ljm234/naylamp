@@ -242,7 +242,7 @@ func TestRaft_PreVoteNoTermInflation(t *testing.T) {
 		t.Fatalf("isolated node inflated its term: %d, want %d", got, termBefore)
 	}
 
-	// Heal: the rejoiner must slot back in as a follower of the SAME term
+	// Heal: the rejoiner must slot back in as a follower of the same term
 	// and leadership must not change hands.
 	h.fab.HealAll()
 	h.runTicks(120)
@@ -255,31 +255,21 @@ func TestRaft_PreVoteNoTermInflation(t *testing.T) {
 	h.quiesce(800)
 }
 
-// TestRaft_PreVoteNotBlockedByDeadLeaderBelief pins the liveness bug behind the
-// election stall the real-infrastructure gate exposed: after a leader dies, the
-// two survivors both still point r.leader at it, and preCampaign resets
-// electionElapsed without clearing that belief, so in handlePreVote each
-// survivor reports the dead leader as fresh (r.leader != None and
-// electionElapsed < ElectionTicks) and refuses the other's pre-vote. Two nodes
-// that both just timed out on the same dead leader can then refuse each other,
-// a metastable tie the timeout randomization usually breaks quickly but which a
-// perturbed schedule sustained far past the timeout.
+// TestRaft_PreVoteNotBlockedByDeadLeaderBelief checks that two survivors do not
+// block each other after their leader dies. Both still have r.leader pointing
+// at it, and preCampaign resets electionElapsed without clearing that, so each
+// one would take the dead leader as fresh (r.leader != None and electionElapsed
+// < ElectionTicks) and refuse the pre-vote of the other.
 //
-// The first subtest drives one survivor into the pre-candidate state (it has
-// itself timed out on the unreachable leader and started a pre-vote round, so
-// electionElapsed just reset to zero while it still believes the old leader) and
-// hands it a peer's pre-vote for the next term carrying an up-to-date log. A
-// survivor that has itself lost the leader must be willing to pre-vote for a
-// peer, so the grant must be true. What makes it true is the prevotes==nil
-// clause in leaderFresh: once a node opens its own pre-vote round it stops
-// vouching for the leader it just timed out on, so it no longer refuses a
-// peer's pre-vote. The belief in the old leader is left intact on purpose;
-// preCampaign does not clear it.
+// The first subtest takes one survivor to the pre-candidate state: it has timed
+// out on the leader, started a pre-vote round and so reset electionElapsed.
+// Then it gives it the pre-vote of a peer for the next term, with an up-to-date
+// log. It must grant it. What makes it do so is the prevotes == nil condition
+// in leaderFresh: a node with a pre-vote round of its own no longer vouches for
+// the leader it timed out on.
 //
-// The second subtest is the non-vacuity control: a follower that is still
-// hearing the current leader (a genuinely fresh lease) must refuse the same
-// pre-vote, today and after the fix, so the fix cannot be mistaken for one that
-// simply disables the pre-vote leader protection.
+// The second subtest is the control: a follower that still hears its leader
+// must refuse the same pre-vote, so the protection of a healthy leader stays.
 func TestRaft_PreVoteNotBlockedByDeadLeaderBelief(t *testing.T) {
 	const seed = 17
 
@@ -385,9 +375,9 @@ func TestRaft_PreVoteNotBlockedByDeadLeaderBelief(t *testing.T) {
 			t.Fatalf("follower %d lease not fresh (electionElapsed=%d): control setup invalid", follower.ID(), follower.electionElapsed)
 		}
 
-		// The same up-to-date pre-vote for the next term. A follower still hearing
-		// the leader must refuse it: pre-vote exists to shield a healthy leader
-		// from a disruptive challenger. This holds today and after the fix.
+		// The same up-to-date pre-vote for the next term. A follower still
+		// hearing the leader must refuse it: pre-vote exists to shield a
+		// healthy leader from a disruptive challenger.
 		pv := Message{
 			Kind:     MsgPreVote,
 			From:     peer,

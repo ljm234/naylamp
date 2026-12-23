@@ -7,24 +7,17 @@ import (
 )
 
 // Upsert adds or replaces a vector in the collection. It validates the
-// dimensionality, writes the data to the store (ground truth), and inserts the
-// id into the HNSW index (fast search). After this call the vector is findable
-// by Query.
+// dimensionality, writes the data to the store (ground truth), and
+// inserts the id into the HNSW index (fast search). After this call the
+// vector is findable by Query.
 //
-// The two writes run under the collection's write lock, so no concurrent
-// operation can observe one of them without the other. Before that lock existed
-// (DEFER-058), a Delete landing between them left the id in the index with the
-// store already rid of it. The lock does not make the pair a transaction, and
-// that limit is worth stating rather than implying: if index.Insert fails, the
-// store keeps the vector and this call returns the error without undoing it.
-// What the lock buys is atomicity against other operations, not against the
-// second write failing.
+// The two writes run under the write lock of the collection, so no
+// other operation sees one without the other. They are not a
+// transaction: if index.Insert fails, the store keeps the vector and
+// this call returns the error.
 //
-// The dimension check stays OUTSIDE the lock on purpose: dim is fixed at
-// construction and never written, so the check needs no lock, and a caller
-// passing the wrong width would otherwise delay every reader and writer just to
-// be told so. It is the shape vector.Store.Insert already uses for its own
-// validation.
+// The dimension check is outside the lock, because dim is fixed at construction
+// and a vector of the wrong width should not delay the other callers.
 func (c *Collection) Upsert(id uint64, data []float32) error {
 	if len(data) != c.dim {
 		return fmt.Errorf("naylamp: vector has dim %d, collection requires %d", len(data), c.dim)

@@ -114,7 +114,7 @@ func runClient(args []string) {
 		log.Fatalf("load tls material: %v", err)
 	}
 
-	// (i) The client transport is created ONCE with the trampoline as its
+	// (i) The client transport is created once with the trampoline as its
 	// handler, so the listener and the outbound links the nodes cache toward it
 	// outlive every view rotation.
 	swap := &handlerSwap{}
@@ -159,7 +159,7 @@ func runClient(args []string) {
 // makeRouterHost builds the view for one generation: each group rotated gen
 // positions (copied, never mutating the parsed flags), a router over the
 // resulting shard map, and a RouterHost whose bind points the trampoline at it
-// and returns the SHARED transport.
+// and returns the shared transport.
 func makeRouterHost(groups [][]nodeAddr, gen int, swap *handlerSwap, tr cluster.Transport) *naylamp.RouterHost {
 	shardGroups := make([]cluster.Config, len(groups))
 	for i, g := range groups {
@@ -298,11 +298,9 @@ func (c *client) vecArg(s string) ([]float32, bool) {
 	return vec, true
 }
 
-// execute runs one operation with view-rotation recovery. The router is
-// response-driven and still has no protocol timeout of its own (DEFER-011): a
-// dead target yields only silence. This caller policy, a deadline, a fresh
-// operation, and a view rotation, is the honest recovery until the protocol
-// pays for its own.
+// execute runs one operation and recovers by rotating the view. A dead target
+// yields only silence and nothing ticks the router here, so the recovery is in
+// this function: a deadline, a fresh operation, and another view.
 func (c *client) execute(emit func(*naylamp.RouterHost) (uint64, error), describe func(naylamp.RouteResult) string) {
 	for rot := 0; ; rot++ {
 		rh := c.view
@@ -327,7 +325,7 @@ func (c *client) execute(emit func(*naylamp.RouterHost) (uint64, error), describ
 		}
 		fmt.Printf("timeout on view %d; rotating view\n", c.gen)
 		c.gen++
-		// A replaced RouterHost is abandoned WITHOUT Close, which would close
+		// A replaced RouterHost is abandoned without Close, which would close
 		// the shared transport. It stops receiving because the trampoline now
 		// points at the new one, and any late reply to its operations lands on
 		// the new router's stale path and is dropped deterministically.

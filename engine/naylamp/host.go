@@ -10,19 +10,19 @@ import (
 	"naylamp/engine/vector"
 )
 
-// Host is the passive runtime that marries one sans-io Node to one
+// Host is the passive runtime that joins one sans-io Node to one
 // cluster.Transport. It owns no goroutines, no timers and no clock: the caller
-// drives it, a deterministic test loop today and a TCP runner in a later
-// piece. Every operation frames the outbound messages the Node produced and
-// sends them through the transport by destination, and every inbound frame the
-// transport delivers is stepped into the Node.
+// drives it, a deterministic test loop or a process over TCP. Every operation
+// frames the outbound messages the Node produced and sends them through the
+// transport by destination, and every inbound frame the transport delivers is
+// stepped into the Node.
 //
 // The mutex serializes every entry point. Under SimNet a single goroutine
 // drives the whole cluster, so it is never contended and determinism is
 // untouched; it is there so the same Host is correct under the TCP transport's
 // reader goroutines without a rewrite.
 //
-// Network sends happen strictly OUTSIDE the mutex. The lock is held to step
+// Network sends happen strictly outside the mutex. The lock is held to step
 // the Node and to route the frames it produced; it is released before any
 // byte touches the transport. Under TCP a Send toward a partitioned peer can
 // block for the full socket timeout, and this mutex gates every delivery,
@@ -30,7 +30,7 @@ import (
 // dead peer wedge the whole node.
 //
 // The failure policy is what a consensus protocol expects of a network.
-// Network loss is NORMAL: Raft tolerates dropped messages by design and
+// Network loss is normal: Raft tolerates dropped messages by design and
 // retransmission is the protocol's business, so errors from tr.Send are
 // ignored on purpose. A Node error is not normal: HandleMessage, Tick and the
 // operations fail only on corruption, broken storage or divergence, so the
@@ -80,38 +80,25 @@ func NewHost(node *Node, bind func(cluster.Handler) cluster.Transport) (*Host, e
 	return h, nil
 }
 
-// deliver is the inbound handler the transport calls, and the place where the
-// identity the transport AUTHENTICATED is bound to the one the frame DECLARES.
-// Under TCP the authenticated id is the common name of the peer's verified
-// certificate, which readLoop derives with nodeIDFromCN; under SimNet it is the
-// endpoint the fabric recorded as the sender, which the sender cannot choose
-// because Send carries no from at all. The declared id is the envelope's own
-// From, a field that rides inside data and is therefore written by whoever
-// framed it, and it is the one every layer below acts on: Node.HandleEnvelope
-// hands the envelope to raft.DecodeMsgEnvelope, which builds Message{From:
-// env.From}, so the consensus core's sender is that declaration. A frame whose
-// two ids disagree is refused here, the only point on a frame's way into the
-// Node where both values are in scope at once. RouterHost.deliver runs the same
-// check on the client path.
+// deliver is the inbound handler the transport calls, and the place where two
+// ids are compared: the one the transport authenticated and the one the frame
+// declares. Under TCP the first is the common name of the verified certificate
+// of the peer, which readLoop takes with nodeIDFromCN, and under SimNet it is
+// the endpoint the fabric recorded as the sender. The second is the From of
+// the envelope, written by whoever framed it, and it is the one the layers
+// above act on. A frame whose two ids disagree is refused here, the only place
+// on its way to the Node where both are known. RouterHost.deliver does the
+// same on the client path.
 //
-// The refusal is a DROP and never a poison, and the difference is the whole
-// point: any principal the cluster CA signed can reach this handler, so
-// latching a fatal error on a mismatch would hand every one of them a remote
-// kill switch for any node, which is the shape of attack this check exists to
-// remove. It only fires on a frame that decodes: an unreadable one never
-// reaches the comparison, because deliver decodes first and latches the same
-// error DecodeMessage used to hand back through HandleMessage, so the existing
-// poison route is byte for byte the one that was there. It also sits after the
-// poison check
-// above, so a frame arriving on an already-poisoned or closed Host still drops
-// without replacing the error that got there first.
+// The frame is dropped and the Host is not poisoned. Any holder of a
+// certificate of the cluster CA can reach this handler, so a fatal error here
+// would let any of them stop any node. The comparison comes after the check
+// for a poisoned Host and after the decoding, and a frame that cannot be
+// decoded still poisons it.
 //
-// What this does NOT do is check membership. The authenticated id may be any
-// principal the cluster CA signed, member or not, and the client is exactly
-// such a non-member by design, so a rule here could only ever ask whether a
-// sender is honest about who it is. Whether that sender is entitled to be
-// heard as a peer is asked in raft.Step, which holds the config this one does
-// not.
+// This does not check membership. The client holds a certificate of the cluster
+// and is not a member. Whether a sender is a peer is asked in raft.Step, which
+// has the configuration.
 func (h *Host) deliver(from cluster.NodeID, data []byte) {
 	h.mu.Lock()
 	if h.err != nil {
@@ -170,7 +157,7 @@ func routeFrames(frames [][]byte, who string) ([]outFrame, error) {
 }
 
 // sendRouted hands routed frames to the transport, in order. It must run
-// OUTSIDE the owner's mutex: under TCP a Send toward a dead or partitioned
+// outside the owner's mutex: under TCP a Send toward a dead or partitioned
 // peer can block for the full socket timeout, and a node whose mutex gates
 // every delivery, tick and client call must never be wedged behind one peer's
 // socket. A Send error is ignored: losing a message is normal and
@@ -184,7 +171,7 @@ func sendRouted(tr cluster.Transport, routed []outFrame) {
 
 // routeLocked routes the frames the Node produced, poisoning the Host on an
 // undecodable one. The caller must hold the mutex and send the returned
-// frames with sendRouted AFTER releasing it.
+// frames with sendRouted after releasing it.
 func (h *Host) routeLocked(frames [][]byte) []outFrame {
 	routed, err := routeFrames(frames, "host")
 	if err != nil {
@@ -344,7 +331,7 @@ func (h *Host) Role() raft.Role {
 	return h.node.Role()
 }
 
-// Consensus returns the node's role, leader and term under a SINGLE acquisition
+// Consensus returns the node's role, leader and term under a single acquisition
 // of the mutex, so the three always describe the same instant. Calling Role and
 // Leader one after the other does not: each takes and releases the mutex, and a
 // delivery can run between them and move this replica to a different term, so

@@ -18,18 +18,15 @@ import (
 	"naylamp/engine/cluster/tlstest"
 )
 
-// TestNaylampd_QuorumOverLoopback is the CI-verifiable DONE of Subphase 4.4:
-// three naylampd node processes on loopback authenticate each other with mutual
-// TLS, elect a leader, and commit a write that a fourth invocation reads back.
-// It is deliberately a multi-process test, not an in-process one, so it proves
-// the real binary loads its TLS material from the environment, dials peers by
-// certificate identity, and forms quorum without any of the demo scaffolding.
+// TestNaylampd_QuorumOverLoopback starts three naylampd node processes on
+// loopback. They authenticate each other with mutual TLS, elect a leader, and
+// commit a write that a fourth invocation reads back. It uses several processes
+// on purpose: it checks that the real binary loads its TLS material from the
+// environment, dials peers by certificate identity, and forms a quorum.
 //
-// The child binary is built with a plain go build, without -race: the -race on
-// this test instruments the orchestrator process, not the children, and the
-// race authority for the cluster logic is the seeded DST, not this end-to-end
-// wiring check. Instrumenting the children would need a -race build and would
-// not add coverage this test is responsible for.
+// The child binary is built without -race. The detector would instrument this
+// process and not the children, and the logic of the cluster runs under it in
+// the seeded simulation.
 func TestNaylampd_QuorumOverLoopback(t *testing.T) {
 	if testing.Short() {
 		t.Skip("multi-process integration test: builds and spawns naylampd, skipped under -short")

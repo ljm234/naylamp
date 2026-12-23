@@ -9,19 +9,14 @@ import (
 	"naylamp/engine/faultio"
 )
 
-// The arm for PersistedEntries, and its direction is chosen and not incidental.
+// The tests of PersistedEntries. The accessor exists so that an audit does not
+// report a lost write where nothing was lost. Its own mistake would be the
+// opposite one, to report as persisted what the disk does not hold, and four of
+// these tests, R1 to R4, look for that.
 //
-// The defect this accessor closes produces a false RED: the committed reading
-// calls a correct engine unfaithful for a write acknowledged milliseconds before
-// a cut. A red gets re-read. The mistake this accessor could ITSELF make is the
-// opposite one -- reporting as persisted something the disk does not hold -- and
-// that is a false GREEN over a broken engine, which nobody catches because
-// nobody re-runs a green. So four of these six rows push on that side.
-//
-// The two that push the other way are not optional. Without V1, an accessor
-// written as `return nil` passes R1, R2, R3 and R4 all four; without V2a,
-// nothing here demonstrates the accessor reaches past the commit index at all,
-// which is the entire reason it exists.
+// The other two are needed as well. Without V1, an accessor that always
+// returned nil would pass the four. Without V2a, nothing would show that it
+// goes past the commit index.
 
 // restoredRaft opens dir cold, hands what came off the disk to a fresh Raft the
 // way a restart does, and returns it. Nothing here fabricates state: the entries
@@ -41,22 +36,19 @@ func restoredRaft(t *testing.T, dir string) (*Raft, []Entry, error) {
 	if nerr != nil {
 		t.Fatalf("new raft: %v", nerr)
 	}
-	// A Restore failure is NOT a legitimate "nothing is persisted": it means this
-	// bench built a state no replica could be in -- entries at a term the hard
-	// state never reached, a commit past the log. Returning it as an open error
-	// would let a caller treat a broken fixture as a proved property, and that is
-	// how a row stops being able to fail. It was measured doing exactly that on
-	// 2026-09-09: the deaf-barrier row passed with the barrier restored, because
-	// the surviving entries carried a term no hard state covered.
+	// A Restore failure does not mean that nothing is persisted. It means that
+	// the test built a state no replica can be in, such as entries at a term
+	// the hard state never reached. Returned as an open error it would pass for
+	// a result, so it stops the test.
 	if rerr := r.Restore(hs, snap, entries); rerr != nil {
 		t.Fatalf("restore rejected the fixture, so this row measured nothing: %v", rerr)
 	}
 	return r, entries, nil
 }
 
-// TestPersisted_WithoutFsyncNothingIsPersisted is R1, the direction the whole
-// arm exists for: entries written through a barrier that lies, then a power cut,
-// cannot come back as persisted.
+// TestPersisted_WithoutFsyncNothingIsPersisted is R1: entries written
+// through a barrier that does nothing, and then a power cut, cannot
+// come back as persisted.
 func TestPersisted_WithoutFsyncNothingIsPersisted(t *testing.T) {
 	dir := t.TempDir()
 	disk := faultio.NewDisk(faultio.SyncFsync)
@@ -88,7 +80,7 @@ func TestPersisted_WithoutFsyncNothingIsPersisted(t *testing.T) {
 		t.Fatalf("PersistedEntries reported %d entries and the disk gave up %d", len(got), len(recovered))
 	}
 	// The point is not that the number matches the recovery; it is that an
-	// acknowledged entry whose barrier did nothing is NOT called persisted.
+	// acknowledged entry whose barrier did nothing is not called persisted.
 	for _, e := range got {
 		if e.Index > uint64(len(recovered)) {
 			t.Fatalf("entry %d is reported persisted and did not come off the disk", e.Index)
@@ -99,20 +91,15 @@ func TestPersisted_WithoutFsyncNothingIsPersisted(t *testing.T) {
 	}
 }
 
-// TestPersisted_TornTailIsNotPersisted is R2: a record cut in half by the power
-// going out must not come back, whole or partial, and must not take the process
-// with it.
+// TestPersisted_TornTailIsNotPersisted is R2: a record cut in half by
+// the power going out must not come back, whole or in part, and must not
+// take the process with it.
 //
-// THE CONSTRUCTION IS THE HARD PART AND THE FIRST ONE WAS WRONG. Written with a
-// deaf barrier, all twelve seeds refused to open -- ErrCorruptLog, because with
-// nothing ever synced the cut lands in a segment that is not the last one, and
-// that is fatal by design (storage.go:233-244). The body never ran: the row
-// asserted nothing, twelve times. It was measured doing that on 2026-09-09.
-//
-// A torn tail in the FINAL segment needs what a real machine has: a durable
-// prefix, and an unsynced remainder confined to the active segment. So the
-// barrier here is real, and the cut is armed mid-sequence, which is the shape
-// runStoragePowerLoss already uses for the same reason.
+// A torn tail in the final segment needs a prefix that is durable and a rest,
+// in the active segment, that is not. So the barrier here is real and the cut
+// is armed in the middle of the sequence, as in runStoragePowerLoss. With a
+// barrier that does nothing the cut lands in an earlier segment, which is
+// corruption, and the directory does not open.
 func TestPersisted_TornTailIsNotPersisted(t *testing.T) {
 	abiertos := 0
 	for seed := uint64(1); seed <= 12; seed++ {
@@ -122,7 +109,7 @@ func TestPersisted_TornTailIsNotPersisted(t *testing.T) {
 		if cerr != nil {
 			t.Fatalf("seed %d: open for counting: %v", seed, cerr)
 		}
-		// The term is persisted BEFORE the entries that carry it, which is the order
+		// The term is persisted before the entries that carry it, which is the order
 		// a real node uses: it saves the term when it votes and appends at that term
 		// afterwards. It goes in both passes so the write counts stay aligned, and
 		// it goes before the crash is armed because after it the disk may be gone.
@@ -167,10 +154,10 @@ func TestPersisted_TornTailIsNotPersisted(t *testing.T) {
 
 		r, recovered, rerr := restoredRaft(t, dir)
 		if rerr != nil {
-			// Damage before the final segment refuses the whole directory, which is
-			// still "nothing here is persisted". Counted, not silently skipped: if
-			// EVERY seed took this branch the row would prove nothing, and the
-			// assertion below is what says so.
+			// Damage before the final segment refuses the whole directory, and
+			// then nothing here is persisted either. It is counted, because if
+			// every seed ended here the test would prove nothing. The
+			// assertion below checks that.
 			continue
 		}
 		abiertos++
@@ -234,10 +221,9 @@ func TestPersisted_FlippedChecksumIsNotPersisted(t *testing.T) {
 	}
 }
 
-// TestPersisted_AppendedAfterOpenIsNotPersisted is R4, and it is the row that
-// separates a watermark taken at Restore from the two obvious wrong bounds. An
-// accessor cut at LastIndex passes R1, R2, R3 and V1 and fails only here -- and
-// it fails GREEN, by calling an entry durable that the disk never confirmed.
+// TestPersisted_AppendedAfterOpenIsNotPersisted is R4: an entry appended after
+// the open must not be reported. An accessor bounded by LastIndex passes R1,
+// R2, R3 and V1 and fails only here.
 func TestPersisted_AppendedAfterOpenIsNotPersisted(t *testing.T) {
 	dir := t.TempDir()
 	s, _, _, _ := openForTest(t, dir)
@@ -270,8 +256,8 @@ func TestPersisted_AppendedAfterOpenIsNotPersisted(t *testing.T) {
 	}
 }
 
-// TestPersisted_FsyncedEntriesArePersisted is V1, and without it the four rows
-// above are satisfied by an accessor that always returns nothing.
+// TestPersisted_FsyncedEntriesArePersisted is V1: what was synced comes back.
+// An accessor that always returned nothing would pass the four tests above.
 func TestPersisted_FsyncedEntriesArePersisted(t *testing.T) {
 	dir := t.TempDir()
 	disk := faultio.NewDisk(faultio.SyncFsync)
@@ -300,9 +286,8 @@ func TestPersisted_FsyncedEntriesArePersisted(t *testing.T) {
 	}
 }
 
-// TestPersisted_ReachesPastTheCommitIndex is V2a: DEFER-102 written as a test.
-// It is the only row here that does not compile without the accessor, and the
-// only one that demonstrates persisted > committed is reachable at all.
+// TestPersisted_ReachesPastTheCommitIndex is V2a: an entry that is on disk and
+// past the commit index is returned. It is the only test here that shows it.
 func TestPersisted_ReachesPastTheCommitIndex(t *testing.T) {
 	dir := t.TempDir()
 	s, _, _, _ := openForTest(t, dir)

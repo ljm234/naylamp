@@ -7,35 +7,26 @@ import (
 	"naylamp/engine/raft"
 )
 
-// This file documents the read-round asymmetry and pins its recovery.
+// This file documents how a lost read round is recovered.
 //
-// The asymmetry: raft.RequestRead is the ONLY point that stamps a nonzero
-// ReadCtx onto an append round. Heartbeats out of Tick and the repair resends
-// out of handleAppResp go out with ReadCtx zero, and a follower echoes the
-// ReadCtx of exactly the append it answers, so only an answer to the stamped
-// frame itself can confirm the round. A write is self-repairing, every later
-// MsgApp re-offers the entries until matchIndex moves; a read round is not:
-// lose the one stamped frame toward the only follower able to confirm it and
-// the round is dead, its context sits in pendingReads unanswered and the
-// search riding on it stays parked on the leader.
+// raft.RequestRead is the only place that puts a nonzero ReadCtx on an
+// append. The heartbeats of Tick and the repairs of handleAppResp carry zero,
+// and a follower echoes the ReadCtx of the append it answers, so only the
+// answer to that one frame can confirm the round. A write repairs itself,
+// because every later MsgApp offers the entries again. A read round does not:
+// if its frame is lost toward the only follower that can confirm it, the
+// search stays parked on the leader.
 //
-// Why that does not break correctness: recovery is the CLIENT layer's job.
-// The router re-emits an attempt that has gone unanswered for
-// retransmitTimeout ticks (DEFER-011) as a FRESH request, and the node
-// registers a FRESH read round for it; the production client above the
-// router (naylampd) re-emits on a rotated view every reemitInterval on top
-// of that. The test below kills exactly one read round with a targeted drop
-// and shows the re-emission completing the search within its budget, which
-// is the documented contract: the server does not retransmit read rounds,
-// the client recovers them.
+// That is not a loss of correctness, and the client recovers from it. A router
+// that is ticked sends again an attempt that has gone unanswered for
+// retransmitTimeout ticks, as a new request, and the node opens a new round for
+// it. The client of naylampd also repeats the operation on a rotated view every
+// reemitInterval. The test below drops one read round and shows that the search
+// completes within its budget.
 //
-// This test is DOCUMENTARY and green. It is not the reproducer of the
-// remaining real-infra Search hang, which is a transport bug pinned red by
-// the TCP tests under engine/cluster. An optional server-side fix,
-// re-stamping pending read contexts onto heartbeat appends so a lost round
-// heals within one heartbeat interval with no client involved, is recorded
-// as a DEFER and deliberately not built here: it would buy recovery latency,
-// not correctness, at the price of touching the sealed raft core.
+// The server could also put the pending contexts on its heartbeats, so that a
+// lost round would heal in one heartbeat. It would recover sooner and would not
+// be more correct, and it would change the consensus core.
 
 // dropStampedAppendTransport swallows exactly one MsgApp carrying a nonzero
 // ReadCtx toward one destination and forwards everything else untouched. The
@@ -106,8 +97,8 @@ type readRoundLostOutcome struct {
 func runReadRoundLostScenario(t *testing.T) readRoundLostOutcome {
 	t.Helper()
 
-	// seed is a runtime var so the per-node mix wraps mod 2^64 exactly as the
-	// sealed sweep's does; a const would overflow at compile time.
+	// seed is a runtime var so the per-node mix wraps mod 2^64, as in the
+	// seeded sweep; a const would overflow at compile time.
 	var seed uint64 = 0x4EAD
 
 	// Latency jitters so deliveries reorder, but nothing drops or duplicates
@@ -244,10 +235,9 @@ func runReadRoundLostScenario(t *testing.T) readRoundLostOutcome {
 	net.Partition(leader, victim)
 	drops[leader].dropTo = healthy
 
-	// The client: exactly ONE Search through the router. The router itself
-	// re-emits an unanswered attempt after retransmitTimeout ticks, which is
-	// precisely the client-layer recovery under documentation, so the budget
-	// spans several of those windows plus the redirect and resolution paths.
+	// One Search through the router. The router sends it again after
+	// retransmitTimeout ticks, so the budget covers several of those plus the
+	// redirect and the resolution.
 	const clientBudget = 240
 	opID, err := rh.Search([]float32{1, 0, 0}, 1)
 	if err != nil {
@@ -282,7 +272,7 @@ func runReadRoundLostScenario(t *testing.T) readRoundLostOutcome {
 // round: the server never retransmits a read round on its own, so nothing
 // can resolve the search before the retransmit window opens, which is the
 // asymmetry under documentation. If the completion assertions here ever
-// fail, the client re-emission does NOT cover a lost read round and the
+// fail, the client re-emission does not cover a lost read round and the
 // asymmetry is a live bug, not a documented non-issue: treat that as a new
 // finding, not a flake.
 func TestClusterDST_ReadRoundLostRecoversByClientResend(t *testing.T) {

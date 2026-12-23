@@ -9,33 +9,18 @@ import (
 	"naylamp/engine/faultio"
 )
 
-// The Phase 2 durability claim has a carrier the product actually starts, and
-// it is this one, not persist.DB: naylampd runs a Raft node, and the fsync that
-// stands between a client write and its acknowledgement is the one in
-// AppendEntries.
+// These tests are about the write path that naylampd runs: a Raft node, and the
+// fsync in AppendEntries that stands between a client write and its
+// acknowledgement. The power is cut at the IO layer, so what survives is what
+// crossed that barrier and nothing else.
 //
-// Until these two arms existed, nothing defended it: removing that fsync
-// compiled, started, and left the whole short suite green. That is no longer
-// true, and the sentence is in the past tense on purpose. Remove it now and the
-// positive arm below reports the first acknowledged entry it lost.
+// The red arms use a barrier that does nothing, an opener whose files accept
+// Sync and ignore it, and leave the code of the node as it is. The same failure
+// reaches production through a drive that ignores a cache flush, or a
+// filesystem mounted without barriers.
 //
-// These two arms tell the difference. Power is cut at the IO layer, so what
-// survives is what crossed the barrier and nothing else.
-//
-// The red arm is built from a deaf barrier rather than from a mutated build.
-// The sabotage is an opener whose files accept Sync and do nothing with it. The
-// node's code is untouched: it calls Sync exactly where it always did, and the
-// call is a lie. That models more than a build with the line deleted. It is
-// also what a drive that ignores a cache flush does, and what a filesystem
-// mounted with barriers off does, which are the ways this failure actually
-// reaches production rather than the way it reaches a diff.
-//
-// What neither arm reaches: the hard state and the snapshot are replaced through a temp file that is
-// fsynced and then renamed. Renames are not intercepted by the model, which
-// treats them as durable the instant they happen, so a lost barrier on THAT
-// path does not show up here. The entry log is what these arms cover, and the
-// entry log is where an acknowledged client write lives. See DEFER-028 for the
-// same blind spot found on the other engine.
+// The model takes a rename as durable at once, so a missing fsync of the
+// directory does not show here.
 
 // TestDropUnsynced_AppendedEntriesSurvivePowerLoss is the positive arm: cut the
 // power in the middle of the write stream and every batch AppendEntries
@@ -55,8 +40,8 @@ func TestDropUnsynced_AppendedEntriesSurvivePowerLoss(t *testing.T) {
 }
 
 // TestDropUnsynced_WithoutFsyncAppendedEntriesAreLost is the red arm. A node
-// whose barrier does nothing must lose entries it acknowledged. If this goes
-// green, AppendEntries could stop fsyncing tomorrow and nobody would find out.
+// whose barrier does nothing must lose entries it acknowledged. If it does not,
+// the test above would not notice a missing fsync either.
 func TestDropUnsynced_WithoutFsyncAppendedEntriesAreLost(t *testing.T) {
 	lostSomewhere := 0
 	for s := uint64(1); s <= 20; s++ {
@@ -213,19 +198,14 @@ func appendBatches(s *Storage, seed uint64, onAck func()) []Entry {
 	return acked
 }
 
-// The hard state is a separate arm because it is a separate claim. The entry
-// log carries acknowledged client writes; the hard state carries Term and Vote,
-// and a node that comes back having forgotten its vote can hand out a second one
-// in the same term and help elect two leaders. That is a safety property, not a
-// durability one, and losing it costs more than losing a write.
+// The hard state has tests of its own because it is a separate claim. The entry
+// log carries acknowledged client writes. The hard state carries Term and Vote,
+// and a node that comes back having forgotten its vote can vote twice in the
+// same term and help elect two leaders.
 //
-// It needed its own arm for a reason worth recording. The hard state is replaced
-// by writing a temp file, fsyncing it and renaming it into place, and the
-// injector used to key its bookkeeping on the path a file was opened under. At
-// crash time the temp name was gone, so it skipped the file, so the fsync was
-// invisible: deleting it left every package in the tree green. An adversarial
-// review found that, the injector now follows files by identity through the
-// rename, and these two arms are what stop it from coming back.
+// The hard state is replaced by writing a temporary file, syncing it and
+// renaming it into place. The injector follows a file by its identity through
+// the rename, so a missing fsync there shows.
 
 // TestDropUnsynced_HardStateSurvivesPowerLoss is the positive arm: a hard state
 // that SaveHardState acknowledged has to come back exactly.

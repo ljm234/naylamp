@@ -8,11 +8,10 @@ import (
 )
 
 // pumpHoldingBackAfterFirst routes frames like pump, except that the replica
-// named laggard receives at most ONE. That is the whole mechanism this row
-// needs: the first frame the leader sends it is the append carrying the entry,
-// so it persists that entry; everything after -- including the append that would
-// tell it the entry is committed -- is dropped on the floor, which is what a
-// power cut does to a message still in flight.
+// named laggard receives only one. The first frame the leader sends it is the
+// append that carries the entry, so it persists that entry. Everything after it
+// is dropped, including the append that would say the entry is committed, as a
+// power cut does to a message on its way.
 func pumpHoldingBackAfterFirst(t *testing.T, nodes map[cluster.NodeID]*Node, seed [][]byte, laggard cluster.NodeID, budget int) {
 	t.Helper()
 	queue := append([][]byte(nil), seed...)
@@ -34,22 +33,17 @@ func pumpHoldingBackAfterFirst(t *testing.T, nodes map[cluster.NodeID]*Node, see
 	}
 }
 
-// TestPersisted_ClusterReachesPersistedPastCommitted is V2b, and it is the row
-// that separates "the accessor's arithmetic is right" from "the state it reads
-// is one this engine actually reaches".
+// TestPersisted_ClusterReachesPersistedPastCommitted shows that the
+// engine really reaches the state Raft.PersistedEntries is for: a
+// replica that has an entry on disk and does not know yet that it is
+// committed. TestPersisted_ReachesPastTheCommitIndex, in engine/raft,
+// builds that state by hand.
 //
-// V2a builds the gap by hand: a hard state written one short of the log. That
-// proves the accessor reports the gap; it asserts by construction that the gap
-// exists. This row makes the ENGINE produce it, with real barriers and no
-// sabotage anywhere, by doing to one follower exactly what a cut does: letting
-// it receive the append that carries the entry and never the one that says the
-// entry is committed. The leader commits on the other follower's acknowledgement
-// and answers the client, which is the acknowledgement the gate's manifest
-// records. Then the power goes.
-//
-// The replica that comes back holds the entry on its platter and below its
-// commit index, and that is DEFER-102 in one sentence: the committed reading
-// calls that replica unfaithful, and it lost nothing.
+// One follower receives the append that carries the entry and never the one
+// that says it is committed. The leader commits with the acknowledgement of the
+// other follower and answers the client, and then the power goes out. The
+// replica comes back with the entry on disk and past its commit index, so
+// CommittedCommands does not show it although nothing was lost.
 func TestPersisted_ClusterReachesPersistedPastCommitted(t *testing.T) {
 	const seed = 909
 	c := newPowerLossCluster(t, seed, func(d *faultio.Disk) faultio.Opener { return d.Opener() })

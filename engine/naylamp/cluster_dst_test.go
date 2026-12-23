@@ -34,12 +34,10 @@ type clusterSeedOutcome struct {
 	shardHash  [2][32]byte
 	oracleSize int
 	elections  int
-	// reelections counts only the leader changes AFTER each shard's first, and
-	// exists because elections alone cannot fail: the init loop at G3 t.Fatalf's
-	// unless both shards seat a leader, so elections >= 2 per seed holds by
-	// construction before any gate reads it. A re-election is the thing the
-	// anti-Eaton clause actually means by "elecciones forzadas", and it is zero
-	// on any seed whose fault schedule never deposed anyone.
+	// reelections counts the leader changes after the first one of each shard.
+	// The setup needs a leader in both shards, so a count of all elections is
+	// at least two in every run and shows nothing. A re-election happens only
+	// when a fault deposed a leader.
 	reelections  int
 	partitions   int
 	crashes      int
@@ -48,21 +46,22 @@ type clusterSeedOutcome struct {
 	stats        cluster.SimStats
 }
 
-// runClusterSeed builds a two-shard, six-replica cluster over one seeded SimNet,
-// runs a bounded chaos schedule of client ops and faults against a RouterHost,
-// then quiesces and asserts the equality-of-replicas and observable-durability
-// invariants. Everything it depends on is a pure function of the seed, so the
-// same seed replays the same history (see TestClusterDST_DeterministicReplay).
+// runClusterSeed builds a two-shard, six-replica cluster over one seeded
+// SimNet, runs a bounded schedule of client operations and faults against a
+// RouterHost, waits until the cluster is quiet, and asserts that the replicas
+// are equal and that what was acknowledged is there. It depends only on the
+// seed, so the same seed replays the same history (see
+// TestClusterDST_DeterministicReplay).
 //
-// Durability here is Option A, observable: the harness never reads a node's
-// committed log. The invariant is that every operation the RouterHost acked is
-// present in the converged state with its last value, the per-shard record count
-// matches the oracle, and a shard's replicas are identical by hash. Read
-// linearizability is checked the same observable way, during the schedule under
-// active faults: right after a write or delete acks, a scatter-gather read of
-// that id must reflect the ack, read-your-writes and read-your-deletes, the
-// observable consequence of the ReadIndex barrier. Literal exactly-once at the
-// log level is DEFER-013 and literal read-index linearizability is DEFER-014.
+// Durability is checked from the outside, and the harness does not read the
+// committed log of a node. Every operation the RouterHost acknowledged is
+// present at the end with its last value, the number of records of each shard
+// matches the oracle, and the replicas of a shard have the same hash. Reads are
+// checked in the same way while faults are active: after the ack of a write or
+// a delete, a search for that id has to reflect it, which is the visible effect
+// of the ReadIndex barrier. The log and the read index themselves are checked
+// in TestClusterDST_CommittedLogIsFaithful and
+// TestClusterDST_ReadIndexLinearizableLiteral.
 func runClusterSeed(t *testing.T, seed uint64) clusterSeedOutcome {
 	t.Helper()
 
@@ -191,9 +190,9 @@ func runClusterSeed(t *testing.T, seed uint64) clusterSeedOutcome {
 		net.Tick()
 		trackElections()
 	}
-	// drivePoll spends a bounded tick budget waiting for one op to resolve. The
-	// client has no protocol timeout yet (DEFER-011): an op that does not resolve
-	// inside its budget simply never acks.
+	// drivePoll waits a bounded number of ticks for one operation. This harness
+	// does not tick the RouterHost, so nothing is sent again, and an operation
+	// that does not resolve in that time is never acknowledged.
 	drivePoll := func(opID uint64, budget int) (RouteResult, bool) {
 		for i := 0; i < budget; i++ {
 			advance()
@@ -272,21 +271,21 @@ func runClusterSeed(t *testing.T, seed uint64) clusterSeedOutcome {
 	const opBudget = 30
 	const searchBudget = 18
 	const opReissues = 10
-	// readCheckBudget bounds the ticks a read-your-writes probe waits for its
-	// scatter-gather to complete; readCheckProb is how often the chaos schedule
-	// fires a probe right after a write or delete ack. A probe that does not
-	// complete inside the budget asserts nothing (DEFER-011), so the budget only
-	// needs to be generous enough that a healthy cluster's read lands.
+	// readCheckBudget bounds the ticks a read has to complete, and
+	// readCheckProb is how often the schedule fires one right after the
+	// ack of a write or a delete. A read that does not complete inside
+	// the budget asserts nothing, so the budget only has to be enough
+	// for a healthy cluster.
 	const readCheckBudget = 60
 	const readCheckProb = 0.5
 
-	// reissueUntilOK drives one idempotent write to a definitive OK ack, re-issuing
-	// a FRESH operation past transient loss, which is the RouterHost caller
-	// contract (the client has no protocol retransmit, DEFER-011). It is called
-	// only when the target shard is unimpaired, so it keeps full quorum for the
-	// whole call (faults toggle in the chaos loop, never inside a poll) and the
-	// write is guaranteed to commit; re-issuing only overcomes a lost request or
-	// ack. It returns true once the write has provably committed.
+	// reissueUntilOK drives a write to an OK, with a new operation for each
+	// attempt. That is what a caller of the RouterHost is expected to do,
+	// since nothing is sent again here. It is called only when the target
+	// shard has no fault, and faults do not change during the call, so the
+	// shard keeps its full quorum and the write commits. A new attempt only
+	// makes up for a lost request or a lost ack. It returns true once the
+	// write is known to be committed.
 	reissueUntilOK := func(issue func() (uint64, error)) bool {
 		for attempt := 0; attempt < opReissues; attempt++ {
 			opID, err := issue()
@@ -300,23 +299,19 @@ func runClusterSeed(t *testing.T, seed uint64) clusterSeedOutcome {
 		return false
 	}
 
-	// checkReadYourWrite issues one linearizable read of id's own vector right
-	// after that id's write or delete was drained to a definitive ack, and asserts
-	// the observable consequence of the ReadIndex barrier. It is called inline from
-	// runOp, so the read is emitted before runOp returns and before any other
-	// schedule op can touch id: the ack strictly precedes the read, and no fault
-	// toggles in between because injectFault runs only after runOp returns.
-	// present=true is a read-your-writes probe: vecFor is injective and self
-	// separated, so id sits at distance zero to its own vector and must come back
-	// as the global nearest. present=false is a read-your-deletes probe: id must
-	// not appear at any rank. The read is a scatter-gather via the RouterHost,
-	// served on each shard's leader behind the applied>=readIndex barrier (see
-	// Node.ReadServable in node.go), never on a stale follower, so a completed read
-	// reflects every write committed before its read index and thus the ack that
-	// preceded it. A read that does not complete asserts nothing: with no client
-	// retransmit (DEFER-011) a dropped leg leaves the op unresolved, which is not a
-	// violation. readsChecked counts only reads that completed and were asserted,
-	// so the coverage gate can require the property was actually exercised.
+	// checkReadYourWrite searches for the vector of id right after a write or a
+	// delete of that id was acknowledged, and asserts that the answer reflects
+	// it. runOp calls it before it returns, so no other operation touches id in
+	// between, and faults change only after runOp returns.
+	//
+	// With present=true, id has to come first: vecFor gives every id a vector
+	// of its own, so id is at distance zero from the query. With present=false,
+	// id must not appear at any rank. The search goes through the RouterHost to
+	// the leader of each shard, behind the barrier applied >= readIndex (see
+	// Node.ReadServable in node.go), so a search that completes reflects every
+	// write committed before its read index. One that does not complete,
+	// because a message was lost, asserts nothing. readsChecked counts the
+	// searches that completed, so that the coverage check can require some.
 	checkReadYourWrite := func(id uint64, present bool) {
 		// Probe only when id's shard has full quorum at this instant: a scatter
 		// gather needs every shard's leg to answer, so an impaired shard just means
@@ -330,7 +325,7 @@ func runClusterSeed(t *testing.T, seed uint64) clusterSeedOutcome {
 		}
 		res, done := drivePoll(opID, readCheckBudget)
 		if !done || res.Status != StatusOK || res.Exhausted {
-			return // did not complete: assert nothing, DEFER-011
+			return // did not complete: assert nothing
 		}
 		if present {
 			if len(res.Neighbors) < 1 || res.Neighbors[0].ID != id {
@@ -348,17 +343,12 @@ func runClusterSeed(t *testing.T, seed uint64) clusterSeedOutcome {
 
 	// runOp issues one client operation chosen by the schedule.
 	//
-	// Writes go only to an unimpaired shard and are driven to a real OK ack. An
-	// at-most-once client protocol with no retransmit cannot keep an exact,
-	// independent oracle otherwise: a write to a shard that can commit but whose
-	// ack is lost would leave a record the oracle never saw, and a write to a
-	// shard without quorum can leave an uncommitted entry that commits late at
-	// heal. Restricting writes to a full-quorum shard and confirming the ack
-	// closes both holes, so an acked write is committed exactly once as far as the
-	// converged state can tell (literal log-level exactly-once stays DEFER-013),
-	// and the oracle is a faithful model of the committed data. Faults still run
-	// against the other shard and between writes, so the durability of every
-	// committed write is proved across the full fault history.
+	// Writes go only to a shard with no fault, and are repeated until they get
+	// an OK. Without that, the oracle could not know what is committed. If only
+	// the ack is lost, the cluster has a record the oracle never saw. In a
+	// shard without quorum an entry can stay uncommitted and commit later, when
+	// the fault ends. With it, the oracle is an exact model of the committed
+	// data. Faults still run against the other shard and between writes.
 	runOp := func() {
 		switch kind := chaos.IntN(10); {
 		case kind < 6: // put an id with its deterministic vector
@@ -554,13 +544,11 @@ func runClusterSeed(t *testing.T, seed uint64) clusterSeedOutcome {
 			}
 			return order[a] < order[b]
 		})
-		// The client has no protocol retransmit yet (DEFER-011): on a lossy
-		// fabric a dropped request or response leaves a search leg with no reply
-		// and the op never terminates. The RouterHost contract for exactly this
-		// is that the caller re-issues a FRESH operation on its own deadline, so
-		// the harness retries a fresh search until one round-trip survives. This
-		// overcomes transient loss only; a completed search with the wrong
-		// contents still fails the assertions below.
+		// On a fabric that loses messages, a lost request or response leaves a
+		// part of the search with no answer, and nothing is sent again here, so
+		// the search would never end. The harness issues a new one until one
+		// completes. That makes up for a lost message only: a search that
+		// completes with the wrong contents still fails below.
 		res, done := RouteResult{}, false
 		for attempt := 0; attempt < 12 && !done; attempt++ {
 			opID, serr := rh.Search(query, len(order))
@@ -615,30 +603,14 @@ func runClusterSeed(t *testing.T, seed uint64) clusterSeedOutcome {
 // TestClusterDST_Seeded sweeps the distributed harness across many seeds and
 // gates on the coverage the schedule actually exercised.
 func TestClusterDST_Seeded(t *testing.T) {
-	// Seed budget and parsing follow the shape of the raft safety sweep
-	// (TestRaft_SafetyInvariants_Seeded and its NAYLAMP_RAFT_SEEDS gate), but not
-	// its count: that sweep defaults to 300 seeds and this one to 500, both 40
-	// under -short, with NAYLAMP_CLUSTER_SEEDS overriding the count here.
-	// A replay of one pinned seed lives in TestClusterDST_SeededReplay, and this
-	// test refuses to become one.
+	// The number of seeds is 500 by default and 40 with -short, and
+	// NAYLAMP_CLUSTER_SEEDS overrides it.
 	//
-	// It used to accept NAYLAMP_CLUSTER_SEED itself and skip the coverage gate for
-	// that run, on the reasoning that one seed cannot carry a per-seed floor, which
-	// is true, and that printing the exemption kept the skip honest, which is FALSE
-	// and is why the shape changed. Go discards a passing test's output entirely
-	// without -v: t.Logf, os.Stdout and os.Stderr alike. phase_pre in gate/omnibus.sh
-	// runs exactly `go test ./naylamp/ -run '^TestClusterDST_Seeded$' -count=1` with
-	// no -v, so a NAYLAMP_CLUSTER_SEED left exported from an earlier replay would
-	// have collapsed the sealed 500-seed gate to one ungated seed and still printed
-	// nothing but `ok`. An exemption nobody can see is the illusory coverage this
-	// gate exists to refuse. That phase sanitizes the environment now, and it names
-	// this comment as the reason; the citation is by function because it used to be
-	// by line number and the line moved the day the sanitizing went in.
-	//
-	// So the pin is refused here rather than honored, and the replay carries its
-	// meaning in its NAME instead of in a log line that the default invocation
-	// throws away. The anchored -run pattern above does not match the replay, so
-	// the sealed gate now fails loudly on a stray pin instead of passing quietly.
+	// NAYLAMP_CLUSTER_SEED names one seed to replay. It is refused here and
+	// belongs to TestClusterDST_SeededReplay. If this test took it and
+	// skipped the coverage check, a variable left over from an earlier
+	// replay would reduce the sweep to one seed, and `go test` without -v
+	// would print nothing but ok.
 	if env := os.Getenv("NAYLAMP_CLUSTER_SEED"); env != "" {
 		t.Fatalf("NAYLAMP_CLUSTER_SEED=%q pins a single seed, which cannot carry the coverage gate: this test IS the gated sweep. Unset it here and run TestClusterDST_SeededReplay for a replay", env)
 	}
@@ -673,58 +645,25 @@ func TestClusterDST_Seeded(t *testing.T) {
 	}
 	nseeds := end - start + 1
 
-	// The summary prints BEFORE the gate so a run that trips a floor still shows
-	// every counter beside the one that tripped, which is what a diagnosis needs.
+	// The summary prints before the check, so that a run that falls below a
+	// floor still shows every counter.
 	t.Logf("cluster DST: seeds=%d elections=%d reelections=%d partitions=%d crashes=%d acked=%d readsChecked=%d sent=%d dropped=%d dup=%d partitionDrops=%d noReceiver=%d",
 		nseeds, elections, reelections, partitions, crashes, acked, readsChecked,
 		stats.Sent, stats.DroppedByFault, stats.Duplicated, stats.DroppedByPartition, stats.DroppedNoReceiver)
 
-	// G5: coverage gate, what the Eaton 2024 DST trap entry of the risk list and
-	// the Objective of Subphase 3.5 call "minimos por corrida". Both are in
-	// NAYLAMP_PHASE_3.md, which lives OUTSIDE this repository, in the workspace
-	// directory beside it, so a clone does not carry it. Named and not numbered,
-	// corrected on 17 August 2026; the reasoning is in the hard rule of
-	// DEFER-035.
+	// The coverage check. A sweep in which the faults did not happen proves
+	// nothing, so every counter has a floor. A floor is a rate per seed and not
+	// a total, so it means the same when the number of seeds changes.
 	//
-	// It used to be six comparisons to zero over the whole
-	// sweep, which is not a minimum per run: one seed with one ack and one dropped
-	// frame satisfied all six no matter how many seeds ran beside it. Two things
-	// changed here, and both are load-bearing.
+	// The sweep depends only on its seeds, so these counters are exact, and a
+	// tree that did not change cannot fall below a floor by chance. A change of
+	// the schedule can. The tightest floor is the one of crashes, at about half
+	// of what the schedule gives.
 	//
-	// First, every floor is now a RATE PER SEED, not a count. A fixed count rots
-	// in both directions: raise the seed budget and yesterday's number stops being
-	// a floor, lower it and the number stops being reachable. A rate scales with
-	// the run by construction and needs no maintenance when the budget moves.
+	// Elections have no floor, because the setup already needs one per shard.
 	//
-	// The rates are NOT uniform against what the schedule produces, and quoting a
-	// single fraction for them would misreport the headroom in both directions.
-	// Measured over 60 seeds, floor against observed: re-elections 15/47 (3.1x
-	// margin), partitions 15/33 (2.2x), crashes 30/62 (2.1x), acked 120/337 (2.8x),
-	// reads 30/114 (3.8x), fault drops 600/3674 (6.1x), duplicates 600/3261 (5.4x),
-	// partition drops 120/852 (7.1x). The floors run between a seventh and a half
-	// of observed: the fabric counters sit furthest below because a schedule change
-	// moves them most, and the TIGHTEST is crashes, followed by partitions.
-	//
-	// The budget that decides a pull request is 40 seeds, not 60, since CI runs
-	// -short (.github/workflows/ci.yml) and testing.Short() picks 40 above. There
-	// the binding margin is tighter still: crashes 20/39 is 1.95x, partitions 10/26
-	// is 2.60x, and everything else is looser. So crashes at 40 seeds is the one
-	// number to look at first if a schedule edit ever trips this gate.
-	//
-	// The sweep is a pure function of its seeds, so all of these are exact rather
-	// than sampled: the margin is headroom against a future edit to the schedule,
-	// never against run-to-run noise, and no rerun of an unchanged tree can drift
-	// across a floor.
-	//
-	// Second, the elections floor is gone and reelections stands in its place. The
-	// old one could not fail: the init loop at G3 t.Fatalf's unless both shards
-	// seat a leader, so elections >= 2 per seed was true before the gate read it.
-	// A decorative check is worse than none, because its green reads as an
-	// attestation. Re-elections carry what the clause meant.
-	//
-	// The three fabric counters are uint64 on SimStats and the sweep's own are
-	// int; they meet here as int, which cannot overflow, since every one of them
-	// is bounded by the frames a bounded seed budget can emit.
+	// The three counters of the fabric are uint64 and the others int. They fit
+	// in an int, because a sweep of this size cannot send that many frames.
 	floors := []struct {
 		name     string
 		got      int
@@ -753,18 +692,11 @@ func TestClusterDST_Seeded(t *testing.T) {
 	}
 }
 
-// TestClusterDST_SeededReplay re-runs ONE seed of the sweep, the seed named by
-// NAYLAMP_CLUSTER_SEED, and skips when that variable is unset.
-//
-// It exists so a pin can never be mistaken for the gated sweep. It runs the
-// identical scenario through the identical runClusterSeed, so every per-seed
-// invariant a failing seed violated is violated here too and reproduces exactly,
-// which is what a replay is for. What it does NOT do is gate on coverage, and it
-// cannot: a per-seed floor over one seed distinguishes nothing, since a healthy
-// seed is entitled to have partitioned zero times. That is not a hole because
-// this test's name is not the sweep's, and TestClusterDST_Seeded refuses to run
-// at all while the pin is set, so no invocation can quietly serve a one-seed
-// green where a five-hundred-seed gated green was expected.
+// TestClusterDST_SeededReplay runs again one seed of the sweep, the one
+// NAYLAMP_CLUSTER_SEED names, and skips when the variable is not set. It runs
+// the same runClusterSeed, so a seed that failed in the sweep fails here in
+// the same way. It does not check coverage, because one healthy seed may have
+// had no partition at all.
 func TestClusterDST_SeededReplay(t *testing.T) {
 	env := os.Getenv("NAYLAMP_CLUSTER_SEED")
 	if env == "" {
@@ -780,11 +712,11 @@ func TestClusterDST_SeededReplay(t *testing.T) {
 		oc.stats.Sent, oc.stats.DroppedByFault, oc.stats.Duplicated, oc.stats.DroppedByPartition, oc.stats.DroppedNoReceiver)
 }
 
-// TestClusterDST_DeterministicReplay drives one fixed seed twice down the
-// identical path and requires the identical conclusion, requirement 3.5.8.
-// Everything the run depends on, the fabric generator, the per-node election
-// generators, and the chaos schedule, is a pure function of the seed, so the
-// converged state hash per shard and the oracle size must match across replays.
+// TestClusterDST_DeterministicReplay drives one fixed seed twice and
+// requires the same conclusion. Everything the run depends on, the fabric
+// generator, the election generators of the nodes and the chaos schedule, is
+// a pure function of the seed, so the converged state hash per shard and the
+// oracle size must match.
 func TestClusterDST_DeterministicReplay(t *testing.T) {
 	const seed uint64 = 0x0DDC0FFEE
 	a := runClusterSeed(t, seed)
@@ -799,25 +731,19 @@ func TestClusterDST_DeterministicReplay(t *testing.T) {
 	}
 }
 
-// TestClusterDST_SilentTargetRecoversByProtocol proves the DEFER-011 retransmit
-// that 4.1a added actually recovers a lost frame under a real fault, on the same
-// logical clock the cluster runs on, and WITHOUT the caller re-issuing the
-// operation.
+// TestClusterDST_SilentTargetRecoversByProtocol checks that the router recovers
+// a lost frame by sending it again, on the clock of the cluster and without a
+// new operation from the caller.
 //
-// It is deliberately separate from TestClusterDST_Seeded and its runClusterSeed.
-// That sweep never ticks the RouterHost, so a Router there never times an attempt
-// out, and wiring a tick into its advance would change the sealed sweep's message
-// history, its coverage counters and its per-shard hashes. This test brings its
-// own small deterministic harness whose advance DOES tick the RouterHost, so the
-// retransmit path gets real coverage while the 500-seed sweep stays untouched.
+// It has a small harness of its own, because the sweep above does not tick
+// the RouterHost. Adding that there would change its message history, its
+// counters and its hashes.
 //
-// The fault is a silent target. One replica keeps receiving requests and keeps
-// committing them with its peers, but every response it sends the router is
-// dropped: it does its job and answers into a void. The router hears nothing, so
-// only its own retransmit, fired by Tick on the fabric clock, keeps the operation
-// alive until the channel heals and one ack finally lands. Because the caller
-// issues exactly one Upsert and never retries, a terminal OK can only be the
-// protocol recovering, never a fresh caller operation.
+// One replica goes on receiving requests and committing them with its peers,
+// but every response it sends to the router is dropped. Only the retransmission
+// of the router, driven by Tick, keeps the operation alive until the fault ends
+// and one ack arrives. The caller issues one Upsert and never repeats it, so a
+// final OK can only come from the protocol.
 func TestClusterDST_SilentTargetRecoversByProtocol(t *testing.T) {
 	// seed is a runtime var, not a const, so the per-node mix below wraps mod 2^64
 	// exactly as runClusterSeed's does with its seed parameter; a const seed would
@@ -893,13 +819,10 @@ func TestClusterDST_SilentTargetRecoversByProtocol(t *testing.T) {
 		t.Fatalf("router host: %v", err)
 	}
 
-	// advance is this test's round and, unlike the sealed sweep's advance, it also
-	// ticks the RouterHost. net.Clock().Now() is the right clock to feed: the
-	// ManualClock advances by one on every net.Tick, so it is monotone and moves
-	// exactly one tick per round, the same cadence the nodes tick their own clocks
-	// at. Feeding it to rh.Tick lets the Router time an unanswered attempt out on
-	// the very clock the cluster runs on, which is what 4.1a made possible and what
-	// runClusterSeed deliberately does not do.
+	// advance is the round of this test, and unlike the one of the sweep it
+	// also ticks the RouterHost. net.Clock().Now() is the clock to give it: it
+	// moves one tick on every net.Tick, at the pace of the nodes, so the Router
+	// times an unanswered attempt out on the same clock the cluster runs on.
 	advance := func() {
 		tickHosts(t, hosts, shard)
 		net.Tick()
@@ -940,11 +863,10 @@ func TestClusterDST_SilentTargetRecoversByProtocol(t *testing.T) {
 	// blocks a heartbeat.
 	net.Partition(leader, routerID)
 
-	// Issue EXACTLY ONE operation. No reissueUntilOK and no second Upsert: the
-	// caller emits once and then only polls. The router's first attempt lands on
-	// the leader, directly or after a follower's NotLeader redirect whose reply is
-	// not muted, the leader commits and answers OK, and that OK is swallowed by the
-	// mute.
+	// One operation, with no reissueUntilOK and no second Upsert: from here the
+	// caller only polls. The first attempt reaches the leader, directly or
+	// after the NotLeader answer of a follower, the leader commits and answers
+	// OK, and the mute drops that OK.
 	const writeID uint64 = 7
 	vec := vecFor(writeID)
 	opID, err := rh.Upsert(writeID, vec)
@@ -952,13 +874,11 @@ func TestClusterDST_SilentTargetRecoversByProtocol(t *testing.T) {
 		t.Fatalf("upsert: %v", err)
 	}
 
-	// Drive past retransmitTimeout so at least one retransmit fires, but stay well
-	// under the op's budget of 3*len(group) = 9 attempts so it cannot exhaust. Each
-	// retransmit re-aims at the SAME muted leader: emitAttempt only moves targetIdx
-	// on a NotLeader reply, and a muted leader never gets one back to the router. So
-	// while the mute holds, every attempt answers into the void and the op cannot
-	// resolve. This window both runs the retransmit machinery and sets up the
-	// sub-check below.
+	// Long enough for at least one retransmission, and well under the limit of
+	// 3*len(group) = 9 attempts. Each one goes to the same leader, because
+	// emitAttempt changes the target only on a NotLeader answer, and none
+	// arrives from a muted leader. So the operation cannot resolve while the
+	// mute holds, which is what the check below asserts.
 	const muteWindow = int(retransmitTimeout)*2 + 20
 	for i := 0; i < muteWindow; i++ {
 		advance()
@@ -1000,40 +920,27 @@ func TestClusterDST_SilentTargetRecoversByProtocol(t *testing.T) {
 	}
 }
 
-// TestClusterDST_CommittedLogIsFaithful audits the committed log of every shard
-// through the read-only accessor of 4.2 (Node.CommittedCommands, backed by
-// Raft.CommittedEntries) and asserts it is a FAITHFUL and COMPLETE record of the
-// converged state (DEFER-013). It runs a small two-shard cluster of real nodes
-// under crash chaos to convergence, then for each shard reads a replica's
-// committed commands, replays them in index order, and asserts: no phantoms
-// (every committed id is one the schedule wrote), correct sharding (every id
-// maps to the shard whose log holds it), and a faithful replay (every replica's
-// committed log replays to exactly the oracle's live set for that shard, so the
-// replicas agree on the resulting state).
+// TestClusterDST_CommittedLogIsFaithful checks that the committed log of every
+// shard is a complete record of its final state. It reads the log through
+// Node.CommittedCommands, which only reads. It runs a small two-shard cluster
+// of real nodes with crashes until it converges, replays the committed commands
+// of every replica in index order, and asserts three things: every committed id
+// is one the schedule wrote, every id maps to the shard whose log holds it, and
+// the replay gives the live set of the oracle for that shard.
 //
-// It is a dedicated test with its own small harness: it never touches
-// runClusterSeed or the sealed sweep, so the 500-seed sweep's numbers stay
-// exactly as they were. The harness is the deterministic pump of the router
-// integration tests over raw nodes, not SimNet, so the audit reads
-// Node.CommittedCommands directly without reaching through a Host and without a
-// clock or goroutine of its own.
+// It has a harness of its own, the deterministic pump of the router tests over
+// nodes without SimNet, so it does not change the numbers of the sweep.
 //
-// The claim is deliberately log-fidelity, NOT physical exactly-once. A client
-// reqID never travels in a log entry (command.go), and a re-issue or a
-// retransmission commits duplicate idempotent entries the node does not
-// deduplicate. The schedule repeats ids on purpose, so duplicate committed
-// upserts of one id are the common case; the replay overwrites and the final
-// state is correct, and the checker counts those duplicates as expected, never
-// as a violation. The accessor is read-only by construction: the audit only
-// reads committed entries and decodes them, it never proposes, applies or emits.
+// It does not claim that an operation is in the log exactly once. A log
+// entry does not carry the id of the request (see command.go), so a write
+// that is repeated or sent again commits a duplicate, and a replay
+// overwrites it. The schedule repeats ids on purpose. The duplicates are
+// counted and are not a violation.
 func TestClusterDST_CommittedLogIsFaithful(t *testing.T) {
-	// Seed budget follows TestClusterDST_Seeded's pattern but with its OWN env,
-	// NAYLAMP_FAITHFUL_SEEDS, so scaling this audit does not also scale the sealed
-	// sweep and vice versa: each is a multi-minute cost under race, and one knob
-	// governing both would couple them. The default stays modest, 40, and short
-	// drops to 6, so a local go test is quick; the DONE of >=500 seeds is met by
-	// NAYLAMP_FAITHFUL_SEEDS=500 in CI. NAYLAMP_FAITHFUL_SEED (singular) pins one
-	// seed for a replay.
+	// The number of seeds has a variable of its own, NAYLAMP_FAITHFUL_SEEDS, so
+	// that this test and the sweep can be scaled apart: each one takes minutes
+	// with -race. The default is 40, and 6 with -short. NAYLAMP_FAITHFUL_SEED,
+	// in the singular, replays one seed.
 	seeds := 40
 	if testing.Short() {
 		seeds = 6
@@ -1186,21 +1093,15 @@ func checkFaithfulSeed(t *testing.T, seed uint64) {
 		}
 	}
 
-	// Audit each shard's committed log through the read-only accessor, per replica.
-	// Converged replicas can hold committed logs that differ by a trailing
-	// state-neutral entry: a follower's commit index lags the leader by a re-upsert
-	// of an already-present value or a delete of an absent id, neither of which
-	// moves StateHash, so convergence does not wait on it. Every replica still
-	// replays to the same live set, so the fidelity claim is about the replayed
-	// STATE, not raw log equality. Checking every replica against the oracle proves
-	// (2) no gaps and (4) the replicas agree, and it stays robust to that lag.
+	// Read the committed log of every replica. Two replicas that converged can
+	// differ in a last entry that changes nothing, such as the repeated upsert
+	// of a value or the delete of an absent id, because the commit index of a
+	// follower can be behind. So what is compared is the state after the
+	// replay, and not the log itself.
 	//
-	// It also folds task 4.2.6 (FaithfulMatchesObservable) in here rather than a
-	// separate test: on every converged replica the same replay must match what the
-	// node's index actually SERVES. The observable is served from the applied state
-	// and the replay comes from the committed log; on a converged replica applied
-	// equals commit, which driveUntilConverged guarantees above, so the two
-	// coincide. That closes the triangulation oracle == replay == observable.
+	// The same replay has to match what the index of the node serves.
+	// driveUntilConverged leaves applied equal to commit, so the oracle, the
+	// replay and a search have to agree.
 	enumQuery := []float32{1, 0, 0}
 	for sh := range shardIDs {
 		want := map[uint64][]float32{}
@@ -1249,13 +1150,9 @@ func checkFaithfulSeed(t *testing.T, seed uint64) {
 				}
 			}
 
-			// FaithfulMatchesObservable (task 4.2.6): the replay must equal what this
-			// replica's index actually serves. Checked on EVERY replica, not just one:
-			// a Search on this tiny index is cheap and it proves each replica's served
-			// state agrees with its own committed log, from the same applied-equals-
-			// commit point, so a lagging follower is compared against its own served
-			// state and stays consistent. An enumerate with k above the live size
-			// returns exactly the served set.
+			// The replay has to equal what the index of this replica serves. It
+			// is checked on every replica, each one against its own log. A
+			// search with k above the number of live ids returns all of them.
 			got, gerr := nodes[id].Search(enumQuery, clusterIDRange)
 			if gerr != nil {
 				t.Fatalf("seed %d: shard %d node %d observable enumerate: %v", seed, sh, id, gerr)
@@ -1290,22 +1187,14 @@ func sameVec32(a, b []float32) bool {
 	return true
 }
 
-// TestClusterDST_ReadIndexLinearizableLiteral makes the ReadIndex barrier
-// literal (DEFER-014). It is a REINFORCEMENT of what 3.5 already proves
-// observably (read-your-writes under chaos), not a new property: it exposes the
-// read index R through the read-only accessor Node.ReadIndex and asserts, with
-// explicit indices, that R >= W (W is the commit index of a write that landed
-// before the read) and that the served state has applied >= R, which is exactly
-// ReadServable's predicate, while a Search still returns the written id. So the
-// index relationship 3.5 only observed by its effect is now stated by number.
+// TestClusterDST_ReadIndexLinearizableLiteral checks the ReadIndex barrier by
+// its numbers. The sweep above checks its effect, that a read reflects the
+// writes before it. Here Node.ReadIndex gives the read index R, and the test
+// asserts that R >= W, where W is the commit index of a write that landed
+// before the read; that applied >= R when the read is served, which is the
+// condition of ReadServable; and that the search returns the id.
 //
-// It runs its own small cluster of real nodes over the deterministic pump, never
-// the sealed sweep. The accessor is read-only and touches neither the wire nor
-// consensus, so the search-without-index wire guard stays intact and untouched:
-// the codec side is exercised by TestClientWire_MalformedFailsLoudly (its "ok
-// both write and search" case) and the router side by
-// TestRouter_SearchGuardsAndRetries, so this piece references that coverage
-// rather than duplicating it.
+// It runs on a small cluster of real nodes over the deterministic pump.
 func TestClusterDST_ReadIndexLinearizableLiteral(t *testing.T) {
 	seeds := 8
 	if testing.Short() {
@@ -1356,8 +1245,8 @@ func checkReadIndexLiteral(t *testing.T, seed uint64) {
 	}
 	pump(t, nodes, rout, 4000)
 
-	// R is the read index the barrier captured. Read it WITHOUT consuming the ctx,
-	// so ReadServable below still resolves the read normally.
+	// R is the read index of the barrier. ReadIndex does not consume the ctx,
+	// so ReadServable below still resolves the read.
 	r, ok := leader.ReadIndex(ctx)
 	if !ok {
 		t.Fatalf("seed %d: read index not recorded for ctx %d", seed, ctx)

@@ -54,7 +54,7 @@ type TCPTransport struct {
 	// dropped within it instead of blocking forever. A read that expires mid-frame
 	// ends the whole connection, so the CRC framing is never left half-consumed.
 	//
-	// dialTimeout bounds only the connect plus handshake of a NEW outbound link,
+	// dialTimeout bounds only the connect plus handshake of a new outbound link,
 	// guarded by the same mu. It is a separate, much shorter budget than timeout
 	// because a dial is where a dead or partitioned peer is discovered, and that
 	// discovery must not monopolize the peer's writer for the whole socket
@@ -65,12 +65,12 @@ type TCPTransport struct {
 
 // peerOutbox is one peer's outbound lane: a bounded frame queue drained by a
 // single writer goroutine that owns every socket operation toward that peer.
-// Send only enqueues, so no caller ever waits on another node's socket, and
-// the single writer preserves the per-peer FIFO the old link mutex used to
-// provide. ctx is the writer's stop signal: Close cancels it, which aborts an
-// in-flight dial immediately and tells the drain loop to exit. conn is the
-// live connection, published under its own mutex so Close can sever it from
-// outside and unblock a writer parked inside a kernel write.
+// Send only enqueues, so no caller ever waits on another node's socket, and the
+// single writer keeps the frames toward a peer in order. ctx is the writer's
+// stop signal: Close cancels it, which aborts an in-flight dial immediately and
+// tells the drain loop to exit. conn is the live connection, published under
+// its own mutex so Close can sever it from outside and unblock a writer parked
+// inside a kernel write.
 type peerOutbox struct {
 	ch     chan []byte
 	ctx    context.Context
@@ -91,15 +91,12 @@ type peerOutbox struct {
 // healthy redial, while a black-holed peer overflows it quickly with frames
 // that are stale by construction. Worst-case memory is capacity times the
 // largest frame: the envelope layer admits 16MiB (maxMessagePayload), which
-// bounds one outbox at 512MiB, and that ceiling is reachable, not
-// hypothetical. Snapshot transfers chunk at 64KiB, but buildAppend in the
-// raft core does not cap a batch, so one MsgApp toward a follower that fell
-// far behind legally carries the follower's entire gap, right up to the
-// envelope limit. In practice frames stay small, heartbeats and short append
-// batches, so the steady-state cost is kilobytes per peer; the bound to plan
-// against is still the theoretical one. The remediation is a batch cap in
-// the raft core, recorded as deferred work, not a different queue length
-// here.
+// bounds one outbox at 512MiB. That can be reached: snapshot transfers chunk at
+// 64KiB, but buildAppend in the raft core does not cap a batch, so one MsgApp
+// toward a follower that fell far behind carries its entire gap, up to the
+// envelope limit. In practice frames stay small and the cost is kilobytes per
+// peer. The way to lower the bound is a batch cap in the raft core, and not a
+// different queue length here.
 const outboxCapacity = 32
 
 // newPeerOutbox builds an idle outbox; the caller starts its writer.
@@ -122,7 +119,7 @@ func (ob *peerOutbox) current() *tls.Conn {
 	return ob.conn
 }
 
-// closeConn severs the current connection, if any, at the RAW socket layer,
+// closeConn severs the current connection, if any, at the raw socket layer,
 // deliberately skipping the TLS close_notify alert: crypto/tls Close writes
 // that alert under a hardcoded 5 second budget, so against the full pipe of a
 // peer that stopped draining it parks the closer for those 5 seconds on top of
@@ -163,23 +160,22 @@ var errTCPClosed = errors.New("cluster: tcp transport is closed")
 // the protocol above redials.
 const defaultSocketTimeout = 30 * time.Second
 
-// defaultDialTimeout bounds establishing a NEW outbound link, the connect plus
+// defaultDialTimeout bounds establishing a new outbound link, the connect plus
 // the TLS handshake as a whole. It is deliberately far shorter than
 // defaultSocketTimeout because the two guard different things: the socket
 // timeout keeps a live but stalled link from parking its writer indefinitely,
 // while the dial timeout bounds each connection attempt that writer makes.
 // The asymmetry that motivates the split: a crashed process answers a connect
 // with a RST, so the dial fails within a round trip and the next frame redials
-// at once; a partitioned peer behind a silent DROP answers nothing, so the
-// connect blocks for the whole budget. Under the per-peer outbox no caller
-// ever rides a dial, but this budget stays load-bearing: it is what keeps a
-// black hole from monopolizing its writer's redial cycle for the whole socket
-// timeout per attempt, so the queue keeps draining, stale frames keep aging
-// out, and a healed route is retried within seconds. A transport Close does
-// not wait even this long: it cancels the outbox context, which aborts an
-// in-flight dial immediately. Two seconds sits orders of magnitude above a
-// datacenter connect and handshake, which complete in milliseconds on a
-// healthy peer.
+// at once; a partitioned peer behind a silent drop answers nothing, so the
+// connect blocks for the whole budget. No caller ever waits for a dial, but
+// this budget is still needed: it keeps a black hole from taking its writer's
+// redial cycle for the whole socket timeout per attempt, so the queue keeps
+// draining, stale frames keep aging out, and a healed route is retried within
+// seconds. A transport Close does not wait even this long: it cancels the
+// outbox context, which aborts an in-flight dial immediately. Two seconds sits
+// orders of magnitude above a datacenter connect and handshake, which complete
+// in milliseconds on a healthy peer.
 const defaultDialTimeout = 2 * time.Second
 
 // NewTCPTransport listens on listenAddr over mutual TLS and starts accepting.
@@ -197,23 +193,17 @@ func NewTCPTransport(self NodeID, listenAddr string, h Handler, mat TLSMaterial)
 	if len(mat.Cert.Certificate) == 0 || mat.CA == nil {
 		return nil, errors.New("cluster: tcp requires TLS material (a certificate and a CA); there is no plaintext mode")
 	}
-	// The certificate has to carry the identity this transport claims. Until
-	// now nothing compared the two: self and the material arrive as independent
-	// arguments, so a node started against another node's certificate ran
-	// perfectly and merely looked odd to its peers, who attributed it by the
-	// common name it presented rather than by the id it thought it had. Once
-	// the layers above refuse a frame whose declared sender is not the
-	// authenticated one, that mismatch stops looking odd and becomes total
-	// silence: every frame the node sends is dropped by every peer, and nothing
-	// on this side reports why. Failing here turns a silent partition into a
-	// startup error that names both numbers.
+	// The certificate has to carry the identity this transport claims. self and
+	// the material arrive as independent arguments, so a node could be started
+	// with the certificate of another. Every peer would then drop every frame
+	// it sent, because the declared sender would not be the authenticated one,
+	// and nothing on this side would say why. Failing here gives a startup
+	// error that names both numbers.
 	//
 	// Leaf is filled in by LoadX509KeyPair, which is how the daemons build
-	// their material, but a certificate assembled in memory carries only DER,
-	// which is how the tests in this package build theirs. So the nil case
-	// parses instead of skipping. A guard that switches itself off when a field
-	// it wanted is absent is a guard that can never go red, and absent is
-	// exactly what that field is on the path most of the tests take.
+	// their material. A certificate assembled in memory carries only DER,
+	// which is how the tests in this package build theirs, so a nil Leaf is
+	// parsed here and not skipped.
 	leaf := mat.Cert.Leaf
 	if leaf == nil {
 		parsed, perr := x509.ParseCertificate(mat.Cert.Certificate[0])
@@ -278,7 +268,7 @@ func (t *TCPTransport) socketTimeout() time.Duration {
 // Send copies data onto the peer's outbox and returns, so the caller never
 // touches a socket and never waits on one: this is the Transport contract
 // taken literally, a nil error means the frame was accepted for sending, not
-// that it arrived. A full outbox drops the NEW frame silently, the same
+// that it arrived. A full outbox drops the new frame silently, the same
 // legitimate at-most-once loss a fault-injecting fabric produces, and the
 // protocol above recovers it by retransmission; dropping the newcomer rather
 // than evicting keeps every already accepted frame and its order intact, and
@@ -341,9 +331,8 @@ func (t *TCPTransport) runWriter(to NodeID, ob *peerOutbox) {
 // writeFrame delivers one frame, establishing the link first when none is
 // live. Every failure loses exactly the current frame and leaves the next one
 // to redial, which is the at-most-once contract: the protocol above
-// retransmits, the transport never does. A write that rides to its deadline
-// still costs that wait, but it now costs ONLY this writer; the callers that
-// used to park behind the link mutex keep ticking.
+// retransmits, the transport never does. A write that waits until its deadline
+// delays only this writer.
 func (t *TCPTransport) writeFrame(to NodeID, ob *peerOutbox, frame []byte) {
 	conn := ob.current()
 	if conn == nil {
@@ -382,7 +371,7 @@ func (t *TCPTransport) writeFrame(to NodeID, ob *peerOutbox, frame []byte) {
 // the same budget defaultDialTimeout documents, now enforced where all
 // dialing lives. The address is read fresh under the lock so a later AddPeer
 // takes effect on the next dial. clientConfig verifies the server chains to
-// our CA AND that its certificate identity is the exact peer we dialed, so a
+// our CA and that its certificate identity is the exact peer we dialed, so a
 // valid but different node cannot impersonate it.
 func (t *TCPTransport) dialPeer(ctx context.Context, to NodeID) (*tls.Conn, error) {
 	t.mu.Lock()

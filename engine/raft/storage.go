@@ -67,7 +67,7 @@ const (
 	segSuffix     = ".log"
 	snapshotFile  = "raft-snapshot"
 
-	// DefaultMaxSegmentBytes rotates the entry log like the Phase 2 WAL.
+	// DefaultMaxSegmentBytes is the size at which the entry log rotates.
 	DefaultMaxSegmentBytes = 64 << 20
 
 	hardStatePayload = 24 // term(8) + vote(8) + commit(8)
@@ -98,11 +98,11 @@ var (
 
 // OpenStorage opens (or initializes) a node's durable state under dir and
 // replays it: the snapshot, the hard state, then every log segment in order
-// with supersession, truncating a torn tail on the final segment exactly
-// like the Phase 2 WAL. Entries the snapshot already covers are discarded
-// during replay (a crash between saving a snapshot and compacting leaves
-// them behind; the gap costs duplicate bytes, never data). It returns the
-// recovered pieces; the caller seeds the in-memory core with them.
+// with supersession, truncating a torn tail on the final segment as the WAL of
+// engine/persist does. Entries the snapshot already covers are discarded during
+// replay (a crash between saving a snapshot and compacting leaves them behind;
+// the gap costs duplicate bytes, never data). It returns the recovered pieces;
+// the caller seeds the in-memory core with them.
 func OpenStorage(dir string, maxSegBytes int64) (*Storage, HardState, *Snapshot, []Entry, error) {
 	return OpenStorageWith(dir, maxSegBytes, faultio.OSOpener)
 }
@@ -208,7 +208,7 @@ func applyReplayed(entries []Entry, e Entry) ([]Entry, error) {
 	}
 }
 
-// replaySegment reads one segment. Any unreadable block on the FINAL segment
+// replaySegment reads one segment. Any unreadable block on the final segment
 // is a torn tail: the file is truncated to the last good offset and the scan
 // stops cleanly. The same damage on an earlier segment cannot be a torn
 // write and is corruption.
@@ -393,9 +393,9 @@ func (s *Storage) SaveSnapshot(snap Snapshot) error {
 	return nil
 }
 
-// CompactThrough deletes every non-active segment whose highest entry index
-// is at or below index (only committed, snapshotted history is ever
-// compacted). The active segment is never deleted: the 2.3 rule.
+// CompactThrough deletes every non-active segment whose highest entry index is
+// at or below index (only committed, snapshotted history is ever compacted).
+// The active segment is never deleted.
 func (s *Storage) CompactThrough(index uint64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

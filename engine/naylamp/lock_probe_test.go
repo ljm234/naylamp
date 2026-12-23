@@ -24,7 +24,7 @@ import (
 // and sends after releasing it.
 
 // lockProbeTransport decorates a real transport with the TryLock probe. The
-// probed mutex is bound late, AFTER NewHost or NewRouterHost returns, because
+// probed mutex is bound late, after NewHost or NewRouterHost returns, because
 // both constructors hold their mutex across bind; a probe armed at bind time
 // would report the constructor, not a send path. While mu is nil the probe
 // only counts traffic. Counters are plain integers because everything in

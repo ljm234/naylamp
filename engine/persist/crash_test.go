@@ -33,11 +33,12 @@ func (o *crashOracle) delete(id uint64) {
 	delete(o.live, id)
 }
 
-// TestCrash_AcknowledgedWritesSurvive runs many seeds. In each: open a DB, apply
-// a deterministic sequence of upserts and deletes (each fsynced, so each is
-// acknowledged and durable), simulate a crash by abandoning the DB without a
-// clean close, reopen via recovery, and assert every acknowledged write is
-// present. This is the core durability invariant of Phase 2.
+// TestCrash_AcknowledgedWritesSurvive runs many seeds. In each: open a
+// DB, apply a deterministic sequence of upserts and deletes (each
+// fsynced, so each is acknowledged), simulate a crash by abandoning the
+// DB without a clean close, reopen via recovery, and assert every
+// acknowledged write is present. This is a process that stops and not a
+// power cut; for that see dropunsynced_test.go.
 func TestCrash_AcknowledgedWritesSurvive(t *testing.T) {
 	const (
 		seeds = 200
@@ -57,7 +58,7 @@ func runCrashSeed(t *testing.T, seed uint64, dim int) {
 
 	oracle := newCrashOracle()
 
-	// Phase 1: open, apply a sequence of durable ops, then abandon (no Close),
+	// First: open, apply a sequence of durable ops, then abandon (no Close),
 	// simulating a crash. Because FsyncAlways is used, every returned op is
 	// durable, so the oracle records exactly what must survive.
 	db, err := Open(dir, vector.CosineDistance, FsyncAlways, seed)
@@ -90,7 +91,7 @@ func runCrashSeed(t *testing.T, seed uint64, dim int) {
 	// fsynced op already guaranteed). Drop the reference.
 	_ = db
 
-	// Phase 2: recover and assert every acknowledged write survived.
+	// Then: recover and assert every acknowledged write survived.
 	state, err := Recover(dir, vector.CosineDistance, seed)
 	if err != nil {
 		t.Fatalf("seed %d: recover: %v", seed, err)

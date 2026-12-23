@@ -3,7 +3,7 @@ package faultio
 import "os"
 
 // DeafBarrier wraps an opener so every file it hands out accepts Sync and does
-// nothing with it. It is a TEST INSTRUMENT, and it is how a red arm is built
+// nothing with it. It is a test instrument, and it is how a red arm is built
 // without editing the engine under test.
 //
 // The engine calls Sync exactly where it always did. The call is a lie, so a

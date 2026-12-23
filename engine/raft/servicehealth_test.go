@@ -47,7 +47,7 @@ func peerReached(r *Raft) {
 
 // TestRaft_ServiceHealth_MuteLeaderCedes is the baseline: a leader that never
 // frames a client answer while a peer reports reaching clients steps down by
-// itself at the SAME term with its vote preserved and no known leader, and the
+// itself at the same term with its vote preserved and no known leader, and the
 // ceding tick emits nothing so no late heartbeat re-pins a follower's lease.
 func TestRaft_ServiceHealth_MuteLeaderCedes(t *testing.T) {
 	cfg := cluster.Config{Nodes: []cluster.NodeAddr{{ID: 1}, {ID: 2}, {ID: 3}}}
@@ -126,7 +126,7 @@ func TestRaft_ServiceHealth_QuietPeersHoldLeader(t *testing.T) {
 	termBefore := r.Term()
 
 	for i := 0; i < 40*et; i++ {
-		// A peer answers with its reach bit CLEAR: it exchanged with no client.
+		// A peer answers with its reach bit clear: it exchanged with no client.
 		r.Step(Message{Kind: MsgAppResp, From: 2, To: r.id, Term: r.Term(), Granted: true, LastIndex: r.LastIndex()})
 		r.Tick()
 		if r.Role() != RoleLeader || r.Term() != termBefore {
@@ -176,7 +176,7 @@ func TestRaft_ServiceHealth_HysteresisNeedsTwoWindows(t *testing.T) {
 
 // TestRaft_ServiceHealth_ThresholdOfOneCedesInOneWindow pins the threshold knob,
 // the mutation guard mirroring the CheckQuorum k=1 case: forced to a single
-// window, the leader cedes after ONE window of the cede condition, which is
+// window, the leader cedes after one window of the cede condition, which is
 // exactly the transient first-contact false positive the default two-window
 // hysteresis exists to suppress. It is here to fail loudly if the threshold is
 // ever silently forced to one.

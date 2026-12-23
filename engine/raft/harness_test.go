@@ -269,8 +269,7 @@ func (h *harness) waitCommittedData(data string, maxTicks int) {
 // quiesce heals every partition and runs the cluster fault-free until all
 // commit indexes agree and stay stable, then verifies the closing
 // invariants: liveness reached, logs match, and every committed entry is
-// present on every node. This is the "no acknowledged write is ever lost"
-// check of the subphase.
+// present on every node.
 func (h *harness) quiesce(maxTicks int) {
 	h.fab.HealAll()
 	stable := 0

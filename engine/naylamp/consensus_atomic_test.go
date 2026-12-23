@@ -10,11 +10,11 @@ import (
 )
 
 // This file pins the atomicity of the consensus read: role, leader and term
-// must come from ONE acquisition of the host's mutex, so the three always
+// must come from one acquisition of the host's mutex, so the three always
 // describe the same instant.
 //
 // The predicate that makes a torn read visible is an invariant of the core: a
-// replica that reports the leader role always names ITSELF as the leader,
+// replica that reports the leader role always names itself as the leader,
 // because becomeLeader sets both together and nothing separates them. Sampling
 // the fields one at a time can break that pairing without any bug in the core:
 // read the role while this node still leads, let a higher term depose it
@@ -26,19 +26,16 @@ import (
 // samples, so the interleaving the invariant guards against is actually
 // available to the scheduler. They are strongest under the race detector.
 
-// TestHost_ConsensusIsOneAcquisition is the pin with teeth, and it is built to
-// FAIL if the accessor is ever rewritten as separate reads. A natural election
-// churn is not enough: the gap between two back-to-back acquisitions is a few
-// nanoseconds, and a real transition almost never lands inside it, so a torn
-// implementation survives hundreds of thousands of samples. This test removes
-// the luck. A writer goroutine does nothing but take the mutex, swap the whole
-// node the host reads from, and release, in the tightest loop the runtime
-// allows, so the two states alternate faster than a sampler can straddle them.
+// TestHost_ConsensusIsOneAcquisition fails if the accessor is ever rewritten as
+// separate reads. Elections are not enough for that: the gap between two
+// acquisitions is a few nanoseconds, and a real change almost never lands
+// inside it. So a writer goroutine does nothing but take the mutex, swap the
+// whole node the host reads from and release it, in a tight loop.
 //
 // The two states are chosen to have no field in common: a freshly opened node
 // is a follower of nobody at term zero, and the elected node is a leader of
 // itself at a nonzero term. Every legitimate observation is therefore exactly
-// one of those two triples, and ANY mixture proves the fields were read at
+// one of those two triples, and any mixture proves the fields were read at
 // different instants.
 func TestHost_ConsensusIsOneAcquisition(t *testing.T) {
 	ids := []cluster.NodeID{1, 2, 3}
@@ -94,7 +91,7 @@ func TestHost_ConsensusIsOneAcquisition(t *testing.T) {
 	// The host under test is the elected leader's own host, and the writer swaps
 	// the node pointer it reads from. Nothing ticks it for the rest of the run
 	// and SimNet delivers only inside net.Tick(), which this loop never calls,
-	// so the swaps are the ONLY thing that changes what a sample can see. That
+	// so the swaps are the only thing that changes what a sample can see. That
 	// is what makes every mixed observation attributable to the read itself.
 	victim := hosts[lead]
 
@@ -188,7 +185,7 @@ func TestHost_ConsensusReadIsAtomic(t *testing.T) {
 	// The driver churns leadership as hard as the cluster allows: it ticks every
 	// host so elections run, isolates whoever holds office the moment one
 	// appears, and heals shortly after so the next election can resolve. Density
-	// is the whole point. A tear is only OBSERVABLE when a transition lands
+	// is the whole point. A tear is only observable when a transition lands
 	// between two of the sampler's reads, so a run with a handful of transitions
 	// proves nothing however many times it samples.
 	const rounds = 20000

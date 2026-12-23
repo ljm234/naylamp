@@ -47,37 +47,24 @@ func buildAndReupsert(t *testing.T, n, dim int, seed uint64) (*vector.Store, *In
 	return store, idx
 }
 
-// TestHNSW_ReupsertKeepsGraphNavigable defends the graph against the way it was
-// broken: re-upserting every id used to leave nodes that nothing pointed at, and
-// over a large enough corpus that became nodes no query could reach while the
-// engine kept counting them as present. It took no delete at all.
+// TestHNSW_ReupsertKeepsGraphNavigable checks the graph after every id is
+// upserted a second time. If the repair of a delete added links in one
+// direction only, that would leave nodes that nothing points at and, in a large
+// corpus, nodes no query can reach.
 //
-// WHY THE CORPUS IS SIZED FROM DefaultM. The defect needs the layer-0 pruning to
-// refuse a back-link, and it can only refuse once a node's list is full, which
-// on layer 0 means 2*M connections. Below that nothing is ever refused, every
-// edge stays symmetric, and no half-edge exists for a later upsert to inherit.
-// Measured on the broken code at dim 8: 70 vectors produce nothing at all, 72 is
-// where the first refusal happens, and 74 is where the first node ends up
-// pointing at itself. The size is derived rather than written as 80, because a
-// literal would keep its value while the threshold moved: raising DefaultM to 48
-// takes a corpus of 80 back under the bar, and this test would go green forever
-// while defending nothing.
+// The size of the corpus comes from DefaultM. The defect needs a node whose
+// list is full, which on layer 0 means 2*M connections. Below that no link is
+// ever refused and nothing can go wrong, so a fixed size would stop testing
+// anything if DefaultM grew.
 //
-// WHY dim 32. Not for cheapness and not because the defect prefers low
-// dimensions, which is what an earlier version of this comment claimed and had
-// backwards. Measured on the broken code at this corpus size, the count of nodes
-// left pointing at themselves runs 4 at dim 8, 13 at dim 16, 29 at dim 32 and 33
-// at dim 64. Dim 8 is the weakest trigger of the four, so the margin here is
-// dim 32: it turns red by an order of magnitude rather than by two nodes, and it
-// sits inside the 32 to 64 band the central property of Phase 1 declares.
+// dim is 32 because the defect shows more as the dimension grows. At this size
+// the code that had it left 4 nodes pointing at themselves at dim 8, 13 at dim
+// 16, 29 at dim 32 and 33 at dim 64.
 //
-// DECLARED BLIND SPOT, because two of the three assertions do the work and the
-// third does not. On the broken code this corpus reports zero unreachable ids:
-// what turns the test red is the self link and the missing reverse edge, which
-// are the cause, not the symptom the test is named for. Reachability only breaks
-// once the corpus runs to thousands, a run this suite does not carry. The
-// assertion stays as a second route to the same failure, and it defends nothing
-// on its own at this size.
+// Two of the three assertions do the work: that no node points at itself, and
+// that every edge has its reverse. The third, that every id can be reached,
+// does not catch the defect at this size, because it takes a corpus of
+// thousands to lose a node.
 func TestHNSW_ReupsertKeepsGraphNavigable(t *testing.T) {
 	const (
 		// 2*DefaultM is the layer-0 cap, and the corpus has to clear it before a
@@ -174,13 +161,13 @@ func TestHNSW_RestoredHalfEdgeDoesNotSelfLink(t *testing.T) {
 	)
 	store, idx := buildAndReupsert(t, n, dim, seed)
 
-	// Cut one direction of one layer-0 edge, and the DIRECTION is the whole
-	// point. What has to survive is an edge POINTING AT the id that gets
-	// re-upserted, held by a node that id does not list back: deleteLocked walks
-	// only the deleted node's own list, so that is the edge it cannot see. Take
-	// a pair where holder lists target, then remove holder from target's list.
-	// Cutting it the other way round leaves nothing pointing at target, the
-	// search never reaches it, and the test goes green while defending nothing.
+	// Cut one direction of one layer-0 edge. What has to stay is an edge that
+	// points at the id that will be upserted again, held by a node that id
+	// does not list back: deleteLocked walks only the deleted node's own list,
+	// so that is the edge it cannot see. So take a pair where holder lists
+	// target, and remove holder from target's list. Cut the other way round,
+	// nothing would point at target, the search would never reach it, and the
+	// test would prove nothing.
 	snap := idx.Export()
 	var holder, target uint64
 	for i := range snap.Nodes {
@@ -221,9 +208,9 @@ func TestHNSW_RestoredHalfEdgeDoesNotSelfLink(t *testing.T) {
 		return v.Data, true
 	}, seed)
 
-	// Re-upsert the id that is still pointed at but no longer points back. This
-	// is the ordinary write path, and on a graph carrying that half-edge it is
-	// what used to manufacture a self link.
+	// Re-upsert the id that is still pointed at but no longer points back.
+	// This is the ordinary write path, and with that half-edge in the graph it
+	// could produce a self link.
 	if err := restored.Insert(target); err != nil {
 		t.Fatalf("re-upsert of %d: %v", target, err)
 	}

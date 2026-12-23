@@ -131,10 +131,9 @@ func TestSnap_BehindFollowerInstallsAndResumes(t *testing.T) {
 		t.Fatalf("post-snapshot replication broken: %+v ok=%v", e, ok)
 	}
 
-	// Direct-evidence bookkeeping: after convergence the leader must aim
-	// right past its tail for this follower, and a duplicate ack must not
-	// trigger an identical resend (that silent livelock is exactly what a
-	// stale high matchIndex used to cause).
+	// After convergence the leader must aim right past its tail for this
+	// follower, and a duplicate ack must not trigger an identical resend, which
+	// a stale high matchIndex would cause.
 	if got := leader.nextIndex[follower.ID()]; got != leader.LastIndex()+1 {
 		t.Fatalf("nextIndex not tracking evidence: %d, want %d", got, leader.LastIndex()+1)
 	}

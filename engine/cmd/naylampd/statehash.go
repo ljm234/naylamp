@@ -26,27 +26,18 @@ const (
 )
 
 // runStateHash opens a cold copy of one replica's durable state and prints the
-// digest of the committed data it holds, so a gate can capture the same value on
-// every replica and compare them.
+// digest of the committed data it holds, so a gate can capture the same value
+// on every replica and compare them.
 //
-// WHAT A MATCH PROVES, AND WHAT IT DOES NOT. Equal digests across replicas CATCH
-// a divergence that survived to the end of the run. They do not PROVE State
-// Machine Safety, and the difference is not a technicality. The digest covers
-// the committed data and nothing else, so a replica that applied a divergent
-// value at some index whose id a later committed upsert overwrote converges to a
-// bit-identical digest; the divergence happened and left no trace here. State
-// Machine Safety is a property of the whole EXECUTION, of every state the
-// replicas passed through, and a digest read at the end sees only the last one.
-// This is a monitor, not a demonstration.
+// Equal digests show that no divergence is left at the end of the run. They
+// do not prove State Machine Safety, which is about every state the replicas
+// passed through: a wrong value that a later committed upsert overwrote
+// leaves no trace here. And opening a data directory rebuilds the state by
+// replaying the durable log, so the digest is about what the logs replay to
+// and not about what each replica applied while it was running. The seeded
+// simulation is what checks that.
 //
-// A second limit follows from where the digest is read. Under the deployment
-// default there is no snapshot, so opening a data directory REBUILDS the state
-// by replaying the durable log. A digest taken from a cold copy therefore
-// attests that the durable logs replay to equal state, not what each replica
-// actually applied while it was running. The seeded simulation remains the judge
-// of that, and this command does not pretend otherwise.
-//
-// The directory must be a COPY, for the same reason verify-log demands one: the
+// The directory must be a copy, for the same reason verify-log demands one: the
 // open path takes the segments read-write and truncates a torn tail, so it must
 // never be pointed at an original a later step still needs.
 func runStateHash(args []string) {
@@ -91,9 +82,9 @@ func runStateHash(args []string) {
 // scope of the claim on the line itself so an operator reading the gate log is
 // told what a match is worth without having to find this comment.
 func stateHashOf(dir string, id cluster.NodeID, cfg cluster.Config, dim int) (string, bool) {
-	// The directory must already exist. Opening a node CREATES one, so a typo in
+	// The directory must already exist. Opening a node creates one, so a typo in
 	// a path would otherwise produce a fresh empty replica and report the digest
-	// of nothing; two typos would report the SAME digest and read as agreement.
+	// of nothing; two typos would report the same digest and read as agreement.
 	// A digest whose whole purpose is cross-replica comparison must never
 	// manufacture the thing it is comparing.
 	if info, err := os.Stat(dir); err != nil || !info.IsDir() {

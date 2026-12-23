@@ -8,72 +8,38 @@ import (
 	"naylamp/engine/vector"
 )
 
-// This file closes DEFER-093: the ORDER of the three steps inside
-// checkpointWith had no defender, and inverting it loses every acknowledged
-// write.
+// This file checks the order of the three steps inside checkpointWith: write
+// the snapshot, point the manifest at its watermark, and reclaim the WAL
+// segments the snapshot covers. Recover reads that watermark without checking
+// that the snapshot is there. A manifest published before its snapshot makes
+// recovery skip every record up to the watermark, so every acknowledged write
+// is lost although the WAL is intact.
 //
-// The package already had both halves and never put them together. The arms
-// that inject faults (the TestDropUnsynced family) open on a t.TempDir() that
-// was just created, so the replay brings nothing back, startup compaction never
-// fires, and checkpointWith is never reached under an injecting opener. The
-// arms that do reach a checkpoint (checkpoint_test.go, db_test.go,
-// compaction_sweep_test.go) all go through the real operating-system opener, so
-// no cut can land inside one. Fault injection and checkpoints existed in the
-// same package and never met. This file is the crossing.
+// The other tests of the package do not reach that. The ones that inject faults
+// never get to a checkpoint, and the ones that do use the real operating-system
+// opener, where no cut can land inside one.
 //
-// The order buys everything, and inverting it is total rather than partial.
-// checkpointWith writes the snapshot, then points the manifest at that
-// snapshot's watermark, then reclaims the WAL segments the snapshot covers.
-// Recover reads that watermark in its second step, watermark :=
-// manifest.SnapshotLSN, WITHOUT conditioning it on the snapshot being present.
-// So a manifest published before its snapshot tells recovery to skip every
-// record up to the watermark, and an intact WAL is walked past in full. The
-// damage is not the truncation. It is the manifest arriving first.
+// What this file does not check:
 //
-// The blast radius does NOT need a rotated WAL, which is worth stating because
-// the first version of the register claimed it did. Truncation is what needs
-// two live segments; the manifest-before-snapshot window opens on the first
-// checkpoint of a small database, with a single segment and nothing to reclaim.
-// Measured on 5 September 2026: with one segment the sweep walks six cut
-// points, the healthy tree loses at none of them, and the inverted order loses
-// all 150 acknowledged writes at five of the six.
+//   - A missing fsync of the directory. The model takes renames and removes as
+//     durable at once, as in the rest of this package.
+//   - A truncation that reclaims something. The sweep runs with one live segment.
+//     TestCheckpoint_TruncatesCoveredSegments checks that the active one is kept.
+//   - That a search finds the records. This file compares every acknowledged id
+//     and vector with what was written. The TestDropUnsynced tests search.
 //
-// WHAT THIS FILE DOES NOT ASSERT, said here rather than left to be discovered.
-//
-// It is the same prefix crash model the rest of this package uses, with the
-// same gaps: renames, removes and a directory's own fsync are not intercepted,
-// so a defect that loses data through a missing directory fsync passes this
-// file untouched. That is DEFER-028, and it is not what this arm is for.
-//
-// It sweeps with ONE live segment, so truncation has nothing to reclaim and is
-// never exercised. The guard inside truncateWALSegments that spares the active
-// segment is defended elsewhere, by TestCheckpoint_TruncatesCoveredSegments,
-// and a cut landing inside a truncation that does reclaim is nobody's arm yet.
-//
-// Its RED depends on Recover reading the manifest watermark. That read is
-// itself undefended: the crudo of 4 September 2026 archives a mutant where
-// Recover ignores manifest.SnapshotLSN and the package stays green. With both
-// mutations applied at once this arm goes green too, because the second one
-// hides the first. Two undefended defects covering for each other is not a
-// property of this file, it is the state of the package, and it is written here
-// so the next reader does not have to find it twice.
-//
-// It checks the records, not the index. countIntactRecords compares every
-// acknowledged ID and payload against what was written, so a recovery that
-// returns the right count of wrong vectors fails here; but a recovery that
-// restores every record and rebuilds an index that cannot find them passes.
-// Searchability after a cut is what the TestDropUnsynced family asks for.
+// It depends on Recover reading the watermark of the manifest. If
+// Recover ignored it, the wrong order would lose nothing and this
+// test would stay green.
 
 // TestCrashInsideCheckpoint_AckedWritesSurvive cuts the power at every write
-// the layer intercepts INSIDE a checkpoint and requires every acknowledged
-// write to come back. The assertion is on the recovered store through the
-// real Recover entry point, not on a return value: a checkpoint that reports
-// success while having destroyed the durable state is exactly the shape this
-// arm exists to catch.
+// the layer intercepts inside a checkpoint and requires every acknowledged
+// write to come back. The assertion is on the store that Recover gives back,
+// and not on what the checkpoint returned.
 //
-// The sweep runs with a single live segment. That is the harder case for the
-// arm and the easier one for the tree to reach in production: nothing is
-// reclaimed, so the only window left is the one the ordering opens.
+// The sweep runs with a single live segment, so nothing is reclaimed and the
+// only window left is the one the order opens. The first checkpoint of a small
+// database is in this case.
 func TestCrashInsideCheckpoint_AckedWritesSurvive(t *testing.T) {
 	const acked = 150
 
@@ -103,18 +69,14 @@ func TestCrashInsideCheckpoint_AckedWritesSurvive(t *testing.T) {
 		}
 	}
 
-	// Every position of the axis must have armed a crash. An axis measured on
-	// one tree and swept on another would spend its tail past the end of the
-	// stream, arming nobody and reporting a wide green for positions that never
-	// existed.
+	// Every position must have armed a crash. Positions past the end of the
+	// writes would arm nothing and pass for nothing.
 	if positions != writes {
 		t.Fatalf("the crash fired at only %d of the %d writes the checkpoint issues: the axis does not match the stream it walks", positions, writes)
 	}
-	// Firing is not enough. A cut policy that lands at the end of the file fires
-	// and takes nothing, and the assertion above is then trivially true. This
-	// guard exists because its absence was measured in the order defender of
-	// engine/naylamp: degraded that way, its sweep passed green and wide and the
-	// whole red arm disappeared without a word.
+	// The cut also has to remove bytes at every position. A policy that cuts at
+	// the end of the file fires and takes nothing, and the assertion above
+	// would then hold by itself.
 	if tookBytes != writes {
 		t.Fatalf("the cut removed bytes at only %d of the %d positions swept: the injector fired without taking anything and the green is empty", tookBytes, writes)
 	}
@@ -127,9 +89,8 @@ func TestCrashInsideCheckpoint_AckedWritesSurvive(t *testing.T) {
 // and how many records recovery brought back.
 //
 // The WAL is closed before the checkpoint so the sweep counts only the writes
-// the checkpoint itself issues. Counting from the whole run instead would spend
-// most positions past the end of the armed stream, arming nobody, which is the
-// mistake the order defender made and wrote down.
+// the checkpoint itself issues. Counted from the whole run, most positions
+// would be past the end and would cut nothing.
 func runCheckpointCutSeed(t *testing.T, k, acked int) (fired bool, cut int64, recovered int) {
 	t.Helper()
 
@@ -175,7 +136,7 @@ func countCheckpointWrites(t *testing.T, acked int) int {
 }
 
 // countIntactRecords reports how many of the acknowledged records came back
-// with the ID AND the payload they were written with. Counting the store
+// with the ID and the payload they were written with. Counting the store
 // instead would pass a recovery that returned the right number of wrong
 // vectors, which is a defect this arm is meant to see rather than one it is
 // allowed to skip.

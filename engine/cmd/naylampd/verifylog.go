@@ -34,50 +34,27 @@ const (
 	verifyExitUsage       = 2
 )
 
-// manifest is the oracle of what the client emitted, reconstructed by the gate
-// from the client invocations, never from the log under audit.
+// manifest is the record of what the client emitted, rebuilt from the client
+// invocations and never from the log under audit.
 //
-// An operation carries one of three standings, because under a real failure the
-// client's exit code does not divide the world in two. CONFIRMED means the
-// client was answered: the operation is committed, so its absence from the log
-// is an acknowledged write that was lost, and that is red. UNCERTAIN means the
-// client got no answer and cannot know whether the operation ran: both its
-// presence and its absence are correct, so neither is red. Anything the client
-// never emitted at all is in neither set, and its presence in the log is a
-// phantom, which stays red.
+// An operation is confirmed or uncertain. Confirmed means the client was
+// answered: the operation is committed, and its absence from the log is an
+// acknowledged write that was lost. Uncertain means the client got no answer,
+// for example a timeout under a partition, and cannot know whether the
+// operation ran: neither its presence nor its absence is an error. An id in the
+// log that the client never emitted is a phantom, and that is an error.
 //
-// The middle case is not hypothetical. The first hardware gate recorded a client
-// reporting a timeout under a partition while the operation had in fact
-// executed; a manifest built only from the answered operations omits it, and a
-// two-state checker then calls a correct entry a phantom. Grading a real run
-// needs the third standing or it reds for the wrong reason.
+// seen is every id the workload emitted. confirmed is the ids with at least
+// one answered operation. ambiguous is the ids any uncertain operation
+// touched: their final value cannot be predicted, so the replay comparison
+// skips them and reports how many there are. live is the id to vector map
+// left by replaying every operation in order, and it is read only for the ids
+// that are not ambiguous.
 //
-// seen is every id the workload emitted under either standing, so an uncertain
-// id is never mistaken for a phantom. confirmed is the ids with at least one
-// answered operation, and those are the ones whose absence is a verdict.
-// ambiguous is the ids any uncertain operation touched: their final value cannot
-// be predicted, so the replay comparison skips them in both directions and
-// reports them as a count instead. live is the id to vector map left by
-// replaying every operation in order, which is exact for an id no uncertain
-// operation touched, and those are the only ids it is read for.
-//
-// DECLARED BLIND SPOT, and it is wider than one case. Once an unanswered
-// operation touches an id, that id's VALUE is no longer checked in either
-// direction, so anything the log says about it is accepted: a value no client
-// ever proposed, a delete the workload never emitted, or an answered write that
-// was lost and whose id survives only because the unanswered one landed. The
-// oracle is keyed by id rather than by entry, and an unanswered operation makes
-// the id's final content genuinely unpredictable, so suppressing the comparison
-// is correct; what it costs is every other claim about that id.
-//
-// Presence is still enforced, so an id with any answered operation must appear.
-// The gate closes most of the gap by choosing its workload: keep unanswered
-// operations on ids of their own, and every id that carries an answered
-// operation stays fully checked. Narrowing it inside the checker would need
-// per-entry identity on the wire, which the client does not carry today, or a
-// membership test against the values the manifest actually wrote, which is
-// possible and deliberately not done here so the rule stays one sentence. The
-// limit is pinned by a test so it stays a known shape rather than a surprise.
+// The limit: once an unanswered operation touches an id, the value of that id
+// is no longer checked, so a lost write to it can pass if the unanswered one
+// landed. Its presence is still required. A workload avoids this by keeping the
+// operations that may go unanswered on ids of their own. A test pins the limit.
 type manifest struct {
 	seen      map[uint64]bool
 	live      map[uint64][]float32
@@ -145,25 +122,13 @@ func splitStanding(fields []string) ([]string, bool, error) {
 	return fields, uncertain, nil
 }
 
-// runVerifyLog reads a cold copy of one replica's durable state and checks that
-// its committed log is a faithful record of a known workload: no phantom ids, no
-// missing acked ids, and a replay whose live set equals the workload's live
-// oracle, with idempotent duplicates absorbed exactly as apply absorbs them. It
-// is a read-only audit of a copy (Subphase 4.2, DEFER-013): it opens the dir
-// through the same OpenNode a restart uses and reads the committed commands
-// through the existing read-only accessor, proposing nothing and serving no
-// client. The dir must be a COPY: OpenNode opens the segments O_RDWR and truncates
-// a torn tail, so it must never be pointed at an original a later step still
-// needs. Corruption before the final segment surfaces as an open error, which is
-// itself a not-faithful verdict.
-// auditInstrument names the question this audit asks of the copy, because a bare
-// boolean at a call site says nothing about which way round it is.
+// auditInstrument names the question this audit asks of the copy, because a
+// bare boolean at a call site would not say which way round it is.
 //
-// The two are not interchangeable and the difference is the whole of DEFER-102:
-// committed is what this replica KNOWS the group agreed on, persisted is what it
-// HAS on its platter. A follower cut milliseconds after an acknowledgement holds
-// the entry durably and is told it is committed only on a later message, so the
-// committed question answers "lost" for a replica that lost nothing.
+// Committed is what this replica knows the group agreed on, and persisted is
+// what it has on disk. A follower cut just after an acknowledgement holds the
+// entry and would have been told that it is committed only on a later message,
+// so the committed question answers "lost" for a replica that lost nothing.
 type auditInstrument int
 
 const (
@@ -180,6 +145,17 @@ func (a auditInstrument) String() string {
 	return "committed"
 }
 
+// runVerifyLog reads a cold copy of one replica's durable state and checks that
+// its log is a faithful record of a known workload: no phantom ids, no missing
+// acked ids, and a replay whose live set equals the workload's live oracle,
+// with duplicates absorbed as apply absorbs them. It is a read-only audit: it
+// opens the dir through the same OpenNode a restart uses, reads the commands
+// through an accessor, proposes nothing and serves no client.
+//
+// The dir must be a copy. OpenNode opens the segments O_RDWR and truncates a
+// torn tail, so it must never be pointed at an original a later step still
+// needs. Corruption before the final segment surfaces as an open error, which
+// is itself a not-faithful verdict.
 func runVerifyLog(args []string) {
 	fs := flag.NewFlagSet("verify-log", flag.ExitOnError)
 	var id uint
@@ -263,11 +239,9 @@ func verifyLog(dir string, id cluster.NodeID, cfg cluster.Config, dim int, man m
 	}
 	defer func() { _ = node.Close() }()
 
-	// WHICH QUESTION THIS AUDIT ASKS, and the flag changes only this. The
-	// committed reading asks what this replica knows the group agreed on; the
-	// durable reading asks what this replica has on its platter. They differ for
-	// the entries acknowledged in the milliseconds before a cut, which is exactly
-	// the population a durability gate exists to judge.
+	// The flag changes only the question. The committed reading asks what this
+	// replica knows the group agreed on, and the durable one what it has on
+	// disk. They differ for the entries acknowledged just before a cut.
 	cmds, err := node.CommittedCommands()
 	if instrument == auditPersisted {
 		cmds, err = node.PersistedCommands()
@@ -300,7 +274,7 @@ func verifyLog(dir string, id cluster.NodeID, cfg cluster.Config, dim int, man m
 	for _, phantom := range sortedDiff(committedSeen, man.seen) {
 		reasons = append(reasons, fmt.Sprintf("verify: phantom id=%d is committed but was never emitted by the workload", phantom))
 	}
-	// No lost acknowledged writes: every id the client was ANSWERED about is
+	// No lost acknowledged writes: every id the client was answered about is
 	// present. An unanswered one is not required, because its absence is a
 	// legitimate outcome of the failure the gate injected.
 	for _, missing := range sortedDiff(man.confirmedIDs(), committedSeen) {

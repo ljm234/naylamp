@@ -40,22 +40,15 @@ func makeFiveNodeLeader(t *testing.T, seed uint64) *Raft {
 	return r
 }
 
-// TestStep_CountsOnlyConfiguredSendersTowardAReadQuorum is the half of the
-// identity problem that binding the declared sender to the authenticated one
-// cannot reach, and it is worth being exact about why. Binding asks whether a
-// sender is honest about who it is. A stranger answers that truthfully by naming
-// itself, and the round below then counts it, because a read quorum is sized
-// with len of a map keyed by whoever answered and no denominator of membership.
+// TestStep_CountsOnlyConfiguredSendersTowardAReadQuorum checks that a sender is
+// a member. Host.deliver checks that it is who it says it is, and a stranger
+// that uses its own name passes that. A read quorum is the size of a map keyed
+// by who answered, so without the check in Step the stranger would be counted.
+// It can exist: the transport admits any certificate the cluster CA signed, and
+// the routing client holds one and belongs to no group.
 //
-// The stranger is not hypothetical. The transport admits any principal holding a
-// certificate the cluster CA signed, and the deployment signs one for the
-// routing client, which belongs to no group. So this is the id 90 case with the
-// numbers changed: two ids that are in no configuration anywhere, answering a
-// round they were never asked about.
-//
-// The honest arm runs second and is not optional. Everything above it asserts
-// that a round did not confirm, and a Step that dropped every message would make
-// all of that true.
+// The second half sends the same answers from members and has to confirm the
+// round. Without it, a Step that dropped every message would pass.
 func TestStep_CountsOnlyConfiguredSendersTowardAReadQuorum(t *testing.T) {
 	r := makeFiveNodeLeader(t, 61)
 
@@ -138,11 +131,10 @@ func TestStep_CountsOnlyConfiguredSendersTowardAnElection(t *testing.T) {
 	}
 }
 
-// TestStep_RefusesAMessageAddressedFromItself covers the third door, which is
-// nonsense rather than attack: nothing in the protocol hands a node its own
-// frame, because every broadcast walks cfg.Peers and that excludes self. It is
-// refused anyway so that a node cannot be made to answer its own tally, and it
-// is tested so the clause cannot be deleted unnoticed.
+// TestStep_RefusesAMessageAddressedFromItself covers a message that says it
+// comes from the node that receives it. The protocol never sends one, because
+// every broadcast walks cfg.Peers and that excludes self. It is refused so that
+// a node cannot be made to count an answer of its own.
 func TestStep_RefusesAMessageAddressedFromItself(t *testing.T) {
 	cfg := cluster.Config{Nodes: []cluster.NodeAddr{{ID: 1}, {ID: 2}, {ID: 3}}}
 	r, err := New(1, cfg, testRNG(71), DefaultOptions())
@@ -159,11 +151,9 @@ func TestStep_RefusesAMessageAddressedFromItself(t *testing.T) {
 	}
 }
 
-// TestStep_RefusesAMessageAddressedToAnotherNode covers the oldest of the three
-// doors, the one the transport is supposed to make impossible and Step checks
-// anyway. The frame comes from a real member of this configuration and is
-// addressed to somebody else. It went uncovered until the clause was rewritten
-// and wired to the counter, at which point deleting it left the package green.
+// TestStep_RefusesAMessageAddressedToAnotherNode covers a message that comes
+// from a real member of this configuration and is addressed to another node.
+// The transport should not deliver one, and Step checks it anyway.
 func TestStep_RefusesAMessageAddressedToAnotherNode(t *testing.T) {
 	cfg := cluster.Config{Nodes: []cluster.NodeAddr{{ID: 1}, {ID: 2}, {ID: 3}}}
 	r, err := New(1, cfg, testRNG(73), DefaultOptions())

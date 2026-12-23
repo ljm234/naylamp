@@ -7,34 +7,21 @@ import (
 	"naylamp/engine/vector"
 )
 
-// Cluster benchmarks for gate 3.5 (task 3.5.9). These measure the cost the
-// replicated path adds over the standalone engine, and the cost fan-out adds
-// over a single shard, so the value of consensus on the data path is visible
-// as a number rather than a claim.
+// Benchmarks of the cluster. They measure what the replicated path adds over
+// the engine alone, and what the fan-out adds over a single shard.
 //
-// Honesty about what these numbers are. The absolute figures are fsync bound
-// and hardware dependent: a write to a replicated shard blocks on real disk
-// syncs, so the ns/op moves with the machine and the filesystem, not only with
-// the code. The signal is not any single figure but the RELATION between them:
-// standalone upsert versus a one replica shard versus a three replica shard
-// isolates the router and the replication cost, and a one shard search versus
-// a two shard search shows the net cost of sharding the same corpus, the
-// fan-out and the merge offset slightly by smaller per-shard indexes. The
-// failover benchmark reports the election latency in tick rounds alongside
-// the wall time.
+// The absolute figures depend on the machine, because a write to a replicated
+// shard waits for real disk syncs. What can be read is the relation between
+// them. An upsert on the engine alone, on a shard of one replica and on a shard
+// of three separates the cost of the router from the cost of replication, and a
+// search over one shard and over two shows the cost of splitting the same
+// corpus. The failover benchmark also reports the election latency in ticks.
 //
-// These functions are Benchmark*, so a normal `go test` run never executes
-// them: they need `-bench`, and the coverage sweep and CI stay untouched. The
-// final table for the gate is generated at the seal by one full run saved to
-// engine/naylamp/cluster_bench.txt, which is gitignored.
+// They are functions named Benchmark*, so `go test` runs them only with -bench.
 //
-// No SimNet here. The harness moves frames synchronously in the pump style of
-// node_test.go and router_test.go, deterministic under fixed seeds, so the
-// benchmarks measure work and not a simulated clock. The pure package test
-// helpers testRNG, leaderOf and converged, and the constant routerID, are
-// reused as is; every helper that had to be adapted from *testing.T to
-// *testing.B is a local bench-prefixed copy of its node_test.go or
-// router_test.go original.
+// There is no SimNet here. The harness moves frames synchronously, as
+// node_test.go and router_test.go do, with fixed seeds. The helpers that need
+// *testing.B are local copies with the prefix bench.
 
 // benchVec is the deterministic, injective vector for an id, the same shape the
 // scatter-gather oracle test uses: distinct ids land at distinct, well

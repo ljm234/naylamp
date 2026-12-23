@@ -9,8 +9,8 @@ import (
 	"naylamp/engine/persist"
 )
 
-// Kind distinguishes message families carried over the transport. Raft
-// defines its own kinds in 3.2; the substrate only moves them.
+// Kind distinguishes message families carried over the transport. Raft defines
+// its own kinds; the substrate only moves them.
 type Kind uint16
 
 // Envelope is the unit that crosses the wire: who sent it, who it is for,

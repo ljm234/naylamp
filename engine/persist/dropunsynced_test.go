@@ -8,35 +8,21 @@ import (
 	"naylamp/engine/vector"
 )
 
-// This file closes the half of the Phase 2 durability claim that
-// TestCrash_AcknowledgedWritesSurvive cannot reach.
+// TestCrash_AcknowledgedWritesSurvive simulates a crash by dropping the Go
+// handle, and that loses nothing: WAL.Append flushes under either fsync policy,
+// so the bytes are already in the operating system's page cache. It passes with
+// FsyncAlways and with FsyncNever alike, so it does not defend the fsync.
 //
-// That test simulates a crash by dropping the Go handle, which evicts nothing:
-// WAL.Append flushes unconditionally, so under either fsync policy the bytes
-// have already crossed into the operating system's page cache and letting go of
-// a handle does not bring them back. Measured on 4 August 2026 over the same
-// 200-seed sequence: FsyncAlways loses 0 of 200 and FsyncNever loses 0 of 200.
-// A test that cannot tell those two apart is not defending the fsync.
+// Here the crash is a power cut at the IO layer. Every file is cut
+// back into the region past its last fsync, so what survives is
+// exactly what crossed the barrier.
 //
-// Here the crash is a power cut modeled at the IO layer: every file is cut back
-// into the region past its last fsync, so what survives is exactly what crossed
-// the barrier. That makes the same claim falsifiable, and the two arms below
-// are what pin it down.
-//
-// The positive arm establishes that a correct engine loses nothing THE LAYER
-// CAN SEE. That is narrower than "loses nothing", and the gap is named rather
-// than left for a reader to discover.
-//
-// The model treats directory metadata as durable the instant it happens:
-// renames, removes and a directory's own fsync are not intercepted. So a defect
-// that loses data through a missing directory fsync passes this arm untouched.
-// There is one such defect in this very package, registered as DEFER-028:
-// openActiveSegment creates a segment without making its directory entry
-// durable, where raft.openFreshSegment does. Reordering is the other blind
-// spot: this is the prefix crash model, and along the ordering axis it is
-// strictly poorer than real hardware, which can persist a later page and lose
-// an earlier one. Neither gap is a reason to distrust the green. Both are
-// reasons not to read it as wider than it is.
+// The model has two gaps. It takes renames, removes and the fsync of a
+// directory as durable at once, so a missing directory fsync does not show.
+// There is one in this package: openActiveSegment creates a segment without
+// syncing the directory, which raft.openFreshSegment does. And a crash always
+// leaves a prefix of what was written, while a real drive can persist a later
+// page and lose an earlier one.
 
 // TestDropUnsynced_FsyncedWritesSurvivePowerLoss is the positive arm. Power is
 // cut in the middle of the write stream, so there is genuinely unsynced data on
@@ -95,7 +81,7 @@ func runPowerLossSeed(t *testing.T, seed uint64, dim int, policy FsyncPolicy) bo
 	t.Helper()
 
 	// Pass one, on a throwaway directory: learn how many writes this sequence
-	// issues, so pass two can cut the power INSIDE it rather than after it. At
+	// issues, so pass two can cut the power inside it rather than after it. At
 	// rest an engine that fsyncs before it acknowledges has nothing unsynced,
 	// and a crash there would remove nothing and prove nothing.
 	//
@@ -203,15 +189,12 @@ type inFlight struct {
 // error, which is how a power cut mid-sequence reaches a caller. It returns how
 // many operations were acknowledged and what was in flight when it stopped.
 //
-// The ack boundary has a sharp edge here and getting it wrong is how a
-// durability test lies. An operation that returned an error has an UNDEFINED
-// outcome: its record may already be in the page cache and may survive the
-// crash, and the caller was told nothing either way. For an upsert of a fresh
-// id that is harmless, since the oracle never listed it and a surviving record
-// only adds data. For a delete it is not: the oracle still lists the victim as
-// live, and if the unacknowledged delete happens to survive, recovery is right
-// to have applied it and the oracle is wrong to demand the id back. So the
-// in-flight delete's victim is the one id the survival check has to let go of.
+// An operation that returned an error has an undefined outcome: its record may
+// already be in the page cache and may survive the crash. For an upsert of a
+// fresh id that is harmless, since the oracle never listed it. For a delete it
+// is not: the oracle still lists the id as live, and if the delete survives,
+// recovery is right to have applied it. So the survival check leaves out the id
+// of a delete that was in flight.
 func applyOps(t *testing.T, db *DB, oracle *crashOracle, rng *rand.Rand, dim int) (int, inFlight) {
 	t.Helper()
 	ops := 20 + rng.IntN(60)

@@ -9,11 +9,9 @@ import (
 	"naylamp/engine/vector"
 )
 
-// TestIndex_RoundTripSearchMatches is the integration test for Subphase 2.1: it
-// builds a real HNSW index, serializes it whole, restores it, and verifies the
-// restored index answers searches identically to the original. This proves the
-// graph survives a full encode/decode cycle with no behavioral change, which is
-// the foundation snapshots and recovery depend on.
+// TestIndex_RoundTripSearchMatches builds a real HNSW index, serializes it
+// whole, restores it, and verifies the restored index answers searches
+// identically to the original. Snapshots and recovery depend on that.
 func TestIndex_RoundTripSearchMatches(t *testing.T) {
 	const (
 		n   = 2000

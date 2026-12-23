@@ -269,7 +269,7 @@ func TestHost_NodeErrorPoisonsLoudly(t *testing.T) {
 	if poisoned == nil {
 		t.Fatalf("garbage frame did not poison the host")
 	}
-	// Every later call returns the SAME sticky error without touching the Node.
+	// Every later call returns the same sticky error without touching the Node.
 	if _, uerr := host.Upsert(1, []float32{1, 0, 0}); uerr != poisoned {
 		t.Fatalf("poisoned Upsert returned %v, want the sticky %v", uerr, poisoned)
 	}

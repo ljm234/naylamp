@@ -6,32 +6,19 @@ import (
 	"testing"
 )
 
-// What these tests can and cannot establish, said here rather than left for a
-// reader to work out.
+// These tests check three things: that fullSyncFile.Sync goes to FullSync and
+// not to the Sync of the embedded file, that the default mode does not pay for
+// the strong barrier, and that a Disk in SyncFull mode does.
 //
-// What they reach: fullSyncFile.Sync dispatches to FullSync rather than to the
-// embedded file's Sync, the default mode does not pay for the strong barrier,
-// and a Disk in SyncFull mode pays for it. That is DISPATCH coverage and no
-// more, because the counter these read is incremented by FullSync itself, so it
-// moves whatever FullSync's body does.
+// They do not check that FullSync issues the fcntl. The counter they read is
+// incremented by FullSync itself, whatever its body does.
+// fullsync_darwin_test.go checks that, by the type of the error. And nothing
+// that runs on the machine can check that the drive committed the bytes to the
+// physical medium, which needs a power cut and an observer outside.
 //
-// What they do NOT reach, said plainly because an earlier version of this
-// comment claimed otherwise and a reviewer disproved it in one edit: whether
-// FullSync's body issues the fcntl at all. Rewriting that body as f.Sync() and
-// keeping the counter leaves every test in this file green. The guard against
-// that lives in fullsync_darwin_test.go, and it works by error type rather than
-// by counting.
-//
-// What nothing on this machine reaches: whether the drive committed the bytes to
-// the physical medium. Proving that needs a power cut and an observer outside
-// the box. Phase 2's durability numbers were measured against fsync(2), which
-// on macOS is one layer short of the medium.
-//
-// None of the three may be given t.Parallel. They read a process-wide counter
-// before and after and assert the exact delta, so a second test issuing a
-// barrier at the same moment would move the number under them. The exact delta
-// is what makes them worth having, so the constraint is written down rather
-// than traded away for a >= that a degraded branch could still satisfy.
+// None of the three can use t.Parallel. They read a counter of the whole
+// process before and after and assert the exact difference, which another test
+// issuing a barrier at the same moment would change.
 
 // TestFullSync_TakesTheStrongBranch pins the dispatch: degrade fullSyncFile.Sync
 // to call the embedded file's Sync and the count stops moving. It says nothing
@@ -88,13 +75,9 @@ func TestFullSync_DefaultModeStaysOnFsync(t *testing.T) {
 	if got := FullSyncCount(); got != before {
 		t.Fatalf("full sync count moved %d -> %d under SyncFsync", before, got)
 	}
-	// The production path is the *os.File itself, with no wrapper in the way.
-	// If this ever stops holding, the claim that the seam costs nothing but an
-	// interface dispatch stops holding with it.
-	//
-	// It asks what the value IS rather than what it is not. An earlier version
-	// excluded the one wrapper this package happens to define, which a reviewer
-	// walked straight past by returning a different one.
+	// The production path is the *os.File itself, with no wrapper in the way,
+	// so the seam costs one interface dispatch. The test asks what the value is
+	// and not what it is not, so that a new wrapper is caught as well.
 	if _, plain := f.(*os.File); !plain {
 		t.Fatalf("SyncFsync handed back %T, not the *os.File itself", f)
 	}

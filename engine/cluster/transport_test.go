@@ -45,9 +45,9 @@ func runSeededHistory(t *testing.T, seed uint64) []string {
 	return history
 }
 
-// TestSimNet_DeterministicSchedule is the gate of 3.1: same seed, same exact
-// delivery history; different seed, different history (proving the seeded
-// generator actually drives the schedule).
+// TestSimNet_DeterministicSchedule checks that the same seed gives the same
+// exact delivery history, and that a different seed gives a different one, so
+// the seeded generator actually drives the schedule.
 func TestSimNet_DeterministicSchedule(t *testing.T) {
 	h1 := runSeededHistory(t, 42)
 	h2 := runSeededHistory(t, 42)
@@ -314,9 +314,9 @@ func awaitRecv(t *testing.T, name string, ch chan recvMsg, pump func()) recvMsg 
 	return recvMsg{}
 }
 
-// runTransportContract is the shared suite of 3.1.8: whatever holds here must
-// hold on BOTH transports, so Raft can be developed on SimNet and moved to
-// TCP without semantic surprises.
+// runTransportContract is the suite both transports run. What holds here must
+// hold on both, so that Raft can be developed on SimNet and moved to TCP
+// without semantic surprises.
 func runTransportContract(t *testing.T, name string, ep1, ep2 Transport, ch1, ch2 chan recvMsg, pump func()) {
 	t.Helper()
 
@@ -340,7 +340,7 @@ func runTransportContract(t *testing.T, name string, ep1, ep2 Transport, ch1, ch
 		t.Fatalf("%s: reverse got from=%d data=%q", name, m.from, m.data)
 	}
 
-	// Several messages all arrive on a fault-free link; order is NOT part of
+	// Several messages all arrive on a fault-free link; order is not part of
 	// the contract, so assert the set.
 	for i := 0; i < 5; i++ {
 		if err := ep1.Send(2, []byte{byte(i)}); err != nil {

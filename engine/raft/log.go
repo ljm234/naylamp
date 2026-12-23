@@ -5,13 +5,10 @@ import (
 	"fmt"
 )
 
-// Log is the in-memory replicated log. Indexing follows the paper: entries
-// are 1-based and index 0 is the empty sentinel with term 0. The log keeps a
-// compaction base (baseIndex, baseTerm), the position of the last entry
-// folded into a snapshot. Subphase 3.2 never compacts, but the durable log
-// and InstallSnapshot of 3.3 do, and retrofitting offset arithmetic under a
-// live consensus core is exactly the rework that building it in from day one
-// avoids. Everything at or below the base is by definition committed,
+// Log is the in-memory replicated log. Indexing follows the paper: entries are
+// 1-based and index 0 is the empty sentinel with term 0. The log keeps a
+// compaction base (baseIndex, baseTerm), the position of the last entry folded
+// into a snapshot. Everything at or below the base is by definition committed,
 // applied and immutable.
 type Log struct {
 	baseIndex uint64

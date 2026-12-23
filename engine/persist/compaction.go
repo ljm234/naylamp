@@ -18,18 +18,15 @@ type CompactionPolicy struct {
 	MinFloor int
 }
 
-// DefaultCompactionPolicy is the default policy. Factor 0.5 was chosen from a
-// factor sweep (see compaction_sweep_test.go) over {0.5, 1.0, 2.0} on an
-// identical seeded workload (base 500 plus 60 batches of 150, dim 32, Apple M4,
-// FsyncNever): compaction counts 6/3/2 matched the ratio arithmetic exactly,
-// and combined recovery-plus-compaction time was 43.1s / 79.8s / 88.3s, so the
-// aggressive factor wins in this regime because HNSW replay cost is
-// super-linear while snapshot writes are comparatively cheap. Scope of that
-// evidence: this hardware and synthetic workload, factors below 0.5 untested;
-// snapshot cost grows with index size, so the optimum should be revalidated at
-// large scale (Phase 5). MinFloor is anchored to the lowest measured recovery
-// point (about 1000 records, roughly 0.4s), below which compaction is not
-// worth its cost.
+// DefaultCompactionPolicy is the default policy. Factor 0.5 comes from a sweep
+// over 0.5, 1.0 and 2.0 (see compaction_sweep_test.go) on one seeded workload:
+// base 500 plus 60 batches of 150, dim 32, Apple M4, FsyncNever. Recovery plus
+// compaction took 43.1s, 79.8s and 88.3s, so the lowest factor was the best:
+// replaying into HNSW costs more than writing a snapshot. Factors below 0.5
+// were not tried, and a snapshot costs more as the index grows, so this should
+// be measured again at a larger scale. MinFloor is near the smallest recovery
+// that was measured, about 1000 records in roughly 0.4s. Below that a
+// compaction is not worth its cost.
 var DefaultCompactionPolicy = CompactionPolicy{
 	Factor:   0.5,
 	MinFloor: 1000,
@@ -40,7 +37,7 @@ var DefaultCompactionPolicy = CompactionPolicy{
 // is a pure function of its inputs so it can be unit-tested in isolation and
 // swept over Factor values without any I/O.
 //
-// Rule: compact if replayed reaches the absolute floor, OR if replayed exceeds
+// Rule: compact if replayed reaches the absolute floor, or if replayed exceeds
 // Factor times the snapshotted count. The floor dominates when snapshotted is
 // small (cold start); the ratio dominates once a substantial snapshot exists.
 func shouldCompact(replayed, snapshotted int, p CompactionPolicy) bool {

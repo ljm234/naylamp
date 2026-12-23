@@ -44,7 +44,7 @@ const (
 	// the follower expects, which doubles as a resync hint on loss or
 	// reordering.
 	MsgSnapResp MsgKind = 6
-	// MsgPreVote asks whether a vote WOULD be granted for the prospective
+	// MsgPreVote asks whether a vote would be granted for the prospective
 	// term it carries, without anyone changing state. A node whose election
 	// timer fires first confirms it could win before incrementing its term,
 	// so an isolated replica cannot inflate terms and disrupt a stable

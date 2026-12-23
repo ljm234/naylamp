@@ -21,15 +21,11 @@ const (
 	// tests and benchmarks only, never for real durability.
 	FsyncNever
 	// FsyncFull fsyncs after every append and asks the drive to flush its own
-	// write cache to the physical medium as well (F_FULLFSYNC on darwin).
-	//
-	// It exists because FsyncAlways is not the whole barrier on macOS: fsync(2)
-	// there hands the bytes to the drive and returns, and the drive may hold
-	// them in a cache a power cut erases. The durability numbers Phase 2 sealed
-	// were measured against FsyncAlways, so they were measured against a
-	// barrier that, on that hardware, stops one layer short of the medium. On a
-	// platform with no stronger barrier this behaves exactly like FsyncAlways,
-	// and faultio.FullSyncSupported is what says which one you got.
+	// write cache to the physical medium as well (F_FULLFSYNC on darwin). On
+	// macOS fsync(2) hands the bytes to the drive and returns, and the drive
+	// may hold them in a cache a power cut erases. On a platform with no
+	// stronger barrier this behaves exactly like FsyncAlways, and
+	// faultio.FullSyncSupported says which one you got.
 	FsyncFull
 )
 

@@ -46,29 +46,17 @@ func (r *replicaDirFlag) Set(v string) error {
 // runCompareLogs reads the committed commands of two or more cold copies and
 // checks that they agree over the span they share.
 //
-// WHAT IS COMPARED, EXACTLY. The unit is the client COMMAND STREAM, not the raft
-// log. The read-only accessor hands back decoded client commands and drops the
-// consensus no-ops, and it carries neither the term nor the index of the entry
-// each came from. So this check falsifies a disagreement in what the replicas
-// will apply, which is the consequence an operator cares about, and it CANNOT
-// falsify Log Matching in the paper's sense: two replicas whose entry at one
-// index differs only in its term, or where one holds a no-op the other does not,
-// look identical here. Positions are reported as ordinals in the command stream
-// for the same reason, and they will not line up with raft indices whenever a
-// leader wrote a no-op. Naming that plainly costs nothing; discovering it while
-// reading a green gate log costs a great deal.
+// What is compared is the client command stream, and not the raft log. The
+// accessor drops the consensus no-ops and gives neither the term nor the
+// index of an entry, so this check cannot see two replicas whose entry at
+// one index differs only in its term. Positions are reported as ordinals in
+// the command stream, and they do not line up with raft indices once a
+// leader has written a no-op.
 //
-// THE COMPARISON IS BOUNDED TO THE SPAN THE REPLICAS SHARE, and that bound is
-// the whole design. Raft guarantees that two replicas holding an entry at the
-// same index hold the SAME entry; it guarantees nothing about them holding the
-// same NUMBER of entries at any given moment. A follower that was behind when
-// the cluster was stopped has a shorter committed log and is perfectly correct.
-// Comparing the logs whole would red on exactly that follower, so the check
-// compares only up to the shortest log and reports every length beside the
-// bound. A short shared span is not a failure, but it is information the gate
-// should see: it says the replicas were far apart when they were captured, and a
-// green verdict over three entries attests much less than one over three
-// thousand.
+// The comparison goes up to the shortest log. A follower that was behind when
+// the cluster was stopped has a shorter committed log and is correct. Every
+// length is reported beside the bound, because a match over three entries says
+// much less than one over three thousand.
 func runCompareLogs(args []string) {
 	fs := flag.NewFlagSet("compare-logs", flag.ExitOnError)
 	var replicas replicaDirFlag

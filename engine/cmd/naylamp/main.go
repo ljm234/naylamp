@@ -1,6 +1,6 @@
 // Command naylamp runs one process of the demo cluster: a replicated node or
-// the routing client. It is a hands-on way to see the pieces of Subphase 3.4
-// on real sockets and real processes; correctness itself lives in the seeded
+// the routing client. It is a hands-on way to see the pieces on real sockets
+// and real processes; correctness itself is checked in the seeded
 // simulation, never here.
 package main
 

@@ -11,45 +11,24 @@ import (
 	"naylamp/engine/raft"
 )
 
-// This file is the deterministic stand-in for cutting the power to a rack.
+// This file is the deterministic form of cutting the power of a whole rack.
 //
-// The hardware arm it replaces is a sysrq-b over a quorum of Azure VMs, and
-// that arm is NOT deterministic and cannot be made so. What survives a real
-// power cut is decided by the operating system's writeback and by the drive's
-// own cache, both outside the process, so the same run can end in the loss it
-// was built to show or in a cluster that simply refuses to come up, depending
-// on where the writeback happened to be. The layer under this test lives inside
-// the process and models the fsync boundary exactly, so the same scenario
-// resolves the same way every time. The hardware arm keeps its place as
-// corroboration, with an observation rate reported rather than a verdict
-// claimed.
+// On real machines the result of a power cut depends on what the operating
+// system had written back and on the cache of the drive, so the same run can
+// lose the write or leave a cluster that refuses to start. Here the layer under
+// the test is inside the process and models the fsync boundary exactly, so a
+// scenario always ends in the same way.
 //
-// One node losing power proves nothing here: replication repairs it. So the
-// power goes out on all three replicas, which is the only reading of a
-// rack-level failure where the acknowledged write has nowhere to hide.
+// One node that loses power proves nothing, because replication repairs it. So
+// the power goes out on the three replicas at once.
 //
-// The red arm does not end where a reader expects. A cluster whose barrier does
-// nothing does not come back missing the write. It comes back refusing to start.
-// WHICH refusal is the part this header got wrong for a month, and it is
-// corrected here rather than left for the body to contradict twenty lines down:
-// it said "restored commit exceeds restored log", and measured on 5 September
-// 2026 all three replicas refuse with raft.ErrCorruptHardState instead. The
-// reasoning behind the wrong name is kept because it explains the shape: the
-// hard state is replaced through a temp file that is fsynced and renamed, and a
-// rename is followed by identity rather than by name, so what survives is a
-// hard state whose bytes never crossed. ~~Both branches are the absence of
-// durability, so the red arm accepts either~~ is what this header said until 5
-// September 2026, and the body stopped doing it that day: the refusal is checked
-// by identity against raft.ErrCorruptHardState, and the other branch fails the
-// arm instead of being accepted, because it has no sentinel to check against and
-// this scenario does not produce it. That is the same dichotomy the claim audit named
-// as the reason the hardware arm is probabilistic, loss or a cluster that will
-// not come up, except that here it lands on the same branch every run. ~~Both
-// branches are the absence of durability, so the red arm accepts either and
-// reports which one it got.~~ Both branches would be the absence of durability,
-// but the arm accepts only the one this scenario produces and checks it by
-// identity; and it reports counts rather than which branch it got, because the
-// branch is fixed and the counts are what the control has to differ from.
+// With a barrier that does nothing, the cluster does not come back without the
+// write: it refuses to start. The hard state is replaced through a temporary
+// file that is synced and renamed, so what is left is a file whose bytes never
+// reached the disk, and every replica refuses with raft.ErrCorruptHardState.
+// The test checks that error by identity. Raft.Restore can also refuse with
+// "restored commit exceeds restored log", which this scenario does not produce
+// and the test does not accept.
 
 // powerLossCluster is one three-replica group whose nodes each sit on their own
 // simulated disk.
@@ -269,14 +248,11 @@ func TestQuorumPowerLoss_AcknowledgedWriteSurvives(t *testing.T) {
 	}
 }
 
-// runUnderBarrier drives the scenario once under the barrier its opener gives it and
-// reports what the machines held afterwards: how many replicas refused to start,
-// how many came back without the acknowledged write, how many came back with it,
-// and how many bytes the cut removed.
-//
-// Both sides of the red arm below go through here, so the only thing that
-// differs between them is the barrier. A control built out of a gentler scenario
-// would not be a control: it would be a different experiment quoted as one.
+// runUnderBarrier drives the scenario once with the barrier its opener gives
+// it, and reports what the machines held afterwards: how many replicas refused
+// to start, how many came back without the acknowledged write, how many came
+// back with it, and how many bytes the cut removed. The control and the test
+// below both use it, so the barrier is the only difference between them.
 func runUnderBarrier(t *testing.T, seed uint64, ackedID uint64, vec []float32, mk func(*faultio.Disk) faultio.Opener) (kept, refused, lost int, cut int64, failedIDs []cluster.NodeID, failed map[cluster.NodeID]error) {
 	t.Helper()
 	c := newPowerLossCluster(t, seed, mk)
@@ -299,10 +275,8 @@ func runUnderBarrier(t *testing.T, seed uint64, ackedID uint64, vec []float32, m
 		}
 	}()
 	refused = len(failed)
-	// The ids come back in the group's own order and not in a map's. A message
-	// that names whichever key Go handed out first says a different replica on
-	// different runs, and this house closed that exact class in 9d002a6: an arm
-	// whose line moves cannot be cited by its line.
+	// The ids come back in the order of the group and not of a map, so that a
+	// failure names the same replica on every run.
 	for _, id := range c.ids {
 		if _, bad := failed[id]; bad {
 			failedIDs = append(failedIDs, id)
@@ -322,30 +296,18 @@ func runUnderBarrier(t *testing.T, seed uint64, ackedID uint64, vec []float32, m
 
 // TestQuorumPowerLoss_WithoutFsyncTheWriteIsLost is the red arm. The same
 // scenario with a barrier that does nothing must not bring the acknowledged
-// write back. A replica refusing to start is the absence of durability too, so
-// that counts, but only the refusal this scenario produces and checked by
-// identity: see the sentinel below. If the write comes back intact, the three
-// replicas were never on simulated disks in the first place and the arm above
-// measured nothing.
+// write back. A replica that refuses to start counts too, but only with the
+// error this scenario produces. If the write comes back intact, the replicas
+// were never on simulated disks and the test above measured nothing.
 func TestQuorumPowerLoss_WithoutFsyncTheWriteIsLost(t *testing.T) {
 	const seed = 1
 	const ackedID = uint64(42)
 	vec := []float32{1, 0, 0}
 
-	// THE CONTROL RUNS INSIDE THE ARM, and it is what makes the arm assert a
-	// DIFFERENCE rather than an outcome. Without it this test says only that a
-	// cluster with a deaf barrier ends badly, which a cluster that never
-	// acknowledged anything would satisfy too. With it, the same seed and the
-	// same scenario run twice and the two ends are required to differ.
-	//
-	// It was added on 5 September 2026 and the reason is measured. As written
-	// before, the arm's only live assertion was a strings.Contains over an error
-	// message: all three replicas refuse to start, so the map of those that came
-	// back is empty, the loop that looks at data iterates nothing, and the count
-	// of survivors comes out zero without examining a single replica. Renaming
-	// the error literal alone, with no change of behaviour, turned the arm red.
-	// An arm whose only teeth are in a string is what DEFER-077 scores as a
-	// failure.
+	// The control: the same seed and the same scenario with a real barrier. The
+	// two runs have to end in different ways. Without it, this test would only
+	// say that a cluster with no barrier ends badly, which would also be true
+	// of a cluster that never acknowledged anything.
 	saneKept, saneRefused, saneLost, saneCut, _, _ := runUnderBarrier(t, seed, ackedID, vec,
 		func(d *faultio.Disk) faultio.Opener { return d.Opener() })
 	if saneCut == 0 {
@@ -356,24 +318,19 @@ func TestQuorumPowerLoss_WithoutFsyncTheWriteIsLost(t *testing.T) {
 			saneKept, saneRefused, saneLost)
 	}
 
-	// THE ARM. Same seed, same scenario, a barrier that accepts Sync and does
-	// nothing.
+	// The same seed and the same scenario, with a barrier that accepts
+	// Sync and does nothing.
 	kept, refused, lost, cut, failedIDs, failed := runUnderBarrier(t, seed, ackedID, vec,
 		func(d *faultio.Disk) faultio.Opener { return faultio.DeafBarrier(d.Opener()) })
 	if cut == 0 {
 		t.Fatal("the power cut removed nothing from a cluster that never fsynced: the layer is not modeling the barrier")
 	}
 
-	// A refusal to start counts as the absence of durability, but only the one
-	// this scenario produces, and it is checked BY IDENTITY and not by text.
-	// raft.ErrCorruptHardState is a sentinel; the other refusal Raft.Restore can
-	// raise, "restored commit exceeds restored log", is an anonymous errors.New
-	// with no sentinel to compare against. This scenario does not take that
-	// branch: measured on 5 September 2026, all three replicas refuse with the
-	// sentinel. So anything else, that branch included, fails here and names
-	// what arrived instead of being waved through by a substring. The day this
-	// scenario takes the other branch somebody has to look at it, which is the
-	// point.
+	// A refusal to start counts as a loss only with the error this scenario
+	// produces, and it is checked by identity: raft.ErrCorruptHardState is a
+	// sentinel. The other refusal of Raft.Restore, "restored commit exceeds
+	// restored log", has no sentinel and does not happen here. Anything else
+	// fails and names what arrived.
 	for _, id := range failedIDs {
 		if err := failed[id]; !errors.Is(err, raft.ErrCorruptHardState) {
 			t.Fatalf("replica %d refused to start for a reason this arm does not recognize: %v", id, err)

@@ -104,7 +104,7 @@ func TestRaft_CheckQuorum_BecomeLeaderSeedsRecentActive(t *testing.T) {
 }
 
 // TestRaft_CheckQuorum_IsolatedLeaderDemotes is the baseline case: a leader cut
-// off from a majority steps down by itself at the SAME term with its vote
+// off from a majority steps down by itself at the same term with its vote
 // preserved, and the majority elects a new leader. It records the empirical
 // timings the mechanism is expected to hit.
 func TestRaft_CheckQuorum_IsolatedLeaderDemotes(t *testing.T) {
@@ -286,7 +286,7 @@ func TestRaft_CheckQuorum_AntiFlapping(t *testing.T) {
 	t.Logf("leader held office across 5 repeated one-window stalls at k=%d", h.nodes[leadID].checkQuorumWindows)
 }
 
-// TestRaft_CheckQuorum_HysteresisSuppressesTransientFalsePositive runs the SAME
+// TestRaft_CheckQuorum_HysteresisSuppressesTransientFalsePositive runs the same
 // transient one-window stall on a healthy sole leader at both hysteresis
 // settings. With a one-window threshold the leader misreads the stall and steps
 // down at the same term (the false positive); with the two-window default it

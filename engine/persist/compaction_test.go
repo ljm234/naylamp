@@ -120,7 +120,7 @@ func TestCompaction_TriggeredAfterLargeReplay(t *testing.T) {
 }
 
 // TestCompaction_SkippedForSmallReplay checks that a small WAL (below the floor)
-// does NOT trigger compaction, so no snapshot is created.
+// does not trigger compaction, so no snapshot is created.
 func TestCompaction_SkippedForSmallReplay(t *testing.T) {
 	const (
 		dim  = 8

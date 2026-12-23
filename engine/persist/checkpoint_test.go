@@ -40,9 +40,9 @@ func buildTestIndex(t *testing.T, n, dim int) (*hnsw.Index, *vector.Store) {
 }
 
 // TestSnapshot_RoundTripOnDisk writes a full index snapshot to disk, loads it
-// back, restores an index, and verifies searches match the original. Unlike the
-// in-memory codec test in 2.1, this exercises the real file path (atomic write,
-// fsync, read).
+// back, restores an index, and verifies searches match the original. Unlike
+// TestIndex_RoundTripSearchMatches, which works in memory, it exercises the
+// real file path (atomic write, fsync, read).
 func TestSnapshot_RoundTripOnDisk(t *testing.T) {
 	const (
 		n   = 1500
@@ -139,10 +139,10 @@ func TestManifest_RoundTrip(t *testing.T) {
 	}
 }
 
-// TestCheckpoint_TruncatesCoveredSegments is the key durability test for 2.3:
-// after a checkpoint whose watermark covers earlier WAL segments, those covered
-// segments are deleted to reclaim space, while records beyond the watermark
-// remain. It verifies no covered data is lost (it is in the snapshot) and no
+// TestCheckpoint_TruncatesCoveredSegments checks that after a checkpoint
+// whose watermark covers earlier WAL segments, those covered segments are
+// deleted to reclaim space, while records beyond the watermark remain. It
+// verifies no covered data is lost (it is in the snapshot) and no
 // uncovered data is deleted.
 func TestCheckpoint_TruncatesCoveredSegments(t *testing.T) {
 	const dim = 8

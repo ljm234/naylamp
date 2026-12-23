@@ -45,7 +45,7 @@ func oneHost(t *testing.T, seed uint64) (*Host, cluster.Handler) {
 
 // TestHost_AcceptsAFrameFromTheSenderItAuthenticatedAs is the positive arm, and
 // it runs first in this file on purpose. Every other test here asserts that
-// something did NOT happen, and a check that refused every frame in the tree
+// something did not happen, and a check that refused every frame in the tree
 // would satisfy all of them at once. This one is what makes that impossible: it
 // requires an honest frame to still land and still be acted on.
 func TestHost_AcceptsAFrameFromTheSenderItAuthenticatedAs(t *testing.T) {
@@ -78,10 +78,9 @@ func TestHost_AcceptsAFrameFromTheSenderItAuthenticatedAs(t *testing.T) {
 // is high enough that acting on it would move two observable things. The
 // identity comparison is the only thing left that can refuse it.
 //
-// The last assertion is not decoration. Any principal the cluster CA signed
-// reaches this handler, so if a refusal poisoned the Host then this very frame
-// would be a remote kill switch for any node in the cluster, and the fix would
-// have installed the attack it exists to remove.
+// The last assertion is needed. Any principal the cluster CA signed reaches
+// this handler, so if a refusal poisoned the Host, this very frame could stop
+// any node in the cluster.
 func TestHost_RefusesAFrameThatNamesAnotherSender(t *testing.T) {
 	host, deliver := oneHost(t, 41)
 
@@ -134,13 +133,11 @@ func leaderHost(t *testing.T, seed uint64) (*Host, cluster.Handler) {
 	return host, deliver
 }
 
-// TestHost_ForgedAckDoesNotCommitWithoutAQuorum carries the consequence the
-// original proof of this defect demonstrated at the raft layer, re-expressed
-// where the defense actually lives. A leader writes matchIndex under the id the
-// frame declares and then counts a majority out of those entries, so one frame
-// claiming to be a follower used to commit an entry no follower ever received.
-// A commit is a durability promise: if the leader then failed, the write it had
-// already acknowledged would be gone.
+// TestHost_ForgedAckDoesNotCommitWithoutAQuorum checks the consequence of a
+// forged ack. A leader writes matchIndex under the id the frame declares and
+// counts a majority out of those entries, so without the check one frame that
+// claims to be a follower would commit an entry no follower received. If the
+// leader then failed, a write it had acknowledged would be gone.
 //
 // The two arms share everything but the sender. The forged ack is delivered by
 // node 3 under node 2's name and must not move the applied state; the honest one
@@ -177,12 +174,11 @@ func TestHost_ForgedAckDoesNotCommitWithoutAQuorum(t *testing.T) {
 	}
 }
 
-// TestHost_ForgedAckDoesNotConfirmALinearizableRead is the read-round half of
-// the same defect. A read index is confirmed by counting answers in a map keyed
-// by the id the frame declares, so a single forged ack used to complete the
-// round that exists precisely to prove the leader still leads. A leader cut off
-// from its followers would serve a read on the strength of one frame from
-// whoever sent it.
+// TestHost_ForgedAckDoesNotConfirmALinearizableRead is the same check for a
+// read round. A read index is confirmed by counting answers in a map keyed by
+// the id the frame declares, so without the check one forged ack would complete
+// the round that proves the leader still leads, and a leader cut off from its
+// followers would serve a read.
 func TestHost_ForgedAckDoesNotConfirmALinearizableRead(t *testing.T) {
 	host, deliver := leaderHost(t, 53)
 
@@ -217,17 +213,11 @@ func TestHost_ForgedAckDoesNotConfirmALinearizableRead(t *testing.T) {
 	}
 }
 
-// TestHost_UnexpectedEnvelopeKindDropsInsteadOfKillingTheNode closes the one
-// defect in this family that neither identity rule touches. The frame is well
-// formed, and its declared sender is the sender: it is honest about everything
-// except that its kind is one this node does not serve, which used to come back
-// as a fatal error and be latched as sticky poison. One frame, and the node was
-// deaf until someone restarted it.
-//
-// Nothing here needs to be forged, which is what makes it worth its own test:
-// the identity of the sender is beside the point, and any principal the cluster
-// CA signed could send it. The counter is what distinguishes a frame that was
-// dropped from one that was never delivered.
+// TestHost_UnexpectedEnvelopeKindDropsInsteadOfKillingTheNode sends a frame
+// that is well formed and whose sender is who it says, but of a kind this node
+// does not serve. It must be dropped and must not poison the host, or any
+// holder of a certificate of the cluster could stop a node with one frame. The
+// counter tells a frame that was dropped from one that was never delivered.
 func TestHost_UnexpectedEnvelopeKindDropsInsteadOfKillingTheNode(t *testing.T) {
 	host, deliver := oneHost(t, 59)
 

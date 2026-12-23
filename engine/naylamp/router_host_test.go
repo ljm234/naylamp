@@ -165,7 +165,7 @@ func TestRouterHost_ClusterOverRealTCP(t *testing.T) {
 		return lead != cluster.None
 	})
 
-	// (e) Build the router with the sitting leader NOT first, so the first
+	// (e) Build the router with the sitting leader not first, so the first
 	// attempt is a follower and the NotLeader redirect is exercised over TCP.
 	rotated := rotateSoLeaderNotFirst(cfg.Nodes, lead)
 	sm := cluster.ShardMap{Groups: []cluster.Config{{Nodes: rotated}}}

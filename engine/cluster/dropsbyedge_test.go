@@ -203,7 +203,7 @@ func TestSimNet_DropsByEdge_PeerEdgesUntouched(t *testing.T) {
 }
 
 // TestSimNet_DropsByEdge_PartitionTakesPrecedence pins the deterministic tie
-// break for an edge blocked by BOTH primitives: Partition is checked first, so
+// break for an edge blocked by both primitives: Partition is checked first, so
 // the drop counts once as DroppedByPartition and never as DroppedByEdge. Keeping
 // Partition ahead means an edge already partitioned behaves exactly as it did
 // before DropsByEdge existed.

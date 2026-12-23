@@ -15,29 +15,13 @@ import (
 const idSample = 10
 
 // checkInvariants verifies the engine agrees with the oracle. These are the
-// properties that must ALWAYS hold, no matter what random sequence of
-// operations ran. A violation means a real bug in the engine.
+// properties that must always hold, no matter what random sequence of
+// operations ran. A violation means a bug in the engine.
 //
-// THE ORDER MATTERS AND ONLY ONE PAIR OF IT IS ASSERTED. Run returns on the
-// first violation, so whichever check fires is the one that names the defect,
-// and the gate that consumes this sweep splits its verdicts by the message it
-// reads, that gate being the one designed in
-// NAYLAMP_PROPUESTA_GATE_PHASE1_2026-08-10.md, also outside this repository. Invariant 2 therefore runs BEFORE invariant 3: an id the index does not
-// hold at all is a failure of set identity, and reporting it as unreachability
-// would blame the graph for a node that is not there. That pair is pinned by a
-// test. Its cost goes with it: for a defect that violates both, invariant 2
-// fires first and invariant 3 does not run, so what invariant 3 would have said
-// is unknown rather than green.
-//
-// The 1-before-2 pair is pinned too, by TestCheckInvariants_ShortOracleIsACountFailure,
-// where an oracle one id short breaks the cardinal and the set at once and the
-// count is what has to report it. What that test records is the CHOICE, not a
-// reason for it: invariant 1 keeps its number so that "the first invariant"
-// still means the store count where it is cited that way, which is clause (i)
-// of the central property of Phase 1 in NAYLAMP_PHASE_1.md and the title of
-// DEFER-049 in NAYLAMP_DEFERRED_BACKLOG.md, both outside this repository. For a
-// defect that trips both there is no argument here for why the count is the
-// better verdict, and the test records the choice so it cannot drift unnoticed.
+// Run stops at the first violation, so the order decides which check names the
+// defect. The set of ids goes before reachability, because an id the index does
+// not hold is a failure of the set and not of the graph. The count goes before
+// the set by choice. Tests pin both orders.
 func checkInvariants(col *naylamp.Collection, orc *oracle) error {
 	if err := checkStoreCount(col, orc); err != nil {
 		return err
@@ -48,22 +32,13 @@ func checkInvariants(col *naylamp.Collection, orc *oracle) error {
 	return checkReachability(col, orc)
 }
 
-// THE THREE ARE SEPARATE FUNCTIONS SO A CALLER CAN RUN ALL THREE AND REPORT ALL
-// THREE, which the sweep above deliberately does not do. Splitting them changes
-// nothing for the sweep: checkInvariants composes them in the same order and
-// still returns on the first failure, and the messages are the same strings, so
-// the fifteen red-arm rows that quote them are untouched.
-//
-// What needed the split is the campaign in point_test.go. It runs ONE
-// collection, so first-failure would publish one clause and leave the other two
-// unrun, and the gate that consumes this splits its verdicts by clause. A test
-// that has to say something about each of the three cannot use a checker that
-// stops at the first.
+// The three checks are functions of their own, so that a caller can run all of
+// them and report each one. The sweep stops at the first failure. The test in
+// point_test.go has one collection and needs a result for every clause.
 
 // checkStoreCount is invariant 1: the engine holds exactly as many vectors as
-// the oracle expects. This is the STORE's count, because Collection.Len reads
-// the store, and it is bookkeeping about the harness rather than one of the
-// three clauses of the central property of Phase 1.
+// the oracle expects. Collection.Len reads the store, so this is the count of
+// the store and not of the index.
 func checkStoreCount(col *naylamp.Collection, orc *oracle) error {
 	if col.Len() != orc.count() {
 		return fmt.Errorf("count mismatch: engine has %d, oracle expects %d", col.Len(), orc.count())
@@ -71,11 +46,10 @@ func checkStoreCount(col *naylamp.Collection, orc *oracle) error {
 	return nil
 }
 
-// checkIndexSet is invariant 2: the INDEX holds exactly the ids the oracle
-// expects, as a SET and in both directions. The count cannot see this: a
-// compensated pair, one id lost plus one ghost, keeps the cardinal and breaks
-// the set. And the count watches the store while this watches the index, which
-// is the object clause (i) speaks about.
+// checkIndexSet is invariant 2: the index holds exactly the ids the oracle
+// expects, as a set and in both directions. The count cannot see one id lost
+// plus one that should have gone, because the total is the same, and it is
+// about the store and not about the index.
 func checkIndexSet(col *naylamp.Collection, orc *oracle) error {
 	return compareIDSets(col.IndexIDs(), orc.ids())
 }
@@ -84,20 +58,8 @@ func checkIndexSet(col *naylamp.Collection, orc *oracle) error {
 // findable. We query with each expected vector's own data and confirm its id
 // comes back as the closest match (a vector is always nearest to itself).
 //
-// This one returns on the FIRST id that fails, so which one it names is
-// whatever order ids() hands back. That order used to be the map's, which made
-// the message vary between runs of the same seed while the run itself stayed
-// reproducible; ids() sorts now, and the comment there carries the measurement.
-// The fear that fixing it would move the literal ids quoted by archived gate
-// rows was measured before acting and did not hold. Three quotes of these
-// messages carry a literal id outside gate/out, all three in the fixture of
-// gate/p1.sh and all three fed by this function: the P1.reach row, and the two
-// P1.point.reach rows, which reach here through the point campaign. Only the
-// first is output of a mutation this gate can run, and forty runs of the
-// sinreparar mutant, twenty sorted and twenty not, all named id 67. The other
-// two name no run: no mutation here turns P1.point.reach red, so nothing
-// re-measures them. And the pattern all three are there to exercise reads no
-// id, so the P1.pre control is green either way, which was checked.
+// It returns on the first id that fails. ids() is sorted, so the same state
+// gives the same message on every run.
 func checkReachability(col *naylamp.Collection, orc *oracle) error {
 	for _, id := range orc.ids() {
 		data := orc.vectors[id]
@@ -116,23 +78,16 @@ func checkReachability(col *naylamp.Collection, orc *oracle) error {
 	return nil
 }
 
-// compareIDSets reports whether the index's live id set is exactly the oracle's,
-// in both directions, and the message below names each side with its own count.
-// It takes plain slices
-// and no engine handle, so it is testable on its own, and it returns one error
-// carrying both directions because both can be non-empty at once and that pair
-// is precisely what a count cannot see.
+// compareIDSets reports whether the index's live id set is exactly
+// the oracle's, in both directions, and its message names each side
+// with its own count. It takes plain slices and no engine handle, so
+// it can be tested on its own.
 //
-// THE OUTPUT IS A FUNCTION OF THE TWO SETS AND NOT OF THE ORDER THE IDS ARRIVE
-// IN WITHIN EITHER ARGUMENT, and two things make that true rather than nearly
-// true. Both sides go through a map
-// before anything is counted, so an id repeated in an argument counts once and
-// the printed counts are set sizes, not occurrence tallies. And both difference
-// lists are sorted before printing, because a map hands them back in a different
-// order on every run and TestDST_Reproducible proves determinism by comparing the
-// two runs' error STRINGS: an unsorted message would make that defender go red on
-// the formatting of an error while the engine was behaving identically.
-// Index.Export sorts for the same reason and says so.
+// The message depends only on the two sets, and not on the order or the
+// repetitions of the ids in an argument. Both sides go through a map before
+// anything is counted, and both lists of differences are sorted before they are
+// printed. TestDST_Reproducible compares the errors of two runs as strings, so
+// an unsorted message would make it fail on a healthy engine.
 func compareIDSets(index, oracle []uint64) error {
 	expected := make(map[uint64]struct{}, len(oracle))
 	for _, id := range oracle {

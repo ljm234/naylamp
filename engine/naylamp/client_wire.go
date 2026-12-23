@@ -10,7 +10,7 @@ import (
 	"naylamp/engine/vector"
 )
 
-// ClientKind is the cluster envelope family for client REQUESTS: from a
+// ClientKind is the cluster envelope family for client requests: from a
 // coordinator to a replica. Responses travel under ClientRespKind, because a
 // node that both serves requests and awaits responses must tell the two
 // apart before parsing; the envelope kind is the self-describing routing bit
@@ -133,7 +133,7 @@ func EncodeClientRequest(from, to cluster.NodeID, r ClientRequest) ([]byte, erro
 // verifying the kind first, then every length before it is trusted: a count
 // that cannot fit the payload is rejected before any allocation sized by it,
 // unused fields must be zero for the op, and trailing bytes fail loudly. What
-// makes a value merely INVALID (k, count, dimension out of range) is not the
+// makes a value merely invalid (k, count, dimension out of range) is not the
 // codec's business: the node answers those with StatusInvalidArgument, since a
 // caller that gets an addressable answer beats one that gets a silent drop.
 func DecodeClientRequest(env cluster.Envelope) (ClientRequest, error) {

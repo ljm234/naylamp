@@ -21,9 +21,9 @@ import (
 // perBatch=150, 60 batches): about 6 compactions at f=0.5, 3 at f=1.0 and 2 at
 // f=2.0. Equal counts across factors mean the experiment has no signal.
 //
-// LIMITATIONS (declared): Go microbenchmark, one machine, synthetic workload;
-// the optimum is empirical for this hardware and workload, not universal.
-// FsyncNever keeps runtime reasonable and slightly favors aggressive Factor.
+// Limits: a Go microbenchmark on one machine with a synthetic workload, so the
+// best Factor is the one for this case and not a universal one. FsyncNever
+// keeps the run short and slightly favors a low Factor.
 
 type sweepResult struct {
 	factor          float64

@@ -351,7 +351,7 @@ func TestRouter_TerminalAnswersAndStaleResponses(t *testing.T) {
 	}
 
 	// (c) A valid upsert held back from the cluster. A crafted NotReady retries
-	// the SAME target under a NEW request id.
+	// the same target under a new request id.
 	opLive, frames, err := router.Upsert(7, []float32{1, 0, 0})
 	if err != nil {
 		t.Fatalf("valid upsert: %v", err)
@@ -375,7 +375,7 @@ func TestRouter_TerminalAnswersAndStaleResponses(t *testing.T) {
 		t.Fatalf("retry reused request id %d", reqID1)
 	}
 
-	// (d) A NotLeader with an out-of-group hint advances to the NEXT target in
+	// (d) A NotLeader with an out-of-group hint advances to the next target in
 	// the group, never chasing the bogus hint.
 	out, err = router.HandleMessage(mustEncodeRespFrom(t, target2, ClientResponse{ReqID: reqID2, Status: StatusNotLeader, Leader: 77}))
 	if err != nil {
@@ -679,7 +679,7 @@ func TestRouter_SearchGuardsAndRetries(t *testing.T) {
 		t.Fatalf("fan-out order wrong: frames to %d and %d, want 1 then 4", to0, to1)
 	}
 
-	// (a) A NotReady on the first leg retries the SAME target under a NEW id.
+	// (a) A NotReady on the first leg retries the same target under a new id.
 	target1, reqID1 := decodeReq(t, frames[0])
 	out, err := router.HandleMessage(mustEncodeRespFrom(t, target1, ClientResponse{ReqID: reqID1, Status: StatusNotReady}))
 	if err != nil {
@@ -785,10 +785,9 @@ func TestRouter_RetransmitOnTimeout(t *testing.T) {
 		t.Fatalf("retransmitted op did not resolve OK: %+v ok=%v", res, ok)
 	}
 
-	// The superseded attempt (reqID1) was consumed by the retransmit, so a late
-	// reply for it is a stale duplicate: dropped, and the op cannot resolve a
-	// second time. This is the router-level single resolution of DEFER-011; the
-	// node's own log dedup is DEFER-013 and is not claimed here.
+	// The retransmission consumed the superseded attempt (reqID1), so a late
+	// reply for it is a stale duplicate: it is dropped, and the operation
+	// cannot resolve a second time.
 	if o, herr := router.HandleMessage(mustEncodeRespFrom(t, target1, ClientResponse{ReqID: reqID1, Status: StatusOK, Index: 5})); herr != nil || o != nil {
 		t.Fatalf("stale reply for the superseded attempt: out=%v err=%v", o, herr)
 	}
@@ -868,9 +867,10 @@ func TestRouter_DropsForeignOrigin(t *testing.T) {
 	}
 	target1, reqID1 := decodeReq(t, frames[0])
 
-	// A different group member answers under the right request id. It is not the
-	// node this attempt was aimed at, so DEFER-012 drops it as stale: no re-emit,
-	// no resolution, and the attempt stays live for its real target.
+	// Another member of the group answers under the right request id. It is
+	// not the node this attempt was aimed at, so the reply is dropped as
+	// stale: nothing is sent again, nothing resolves, and the attempt stays
+	// live for its real target.
 	foreign := cluster.NodeID(2)
 	if target1 == foreign {
 		foreign = 3
@@ -937,21 +937,17 @@ func TestRouter_TickWithoutPendingIsNoop(t *testing.T) {
 	}
 }
 
-// TestRouter_TwoViewsReqIDCollisionDropsStale proves DEFER-012 end to end with
-// two real rotated views, not with hand-fed frames. A client that rotates its
-// view, which the demo does to recover from a target that has gone quiet, builds
-// a fresh Router, and a fresh Router starts reqSeq at zero (router.go:32), so the
-// first operation of every view is emitted under request id 1. A late reply to
-// the old view therefore collides on that id when it reaches the new one. The
-// guard env.From != held.target (router.go:378) is what stops the stale reply
-// from resolving the new view's unrelated operation: it carries the old view's
-// target as its origin, which the rotation guarantees is a different node than
-// the new view aimed at, so it is dropped as foreign while the new view's
-// operation survives to be resolved by its own target.
+// TestRouter_TwoViewsReqIDCollisionDropsStale checks the origin of a reply
+// with two real rotated views. A client that rotates its view, which the demo
+// does when a target has gone quiet, builds a new Router, and a new Router
+// starts reqSeq at zero, so the first operation of every view goes out with
+// request id 1. A late reply to the old view then meets the same id in the
+// new one. The check env.From != held.target drops it: its origin is the
+// target of the old view, which the rotation makes a different node from the
+// target of the new one.
 //
-// The whole test runs on real Nodes through the deterministic pump harness, with
-// no SimNet, no clock and no goroutines, so the collision is provoked exactly and
-// reproducibly.
+// It runs on real Nodes through the deterministic pump, with no SimNet, no
+// clock and no goroutines, so the collision happens in the same way every time.
 func TestRouter_TwoViewsReqIDCollisionDropsStale(t *testing.T) {
 	ids := []cluster.NodeID{1, 2, 3}
 	cfg := cluster.Config{Nodes: []cluster.NodeAddr{{ID: 1}, {ID: 2}, {ID: 3}}}
@@ -978,7 +974,7 @@ func TestRouter_TwoViewsReqIDCollisionDropsStale(t *testing.T) {
 	// response it captures is a genuine committed ok. View B is that same group
 	// rotated one position, mirroring the demo's rotateNodes(g, 1): the leader
 	// leaves index 0 and a follower takes its place, so View B's first target is a
-	// DIFFERENT node than View A's. That difference is exactly what makes the drop
+	// different node than View A's. That difference is exactly what makes the drop
 	// observable, because the stale reply carries View A's target as its origin,
 	// which is not View B's target, so the guard fires deterministically no matter
 	// which node won the election.
@@ -1018,7 +1014,7 @@ func TestRouter_TwoViewsReqIDCollisionDropsStale(t *testing.T) {
 		t.Fatalf("view A aimed at %d, want the leader %d", targetA, lead)
 	}
 
-	// Drive View A's attempt into the real cluster but COLLECT the router-bound
+	// Drive View A's attempt into the real cluster but collect the router-bound
 	// responses instead of delivering them, so the committed ok is held back and
 	// can be replayed at View B later. View A is then abandoned without Close,
 	// exactly as the demo abandons a rotated-away view, its pending id-1 attempt
@@ -1047,7 +1043,7 @@ func TestRouter_TwoViewsReqIDCollisionDropsStale(t *testing.T) {
 
 	// View B: a second fresh Router over the rotated group. It too starts reqSeq at
 	// zero, so its first attempt collides on request id 1, and it is aimed at a
-	// follower, not the leader. Do NOT pump it yet: its id-1 attempt must stay live
+	// follower, not the leader. Do not pump it yet: its id-1 attempt must stay live
 	// so the stale reply lands on it.
 	routerB, err := NewRouter(routerID, cluster.ShardMap{Groups: []cluster.Config{{Nodes: viewB}}})
 	if err != nil {
@@ -1073,10 +1069,10 @@ func TestRouter_TwoViewsReqIDCollisionDropsStale(t *testing.T) {
 		t.Fatalf("both views aimed at the same node %d, so the drop is not observable", targetB)
 	}
 
-	// The stale reply from View A, origin the leader and request id 1, arrives at
-	// View B, whose live id-1 attempt is aimed at a follower. env.From != held.target,
-	// so the guard drops it: no re-emit, and View B's operation is NOT resolved by
-	// the foreign reply. This is DEFER-012 proved with two real rotated views.
+	// The stale reply of View A, from the leader and with request id 1, arrives
+	// at View B, whose live attempt with id 1 is aimed at a follower. env.From
+	// != held.target, so it is dropped: nothing is sent again, and it does not
+	// resolve the operation of View B.
 	out, err := routerB.HandleMessage(stale)
 	if err != nil {
 		t.Fatalf("view B handling the stale reply errored: %v", err)

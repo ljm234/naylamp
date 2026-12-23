@@ -181,7 +181,7 @@ func replaceFirst(base [][]byte, first []byte) [][]byte {
 }
 
 // writeLogShortOfCommit lays down the same durable log as writeCommittedLog but
-// stops the hard state ONE entry short. That is not a contrived state: it is
+// stops the hard state one entry short. That is not a contrived state: it is
 // where a follower sits in the milliseconds after the leader acknowledges a
 // write and before the next append tells it the entry is committed.
 func writeLogShortOfCommit(t *testing.T, dir string, cmds [][]byte) {
@@ -205,16 +205,10 @@ func writeLogShortOfCommit(t *testing.T, dir string, cmds [][]byte) {
 	}
 }
 
-// TestVerifyLog_DurableFlagChangesTheQuestion is the flag's own row. Without it
-// the accessor could ship complete and correct and never be reached from the
-// command line, which is the class this repository already has a CI step named
-// after: written and never wired.
-//
+// TestVerifyLog_DurableFlagChangesTheQuestion checks that the flag is wired.
 // The committed reading calls this copy unfaithful and the durable reading does
-// not, and the engine lost nothing either way. If the two readings agreed the
-// row would prove nothing, so it demands they disagree -- and it demands each
-// verdict NAME the instrument it used, because an archived run whose line does
-// not say which question it answered cannot be re-read.
+// not, and the engine lost nothing either way. The test requires the two to
+// disagree, and each verdict to name the question it answered.
 func TestVerifyLog_DurableFlagChangesTheQuestion(t *testing.T) {
 	cfg, err := configFromFlags(1, "")
 	if err != nil {
@@ -233,10 +227,9 @@ func TestVerifyLog_DurableFlagChangesTheQuestion(t *testing.T) {
 	writeLogShortOfCommit(t, dirCommitted, cmds)
 	okCommitted, committedReasons := verifyLog(dirCommitted, 1, cfg, 3, man, auditCommitted)
 
-	// A SECOND copy, because the audit opens its argument read-write and truncates
-	// a torn tail: re-reading the first one would be measuring a tree the first
-	// reading could have changed. That is DEFER-104 in miniature, and it applies
-	// here too.
+	// A second copy, because the audit opens its argument read-write
+	// and truncates a torn tail, so the first reading could have
+	// changed the first one.
 	dirPersisted := t.TempDir()
 	writeLogShortOfCommit(t, dirPersisted, cmds)
 	okPersisted, persistedReasons := verifyLog(dirPersisted, 1, cfg, 3, man, auditPersisted)

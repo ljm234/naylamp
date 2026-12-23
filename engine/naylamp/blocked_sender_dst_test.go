@@ -7,36 +7,29 @@ import (
 	"naylamp/engine/cluster"
 )
 
-// This file is the system-level half of the io-under-lock net: it reproduces,
-// inside the deterministic simulation, the symptom the real TCP gate exposed.
-// Under a partition the leader makes a blocking Send toward the cut peer while
-// holding its mutex, which wedges the whole node; the client then never hears
-// back and dies on its deadline, even though the cluster still holds a healthy
-// write quorum. The seam itself is pinned by lock_probe_test.go; the tests
-// here prove the client-visible consequence, once for a write and once for a
-// linearizable search.
+// This file shows, inside the deterministic simulation, what happens when a
+// host sends while it holds its lock. Under a partition the leader makes a
+// blocking Send toward the cut peer, the whole node stops, and the client hears
+// nothing until its deadline although the cluster still has a quorum.
+// lock_probe_test.go checks the lock itself. The tests here check what the
+// client sees, for a write and for a linearizable search.
 //
-// The model: the fabric cannot see the host's mutex, so the trigger lives in a
-// test-owned transport decorator. When a Send is issued while the owner holds
-// its mutex AND the destination edge is cut, the decorator freezes the sender
-// on the fabric (block 2 mechanics): its deliveries defer and the driver skips
-// its tick, exactly what a thread stuck in a 30 second socket write looks like
-// from the outside. A fixed host sends outside its lock, the TryLock probe
-// succeeds, the freeze never arms, and the same schedule completes the write.
+// The fabric cannot see the mutex of the host, so the trigger is in a transport
+// of the test. When a Send is issued while the owner holds its mutex and the
+// edge to the destination is cut, that transport freezes the sender on the
+// fabric: its deliveries wait and the driver skips its tick, as with a thread
+// stuck in a 30 second socket write. A host that sends outside its lock never
+// triggers it, and the same schedule completes the write.
 //
-// Honesty notes. The stall constant deliberately OVERESTIMATES the real
-// outage: a real blocked write returns within the 30 second socket timeout and
-// then recurs per redial, while this freeze simply outlives the client budget,
-// which is the worst case the client actually observed at the gate (its 20
-// second deadline expired first). The client budget was calibrated
-// empirically: the healthy path resolves in well under 30 rounds (pre-vote
-// keeps the cut follower from deposing the leader, so the leader commits with
-// the reachable follower), and 120 rounds also spans two router retransmit
-// windows, proving retransmission alone cannot rescue a client pinned on a
-// frozen target. The test never gates on Freezes moving: after the fix the
-// freeze legitimately never arms, and that silence is the pass condition; the
-// non-vacuity witness is traffic toward the cut edge, which both the buggy and
-// the fixed host keep producing.
+// The freeze lasts longer than the client waits. A real one is shorter, since a
+// blocked write returns at the socket timeout, and it happens again at the next
+// dial. The client has 120 rounds. The healthy path takes well under 30, and
+// 120 covers two retransmissions of the router, which do not help a client
+// aimed at a frozen node.
+//
+// The tests do not require Freezes to move, because with a correct
+// host it never does. What shows that they are not empty is the
+// traffic toward the cut edge.
 
 // freezeOnUnderMuSendTransport is the active sibling of lockProbeTransport
 // (which stays a pure observer so the seam pin keeps its exact counts). It
@@ -132,8 +125,8 @@ const blockedSenderSeedID uint64 = 7
 func runBlockedSenderScenario(t *testing.T, op blockedSenderOp) blockedSenderOutcome {
 	t.Helper()
 
-	// seed is a runtime var so the per-node mix wraps mod 2^64 exactly as the
-	// sealed sweep's does; a const would overflow at compile time.
+	// seed is a runtime var so the per-node mix wraps mod 2^64, as in the
+	// seeded sweep; a const would overflow at compile time.
 	var seed uint64 = 0xB10C3
 
 	// Latency jitters so deliveries reorder, but nothing drops or duplicates
@@ -249,7 +242,7 @@ func runBlockedSenderScenario(t *testing.T, op blockedSenderOp) blockedSenderOut
 		t.Fatalf("shard did not elect a leader within %d rounds", electBudget)
 	}
 
-	// The search flavor needs data to return. It is seeded HERE, after the
+	// The search flavor needs data to return. It is seeded here, after the
 	// election and before the partition, so the seeding Upsert completes on
 	// the healthy path and cannot interact with the trigger.
 	if op == blockedSenderSearch {
@@ -262,10 +255,9 @@ func runBlockedSenderScenario(t *testing.T, op blockedSenderOp) blockedSenderOut
 		}
 	}
 
-	// Cut the leader's outbound edge toward one follower and arm the trigger
-	// on exactly that edge. Outbound only: the leader keeps hearing everyone
-	// and keeps a healthy write quorum through the other follower, which is
-	// the gate's shape: correctness intact, the client starved anyway.
+	// Cut the leader's outbound edge toward one follower and arm the trigger on
+	// exactly that edge. Outbound only: the leader keeps hearing everyone and
+	// keeps a healthy write quorum through the other follower.
 	victim := cluster.None
 	for _, id := range shard {
 		if id != leader {
@@ -283,7 +275,7 @@ func runBlockedSenderScenario(t *testing.T, op blockedSenderOp) blockedSenderOut
 		advance()
 	}
 
-	// The client: exactly ONE operation, never re-issued. The budget spans two
+	// The client: exactly one operation, never re-issued. The budget spans two
 	// router retransmit windows (2 x 50 ticks) plus the whole healthy
 	// resolution path, so only a node that never answers can exhaust it.
 	const clientBudget = 120
@@ -315,14 +307,13 @@ func runBlockedSenderScenario(t *testing.T, op blockedSenderOp) blockedSenderOut
 	return out
 }
 
-// TestClusterDST_BlockedSenderStarvesClient reproduces the gate symptom in
-// simulation: with one leader edge cut, a client write through the router must
-// still complete, because the leader holds quorum through the reachable
-// follower and pre-vote keeps the cut follower from deposing it. A leader that
-// blocks inside its lock freezes instead, answers nobody, and the client
-// starves past a budget no healthy schedule comes near. The scenario runs
-// twice on one seed, the SilentTarget replay discipline, so the outcome is
-// pinned as deterministic before it is judged.
+// TestClusterDST_BlockedSenderStarvesClient checks that, with one leader edge
+// cut, a client write through the router still completes, because the leader
+// holds quorum through the reachable follower and pre-vote keeps the cut
+// follower from deposing it. A leader that blocks inside its lock freezes and
+// answers no one, and the client runs out of a budget no healthy schedule comes
+// near. The scenario runs twice on one seed, so that the outcome is known to be
+// deterministic before it is judged.
 func TestClusterDST_BlockedSenderStarvesClient(t *testing.T) {
 	first := runBlockedSenderScenario(t, blockedSenderPut)
 	second := runBlockedSenderScenario(t, blockedSenderPut)
@@ -339,18 +330,10 @@ func TestClusterDST_BlockedSenderStarvesClient(t *testing.T) {
 	}
 }
 
-// TestClusterDST_BlockedSenderStarvesClientSearch is the Search twin of the
-// put test above, and it is COVERAGE, not a reproducer of anything still
-// open. With the fixed host deployed, sends happen outside the lock, the
-// TryLock probe always succeeds, the freeze never arms, and this test is
-// green today. Its value is the hole it closes: the system-level test only
-// pushed a write through the frozen-leader schedule, so a pre-fix host that
-// starved the linearizable READ path (a Search parks on a read round the
-// wedged leader can never confirm) had no system-level witness. Run against
-// the pre-fix host, the same freeze arms on the same edge and this Search
-// starves exactly as the put did. The remaining real-infra Search hang is a
-// TRANSPORT bug and lives in the TCP pin under engine/cluster, not here:
-// SimNet cannot reproduce it and this test does not try.
+// TestClusterDST_BlockedSenderStarvesClientSearch is the same test for a
+// search. A search waits for a read round that a stopped leader can never
+// confirm, so it needs a case of its own. With a host that sends outside its
+// lock the freeze never starts, and the search completes.
 func TestClusterDST_BlockedSenderStarvesClientSearch(t *testing.T) {
 	first := runBlockedSenderScenario(t, blockedSenderSearch)
 	second := runBlockedSenderScenario(t, blockedSenderSearch)

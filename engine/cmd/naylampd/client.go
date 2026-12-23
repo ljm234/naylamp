@@ -147,20 +147,18 @@ func runClient(args []string) {
 		runClientReach(parsed, emit, describe, swap, tr, count, tick, deadline, poll)
 	}
 
-	// Emit, poll for a result, and re-emit on a rotated view every reemitInterval
-	// until the deadline. A single emission is not enough against the real
-	// transport: it is at-most-once and the router does not retry replies
-	// (DEFER-011), so a lost response, for example one sent on a stale link the
-	// leader cached toward a previous client process at this same identity, would
-	// hang forever. The client is the protocol above the transport, where retries
-	// belong. All three operations are idempotent under re-emission: an upsert of
-	// the same id and vector, a delete, and a read-only search, and a committed
-	// duplicate is legitimate under the log-fidelity semantics.
-	// started is the reference for -timing. It is taken here, before the first
-	// view is built, so the reported elapsed covers what a caller waits for: the
-	// emission, the wait, and every re-emission the deadline allowed. The clock
-	// is local to this process and the span never leaves it, so nothing here
-	// depends on the hosts' clocks agreeing.
+	// Emit, poll for a result, and re-emit on a rotated view every
+	// reemitInterval until the deadline. The transport is at-most-once and
+	// nothing ticks the router here, so a lost response would hang
+	// forever. One can be lost, for example, on a stale link the leader
+	// kept toward a previous client process at this same identity. All
+	// three operations can be repeated: an upsert of the same id and
+	// vector, a delete, and a read-only search.
+	//
+	// started is the reference for -timing. It is taken before the first
+	// view is built, so the reported elapsed covers all that a caller waits
+	// for. It is measured in this process, so it does not depend on the
+	// hosts' clocks agreeing.
 	started := time.Now()
 	end := started.Add(deadline)
 	for gen := 0; ; gen++ {
@@ -207,7 +205,7 @@ func runClient(args []string) {
 		}
 		// No result yet, a retryable status, or the router exhausted its own
 		// per-view retries: rotate the view and re-emit while the deadline allows.
-		// The old router host is abandoned WITHOUT Close, which would close the
+		// The old router host is abandoned without Close, which would close the
 		// shared transport; a late reply to its op lands on the new view's stale
 		// path and is dropped deterministically.
 	}
@@ -370,10 +368,10 @@ func (s *handlerSwap) deliver(from cluster.NodeID, data []byte) {
 // makeView builds the router host for one re-emission generation: each shard's
 // nodes rotated gen positions, so a fresh emission tries a different member
 // first, over the shared transport, with the trampoline pointed at the new
-// handler. When rotate is false the router is the historical coordinator with no
-// timeout rotation, byte-for-byte the single-operation client; when true it turns
-// on the timeout-driven target rotation and hint suppression, whose tunings fall
-// to the sealed defaults, so a ticked host recovers from a mute leader.
+// handler. When rotate is false the router has no timeout rotation, as in the
+// single-operation client. When it is true, the router rotates its target on a
+// timeout and suppresses hints, with the default tunings, so a ticked host
+// recovers from a mute leader.
 func makeView(groups [][]nodeAddr, gen int, swap *handlerSwap, tr cluster.Transport, rotate bool) (*naylamp.RouterHost, error) {
 	shardGroups := make([]cluster.Config, len(groups))
 	for i, g := range groups {

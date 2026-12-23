@@ -157,23 +157,12 @@ type Raft struct {
 	// durable. Ready.Entries covers everything above it.
 	stableTo uint64
 
-	// restoredTo is the highest log index that came off the DISK when this
-	// replica was opened. It is the only honest bound for "persisted", and the
-	// reason it is not one of the two obvious candidates is worth writing down.
-	//
-	// NOT stableTo. Its name says stable and stable sounds like on the platter,
-	// but its own comment three lines up says "handed out (or restored)", and
-	// takeUnstable advances it when the entries are HANDED OUT to be persisted,
-	// not when storage confirms them. On a live node there are entries below
-	// stableTo that have not come back from AppendEntries yet, so an accessor
-	// cutting there would report as persisted something merely in flight. That
-	// is a false GREEN, and a green is the direction nobody re-runs.
-	//
-	// NOT LastIndex() either: that covers everything appended since the open.
-	//
-	// Set once, in Restore, and never moved. An accessor bounded by it can only
-	// ever report LESS than the disk holds, never more, which is the safe side
-	// of the only mistake that matters here.
+	// restoredTo is the highest log index that came from the disk when this
+	// replica was opened, and the bound of PersistedEntries. stableTo would not
+	// do: takeUnstable advances it when the entries are handed out to be
+	// persisted, and not when storage confirms them. LastIndex() would not
+	// either, because it covers everything appended since the open. restoredTo
+	// is set once, in Restore, so what it bounds is always on the disk.
 	restoredTo uint64
 
 	// snap is the latest snapshot this node holds, kept so a leader can
@@ -248,7 +237,7 @@ type Raft struct {
 }
 
 // New builds a follower at term 0. The rng is mandatory: the core owns no
-// randomness source, which is the whole point.
+// randomness source, so a run depends only on its seed.
 func New(id cluster.NodeID, cfg cluster.Config, rng *rand.Rand, opts Options) (*Raft, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
@@ -282,7 +271,7 @@ func New(id cluster.NodeID, cfg cluster.Config, rng *rand.Rand, opts Options) (*
 // surviving log entries, contiguous from the position right after the
 // snapshot (or from index 1 without one). Restored entries and snapshot are
 // already durable, so they are never handed out again; the committed prefix
-// beyond the snapshot is deliberately NOT marked applied, so the first Ready
+// beyond the snapshot is deliberately not marked applied, so the first Ready
 // replays it through the normal Committed path. The snapshot itself is the
 // applied image and the runtime rebuilds from it directly, so applied starts
 // at its index, and the effective commit can never sit below it: a snapshot
@@ -365,13 +354,11 @@ func (r *Raft) RejectedMessages() uint64 { return r.rejected }
 
 // CommittedEntries returns a copy of the committed log entries this node still
 // holds, those at or below the commit index and above the compaction base, in
-// index order. It is a read-only audit accessor (DEFER-013): it only reads
-// r.log and r.hs.Commit, never proposes, applies, emits a message or mutates
-// any state, and it appears on no consensus or client path. The returned slice
-// is a fresh copy (Log.Slice already copies the entry array), so a caller cannot
-// use it to reach the log's live backing array. Entries already folded into a
-// snapshot sit below the base and are not returned; an auditor that needs the
-// whole committed history runs with compaction disabled.
+// index order. It is read-only and for audits: it never proposes, applies or
+// emits a message, and it is on no consensus or client path. The slice is a
+// fresh copy, so a caller cannot reach the array of the log. Entries already
+// folded into a snapshot are below the base and are not returned; an audit that
+// needs the whole committed history runs with compaction off.
 func (r *Raft) CommittedEntries() []Entry {
 	all := r.log.Slice(1)
 	n := 0
@@ -382,32 +369,19 @@ func (r *Raft) CommittedEntries() []Entry {
 }
 
 // PersistedEntries returns the entries this replica restored from disk, in
-// order, WITHOUT the commit cut CommittedEntries applies. It answers a
-// different question, and the difference is the point: an entry can be durable
-// on this replica while this replica does not yet know it is committed. The
-// leader raises its commit index only after a quorum has acked, and the append
-// that carried the entry went out with the PREVIOUS one, so a follower learns
-// on a LATER message. An audit that asks only about committed entries therefore
-// reports a correct engine as having lost an acknowledged write.
+// order, without the cut at the commit index that CommittedEntries
+// applies. An entry can be durable here while this replica does not know
+// yet that it is committed: the leader raises its commit index after a
+// quorum has acknowledged, and a follower learns it from a later message.
+// An audit that asked only about committed entries would report a lost
+// write where nothing was lost.
 //
-// It is bounded by restoredTo, so it reports what came off the disk and never
-// anything appended since. On a cold-opened replica -- the only way an audit
-// uses it -- that is the whole restored log.
+// It is bounded by restoredTo, so it never returns anything appended since the
+// open. What was folded into a snapshot is below the compaction base and no
+// longer in the log, so an audit that needs the whole record runs with
+// compaction off, as engine/cmd/naylampd/verifylog.go does.
 //
-// THE COMPACTION BOUNDARY, declared here for the same reason CommittedEntries
-// declares it, and it was missing: what was already folded into a snapshot sits
-// BELOW the log's compaction base and the log no longer holds it, so this reads
-// the restored suffix and not the whole record. An auditor that needs the whole
-// record runs with compaction disabled. Measured at the audit's only caller:
-// engine/cmd/naylampd/verifylog.go opens the node with naylamp.NodeOptions{}, so
-// CompactEvery is 0 and nothing is folded while the audit reads, and that same
-// path refuses outright when a snapshot file is present instead of attesting a
-// suffix. Written down anyway, because the day that stops holding the symptom is
-// a cold copy returning fewer commands than the manifest, and the check that
-// reads it would red a CORRECT engine: a false red of the property, which this
-// house never re-runs.
-//
-// Read-only: it copies out of the log and decides nothing.
+// It is read-only: it copies out of the log and changes nothing.
 func (r *Raft) PersistedEntries() []Entry {
 	all := r.log.Slice(1)
 	n := 0
@@ -438,7 +412,7 @@ func (r *Raft) Tick() Ready {
 					r.failedWindows++
 					if r.failedWindows >= r.checkQuorumWindows {
 						// A majority has gone silent for checkQuorumWindows
-						// windows straight: step down at the SAME term with no
+						// windows straight: step down at the same term with no
 						// known leader, and emit nothing this tick so no late
 						// heartbeat re-pins a follower's lease and blocks the
 						// election that must now happen.
@@ -461,7 +435,7 @@ func (r *Raft) Tick() Ready {
 					if r.reachFailedWindows >= r.serviceHealthWindows {
 						// The leader has been mute toward clients while a peer served
 						// them for serviceHealthWindows straight: step down at the
-						// SAME term with no known leader and emit nothing, byte for
+						// same term with no known leader and emit nothing, byte for
 						// byte the CheckQuorum branch above, so a late heartbeat does
 						// not re-pin a follower's lease and block the election that
 						// must now happen.
@@ -522,9 +496,9 @@ func (r *Raft) markActive(from cluster.NodeID) {
 	}
 }
 
-// sweepActive clears the activity set so each window measures only itself and
-// never the accumulated history: an answer three windows ago must not keep a
-// since-isolated leader in office today.
+// sweepActive clears the activity set so each window measures only
+// itself: an answer three windows ago must not keep in office a
+// leader that is isolated now.
 func (r *Raft) sweepActive() {
 	r.recentActive = make(map[cluster.NodeID]bool, len(r.cfg.Nodes)-1)
 }
@@ -550,9 +524,10 @@ func (r *Raft) markReached(from cluster.NodeID) {
 	}
 }
 
-// sweepReached clears the leader's reach set and its own bit at a window
-// boundary, the parallel to sweepActive, so each window measures only itself: a
-// peer that reached a client three windows ago must not cede a leader today.
+// sweepReached clears the leader's reach set and its own bit at a
+// window boundary, the parallel to sweepActive, so each window measures
+// only itself: a peer that reached a client three windows ago must not
+// make the leader cede now.
 func (r *Raft) sweepReached() {
 	r.reachedClient = make(map[cluster.NodeID]bool, len(r.cfg.Nodes)-1)
 	r.clientReached = false
@@ -580,36 +555,28 @@ func (r *Raft) Propose(data []byte) (uint64, Ready, error) {
 // answered (so a stale leader or candidate learns and steps down) or, for
 // stale responses, dropped.
 func (r *Raft) Step(m Message) Ready {
-	// Three ways in and none of them is about the message's content. Misrouted:
-	// m.To is not us. Impossible: m.From is us, and nothing in the protocol
-	// sends a node its own frame, since every broadcast walks cfg.Peers, which
-	// excludes self. And the one that matters, a sender the configuration does
-	// not list.
+	// Three reasons to refuse a message, and none is about its content. It is
+	// addressed to another node. It says it comes from this one, which the
+	// protocol never does, since every broadcast walks cfg.Peers. Or its sender
+	// is not in the configuration.
 	//
-	// That last check is here rather than at the edge for two reasons. This is
-	// where the configuration lives: naylamp.Host holds none at all, and the
-	// Node's copy is only what it handed New. And membership is the wrong
-	// question to ask of every frame, because client traffic legitimately
-	// arrives from an id that is a member of nothing. Only consensus traffic
-	// has to come from a peer, and this function is where consensus traffic and
-	// the member list meet.
+	// The last check is here and not at the edge because this is where the
+	// configuration is, and because client traffic comes from an id that is not
+	// a member. Only consensus traffic has to come from a peer.
 	//
-	// It is the half that Host.deliver's binding cannot cover. That binding
-	// asks whether a sender is honest about who it is, which a non-member
-	// answers truthfully by naming itself, and the tallies below then count it:
-	// the read round, the pre-vote and the vote all size themselves with len of
-	// a map keyed by m.From, so any id at all inflates them. The deployment
-	// hands out exactly such a credential, since the routing client holds one
-	// the cluster CA signed and belongs to no group. Neither half subsumes the
-	// other: without the binding a real member reaches these handlers under a
-	// peer's name, and without this a stranger reaches them under its own.
+	// Host.deliver covers the other half: it checks that a sender is who it
+	// says it is. A stranger that uses its own name passes that, and the
+	// routing client, which belongs to no group, holds a certificate of the
+	// cluster. The read round and both votes are counted with a map keyed by
+	// m.From, so without this check a stranger would be counted. Without the
+	// one in Host.deliver, a real member could use the name of another.
 	if m.To != r.id || m.From == r.id || !r.cfg.Contains(m.From) {
 		r.rejected++
 		return r.ready(nil)
 	}
 
 	// Pre-vote traffic is handled before the uniform term rules on purpose:
-	// a MsgPreVote carries a PROSPECTIVE term that must never bump the
+	// a MsgPreVote carries a prospective term that must never bump the
 	// receiver, and a MsgPreVoteResp either echoes that prospective term or
 	// carries a real one, which its handler inspects itself.
 	switch m.Kind {
@@ -683,7 +650,7 @@ func (r *Raft) becomeFollower(term uint64, leader cluster.NodeID) {
 }
 
 // preCampaign runs the pre-vote round: before incrementing its term, a node
-// asks whether a majority WOULD grant it a vote for the next one. Nothing
+// asks whether a majority would grant it a vote for the next one. Nothing
 // durable changes during the round, so an isolated replica whose timer
 // fires forever cannot inflate terms and force a re-election when it
 // rejoins. Only a majority of would-grants starts the real campaign.
@@ -704,7 +671,7 @@ func (r *Raft) preCampaign() []Message {
 	return msgs
 }
 
-// handlePreVote answers whether this node WOULD vote for the prospective
+// handlePreVote answers whether this node would vote for the prospective
 // term, changing no state at all. It refuses while it believes in a fresh
 // leader, one heard from within a full election timeout, or while it is the
 // leader itself: pre-vote exists to protect a healthy leader from a
@@ -912,7 +879,7 @@ func (r *Raft) recognizeLeader(from cluster.NodeID) {
 // below the log's base is history this node already holds, so it is
 // acknowledged semantically instead of restarting a finished transfer. The
 // final chunk installs: the log resets per section 7, applied jumps to the
-// snapshot position because the image IS the applied state, commit takes it
+// snapshot position because the image is the applied state, commit takes it
 // as a floor, and the image is handed to the runtime exactly once through
 // Ready for durable saving before any message leaves.
 func (r *Raft) handleSnap(m Message) Message {

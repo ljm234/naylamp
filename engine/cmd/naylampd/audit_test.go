@@ -77,7 +77,7 @@ func TestVerifyLog_RedWhenAnIDWasNeverEmitted(t *testing.T) {
 	}
 }
 
-// --- P1 green control: an uncertain operation that did NOT land ---
+// --- P1 green control: an uncertain operation that did not land ---
 
 func TestVerifyLog_GreenWhenAnUncertainWriteIsAbsent(t *testing.T) {
 	ok, out := verifyWith(t,
@@ -92,11 +92,9 @@ func TestVerifyLog_GreenWhenAnUncertainWriteIsAbsent(t *testing.T) {
 	}
 }
 
-// --- P1 green control: an uncertain operation that DID land ---
+// --- P1 green control: an uncertain operation that did land ---
 //
-// This is the case the two-state checker got wrong, and the one the hardware
-// gate actually recorded: the client timed out under a partition while the
-// write committed anyway.
+// The client timed out under a partition while the write committed anyway.
 
 func TestVerifyLog_GreenWhenAnUncertainWriteIsPresent(t *testing.T) {
 	ok, out := verifyWith(t,
@@ -118,7 +116,7 @@ func TestVerifyLog_GreenWhenAnUncertainWriteIsPresent(t *testing.T) {
 }
 
 // TestVerifyLog_UncertainOverwriteLeavesTheValueUnjudged fixes the subtle case:
-// an answered put followed by an unanswered overwrite of the SAME id. The id
+// an answered put followed by an unanswered overwrite of the same id. The id
 // must still be required present, because the answered entry is committed, but
 // its final value cannot be predicted and must not be judged.
 func TestVerifyLog_UncertainOverwriteLeavesTheValueUnjudged(t *testing.T) {
@@ -140,15 +138,11 @@ func TestVerifyLog_UncertainOverwriteLeavesTheValueUnjudged(t *testing.T) {
 	}
 }
 
-// TestVerifyLog_LostConfirmedWriteHidesBehindALandedUncertainOne pins the
-// declared blind spot of an id-keyed oracle, so it stays a known shape instead
-// of being discovered during a graded run. An answered write is lost while an
-// unanswered write on the SAME id lands: the id is present, which satisfies the
-// requirement, and the value is unpredictable, which suppresses the comparison,
-// so the copy reads faithful even though an acknowledged write really was lost.
-// The test asserts the current behaviour on purpose. If a later change makes the
-// checker catch this, this test is the one that should be rewritten, and its
-// failure is the signal that the blind spot closed.
+// TestVerifyLog_LostConfirmedWriteHidesBehindALandedUncertainOne pins the limit
+// described at manifest. An answered write is lost while an unanswered write on
+// the same id lands. The id is present and its value cannot be predicted, so
+// the copy reads faithful although an acknowledged write was lost. If a later
+// change makes the checker catch this, this is the test to rewrite.
 func TestVerifyLog_LostConfirmedWriteHidesBehindALandedUncertainOne(t *testing.T) {
 	ok, out := verifyWith(t,
 		[]string{"put 5 1,0,0 confirmed", "put 5 0,0,9 uncertain"},
@@ -157,9 +151,8 @@ func TestVerifyLog_LostConfirmedWriteHidesBehindALandedUncertainOne(t *testing.T
 	if !ok {
 		t.Fatalf("the blind spot is documented as reading faithful; if this now reds, the limit closed and the doc comment plus this test must be updated:\n%s", out)
 	}
-	// The workload the gate writes avoids the shape entirely, which is the
-	// mitigation the doc comment names: no unanswered operation aimed at an id
-	// that already carries an answered one.
+	// A workload avoids it by never aiming an operation that may go unanswered
+	// at an id that already carries an answered one.
 	okClean, outClean := verifyWith(t,
 		[]string{"put 5 1,0,0 confirmed", "put 6 0,0,9 uncertain"},
 		[][]byte{upsertPayload(6, []float32{0, 0, 9})}, // the answered write on 5 is lost
@@ -196,12 +189,10 @@ func TestVerifyLog_ManifestWithoutStandingsReadsAsAllConfirmed(t *testing.T) {
 	}
 }
 
-// TestVerifyLog_TheExistingGateWorkloadIsUnaffected runs the literal manifest
-// the log-fidelity gate writes today, line for line as its manifest_put and
-// manifest_del emit it, through the parser and the checker. The gate was not
-// changed by this work, so its green must stay green and its reds must stay red
-// for the same reasons; anything else would mean a sealed instrument quietly
-// changed meaning under it.
+// TestVerifyLog_TheExistingGateWorkloadIsUnaffected runs the manifest that
+// gate/omnibus.sh writes, line for line as its manifest_put and manifest_del
+// emit it, through the parser and the checker. The clean log must pass and each
+// defect must be caught.
 func TestVerifyLog_TheExistingGateWorkloadIsUnaffected(t *testing.T) {
 	gateManifest := []string{"put 1 1,0,0", "put 2 0,1,0", "put 3 0,0,1", "del 2", "put 5 1,1,1"}
 	gateLog := [][]byte{
@@ -217,7 +208,7 @@ func TestVerifyLog_TheExistingGateWorkloadIsUnaffected(t *testing.T) {
 		t.Fatalf("the gate's own workload must still verify faithful:\n%s", out)
 	}
 
-	// The three defects the gate injects must still be caught, by name.
+	// The three defects that gate/omnibus.sh injects must be caught, by name.
 	for _, tc := range []struct {
 		name string
 		log  [][]byte
@@ -320,12 +311,10 @@ func TestStateHash_GreenWhenTwoReplicasHoldTheSameData(t *testing.T) {
 	}
 }
 
-// TestStateHash_ConvergesAfterAnOverwrittenDivergence is the honesty pin for the
-// scope this command declares. Two replicas that DID diverge at one index
-// converge to the same digest once a later committed put overwrites that id, so
-// the digest reports equal. The check is a monitor for a surviving divergence,
-// not a proof that none happened, and this test exists so that limit is
-// recorded in the suite rather than only in a comment.
+// TestStateHash_ConvergesAfterAnOverwrittenDivergence pins the limit of this
+// command. Two replicas that diverged at one index converge to the same digest
+// once a later committed put overwrites that id. The digest shows a divergence
+// that is still there, and does not prove that there never was one.
 func TestStateHash_ConvergesAfterAnOverwrittenDivergence(t *testing.T) {
 	cfg, err := configForReplicas([]cluster.NodeID{1, 2, 3}, "")
 	if err != nil {
@@ -388,10 +377,10 @@ func TestCompareLogs_RedWhenReplicasDisagreeInsideTheSharedPrefix(t *testing.T) 
 }
 
 // TestCompareLogs_RedWhenTheSameIDCarriesADifferentValue is the red arm that
-// holds the VALUE comparison, and it is separate from the one above on purpose.
+// holds the value comparison, and it is separate from the one above on purpose.
 // The red arm that differs by id passes even if the vector is never compared at
 // all, so on its own it leaves the divergence this check exists to catch
-// unpinned: two replicas applying different values to the SAME id at the SAME
+// unpinned: two replicas applying different values to the same id at the same
 // position is exactly the shape of a state machine divergence.
 func TestCompareLogs_RedWhenTheSameIDCarriesADifferentValue(t *testing.T) {
 	cfg, err := configForReplicas([]cluster.NodeID{1, 2}, "")
@@ -483,7 +472,7 @@ func TestStateHash_RefusesSnapshot(t *testing.T) {
 }
 
 // TestAuditToolsRefuseAPathThatDoesNotExist holds the guard that keeps a typo
-// from being read as an empty replica. Opening a node CREATES its directory, so
+// from being read as an empty replica. Opening a node creates its directory, so
 // without this both tools would digest or compare a replica they invented, and
 // two typos would agree with each other perfectly.
 func TestAuditToolsRefuseAPathThatDoesNotExist(t *testing.T) {
@@ -511,7 +500,7 @@ func TestAuditToolsRefuseAPathThatDoesNotExist(t *testing.T) {
 	}
 }
 
-// --- P3 green control: a lagging follower is NOT a disagreement ---
+// --- P3 green control: a lagging follower is not a disagreement ---
 
 func TestCompareLogs_GreenWhenAFollowerIsBehind(t *testing.T) {
 	cfg, err := configForReplicas([]cluster.NodeID{1, 2, 3}, "")
@@ -592,10 +581,10 @@ func TestParseReplicaDirs_RejectsADuplicateID(t *testing.T) {
 	}
 }
 
-// TestParseReplicaDirs_RejectsADuplicateDirectory holds the OTHER half of the
+// TestParseReplicaDirs_RejectsADuplicateDirectory holds the other half of the
 // guard, and it needs its own test because the id check fires first: a case that
 // repeats the id never reaches the directory check, so the directory half could
-// be deleted with the whole suite still green. Two DISTINCT ids pointed at one
+// be deleted with the whole suite still green. Two distinct ids pointed at one
 // path is the shape that reaches it, and it is the more dangerous typo of the
 // two. A copy compared against itself agrees at every position, and because the
 // shared prefix is then nonzero the vacuous-comparison hedge never fires, so the
@@ -606,10 +595,8 @@ func TestParseReplicaDirs_RejectsADuplicateDirectory(t *testing.T) {
 	}
 	// The guard compares cleaned paths, not the raw flag text, so redundant
 	// separators and dot elements do not slip a repeat past it. The cleaning is
-	// lexical only, which is worth knowing rather than assuming: a case variant,
-	// a relative spelling of an absolute path, and a symlinked parent all still
-	// read as different directories. The gate passes three distinct plain names,
-	// so none of those is reachable there today.
+	// lexical only: a case variant, a relative spelling of an absolute path,
+	// and a symlinked parent all still read as different directories.
 	if _, err := parseReplicaDirs([]string{"1=/tmp/a", "2=/tmp/./a"}); err == nil {
 		t.Fatal("the same directory spelled with a dot element must still be rejected")
 	}

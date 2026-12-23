@@ -299,7 +299,7 @@ func (s *SimNet) Tick() {
 		}
 		if s.frozenUntil[ev.to] > now {
 			// The receiver is frozen: defer, never drop. Re-arming one tick
-			// at a time with the ORIGINAL seq keeps deferred frames in (tick,
+			// at a time with the original seq keeps deferred frames in (tick,
 			// seq) order among themselves and lets an early Unfreeze release
 			// them on the very next tick. The blocked-edge checks stay first, so
 			// an in-flight frame on a cut link still dies at delivery time.

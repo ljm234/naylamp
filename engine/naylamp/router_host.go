@@ -12,10 +12,9 @@ import (
 // Router holds no lock of its own, so every entry point here takes one mutex,
 // exactly as Host does for a Node.
 //
-// The Router stays response-driven and free of protocol timeouts, so a caller
-// polls Result under its own deadline and, when it expires, re-issues a FRESH
-// operation rather than expecting the host to retry: that is the contract
-// RouteResult is built around.
+// The caller polls Result under its own deadline and, when it expires,
+// issues a new operation. A lost message is sent again only if the
+// caller also drives Tick.
 //
 // The failure taxonomy mirrors Host. ErrInvalidArgument propagates clean, a
 // caller mistake that left the router untouched. Any other error out of the
@@ -61,19 +60,13 @@ func NewRouterHost(router *Router, bind func(cluster.Handler) cluster.Transport)
 	return rh, nil
 }
 
-// deliver binds the authenticated identity to the declared one exactly as
-// Host.deliver does, and for the same reasons; see that comment for the shape
-// and for why the refusal is a drop rather than a poison. What differs is what
-// the check is worth on this side, and it is worth more than it looks.
+// deliver compares the authenticated id with the declared one, as
+// Host.deliver does; see that comment for why a mismatch is dropped and
+// does not poison the host.
 //
-// Router.HandleMessage spends the envelope's From on the DEFER-012 rule that a
-// response resolves an operation only when it comes from the node the live
-// attempt was aimed at. That rule is correlation, not authentication: it drops
-// a superseded replica answering late, and until now a peer that simply named
-// the current target in its From walked straight through it and resolved an
-// operation it never served. Binding the field is what turns that correlation
-// into something an outsider cannot forge, because naming the target now
-// requires being the target.
+// Router.HandleMessage resolves an operation only when the From of the response
+// is the node the live attempt was aimed at. With this check, nobody else can
+// meet that rule by writing the id of the target in a frame.
 func (rh *RouterHost) deliver(from cluster.NodeID, data []byte) {
 	rh.mu.Lock()
 	if rh.err != nil {
@@ -104,7 +97,7 @@ func (rh *RouterHost) deliver(from cluster.NodeID, data []byte) {
 
 // routeLocked routes the frames the Router produced, poisoning the host on an
 // undecodable one, which is our own bug. The caller must hold the mutex and
-// send the returned frames with sendRouted AFTER releasing it: exactly as on
+// send the returned frames with sendRouted after releasing it: exactly as on
 // Host, network sends never run inside the critical section, or one dead peer
 // wedges the whole gateway behind its socket. A Send error is ignored: losing
 // a frame is normal and the caller's deadline is the recovery.

@@ -50,7 +50,7 @@ func (idx *Index) selectNeighbors(candidates []candidate, m int) []candidate {
 // shrinkNeighbors re-prunes a node's neighbor list on the given layer when it
 // has grown past maxConn, keeping only the best, most diverse maxConn links.
 //
-// Crucially, when a neighbor is dropped, the link is severed on BOTH sides: the
+// Crucially, when a neighbor is dropped, the link is severed on both sides: the
 // dropped neighbor also has this node removed from its own list. HNSW edges are
 // bidirectional, so dropping one direction only would leave a dangling
 // half-edge and, after repeated updates, orphan nodes with no usable links.
