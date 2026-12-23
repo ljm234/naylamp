@@ -118,6 +118,12 @@ jobs:
       - name: P2 iron path guard
         working-directory: .
         run: ./gate/p2-iron-test.sh
+      # Tests that the scripts of gate/ read the same on every machine: the
+      # patterns of grep, the files they load, and the benches for sh, which it
+      # runs again under dash and under bash.
+      - name: Portability guard
+        working-directory: .
+        run: ./gate/entorno-test.sh
       # gate/hygiene is outside go.work, so `./...` does not reach it and its
       # files are named one by one. gofmt exits with 0 even when it lists a
       # file, so its output is what is tested.

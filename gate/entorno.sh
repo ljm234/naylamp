@@ -4,19 +4,18 @@
 #
 # It prints one line with the system, the version of bash, the grep in use and
 # how that grep reads \t, so that a saved run says where it was made. Then it
-# reads the script that loads it and refuses to start if it finds something that
-# another machine reads in another way: a grep pattern with an escape or an
-# anchor that POSIX does not define, a file that is loaded and is not in git, or
-# syntax of bash in a script that asks for sh. grep '^\t' is the plain example.
-# The grep of macOS takes \t for a tab and the one of Linux takes it for the
-# letter t, so the same row passes on one and fails on the other.
+# reads the script that loads it and refuses to start if a grep pattern in it has
+# an escape or an anchor that POSIX does not define. grep '^\t' is the plain
+# example. The grep of macOS takes \t for a tab and the one of Linux takes it for
+# the letter t, so the same row passes on one and fails on the other.
 #
 # A bench loads it right after the line with its name:
 #     . "$(dirname "$0")/entorno.sh"
 # It is loaded and not run, so that the exit in here ends the whole bench.
 #
-# Only the script that loads it is read. Row 17ei of gate/p2-iron-test.sh calls
-# the same function on every script of gate/.
+# It has two more checks: a script that loads a file that is not in git, and
+# BASH_SOURCE in a script for sh. gate/entorno-test.sh runs the three on every
+# script of gate/.
 
 entorno_lectura_de_tab() {
 	local n
@@ -191,8 +190,8 @@ CARGAS
 # often dash, which does not know it: the path comes out empty and the load
 # fails. `$0` works in every shell.
 #
-# This finds that one case and not every piece of bash in a script for sh. Row
-# 17ek of gate/p2-iron-test.sh runs those scripts under dash.
+# This finds that one case and not every piece of bash in a script for sh.
+# gate/entorno-test.sh runs those scripts under dash.
 entorno_resolucion_no_portable() {
 	python3 - "$@" <<'PORTABLE'
 import re, sys
