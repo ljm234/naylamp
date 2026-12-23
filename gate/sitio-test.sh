@@ -345,9 +345,10 @@ if cadaveres:
 print('RESULTADO: %d pares, %d en FALLA' % (len(pares), len(huerfanos) + len(cadaveres)))
 if huerfanos:
     print('test: %d par(es) prueban la PIEZA y no el SITIO, y no estan declarados.' % len(huerfanos), file=sys.stderr)
+    print('test: o una fila corre la funcion que los llama, o se declaran aqui con su razon.', file=sys.stderr)
 if cadaveres:
     print('test: %d declaracion(es) muertas: exoneran un sitio que el guion ya no descubre.' % len(cadaveres), file=sys.stderr)
-    print('test: o una fila corre la funcion que los llama, o se declaran aqui con su razon.', file=sys.stderr)
+if huerfanos or cadaveres:
     raise SystemExit(1)
 print('test: toda funcion con sitio DESNUDO sin ejercer esta declarada con su razon, y ninguna se cuela')
 FINDELPYTHON
