@@ -34,8 +34,8 @@
 # entry and changes a byte in one that is not the last, where the replay reports
 # ErrCorruptLog.
 #
-# There is one shard, so the check that each id is in its own shard
-# always holds here.
+# There is one shard, so nothing here shows that an id is kept in the shard it
+# belongs to.
 #
 # To run it, with a leader elected before the last step:
 #
@@ -46,7 +46,8 @@
 #     ./gate/faithlog.sh
 #
 # It writes the workload, stops the cluster to take the copies, and leaves it
-# stopped on every path.
+# stopped. A run that ends before it takes them, for example because there is no
+# leader, leaves the cluster as it was.
 set -euo pipefail
 
 GATE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -272,10 +273,10 @@ precondition() {
 	wait_for_leader || stop "FL.pre: no leader; run cluster.sh start and wait until cluster.sh status shows a leader"
 	note "FL.pre: leader is node $(find_leader)"
 	: > "${MANIFEST_LOCAL}"
-	# A small workload for every verdict: three ids that stay, one that is
-	# written and deleted, and a last write. Each operation ends before the next
-	# one starts, so every committed copy of the last write is at the end of the
-	# log, and dropping them is what makes id 5 missing.
+	# A small workload for every verdict: two ids that stay, one that is written
+	# and deleted, and a last write. Each operation ends before the next one
+	# starts, so every committed copy of the last write is at the end of the log,
+	# and dropping them is what makes id 5 missing.
 	manifest_put 1 1,0,0 || fail "FL.pre: put id=1 did not commit"
 	manifest_put 2 0,1,0 || fail "FL.pre: put id=2 did not commit"
 	manifest_put 3 0,0,1 || fail "FL.pre: put id=3 did not commit"

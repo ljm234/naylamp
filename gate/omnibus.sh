@@ -49,7 +49,7 @@
 #   operation        9 attempts, 3 for each member of the group, about 4.5 s.
 #                    The deadlines of the client are longer, so that it can
 #                    use them all
-#   failover         FAILOVER_S is 20 windows plus the time of an operation
+#   failover         FAILOVER_S leaves room for an election and five operations
 #
 # Leader Completeness and State Machine Safety are about every state the
 # replicas went through, and not about the last one. A restart rebuilds
@@ -72,7 +72,7 @@ ELECT_TIMEOUT_S=15          # 150x the election window
 RELOCATE_SETTLE_S=5
 RESTART_TRIES=8             # bounded redraws to land leadership off node 1
 OP_DEADLINE=8s              # above the 4.5s the client spends on its own retries
-FAILOVER_S=25               # 20x the window plus the client budget
+FAILOVER_S=25               # an election and five operations of the client
 HEAL_SETTLE_S=15            # time for the healed node to rejoin as a follower
 QUIESCE_SETTLE_S=5          # let the last commits land before stopping
 REACH_TIMEOUT_S=5           # per-host liveness probe, short on purpose: see below
@@ -849,9 +849,9 @@ phase_readindex() {
 	note "OM.readindex: the manifest had ${before} lines for id=${READINDEX_ID} and has ${after}, the last one ${seeded:-absent}"
 
 	# The cut has to be gone, and this is checked before the verdict.
-	# readindex.sh heals node 1 from its exit trap with one ssh, and if that
-	# fails nothing says so. With node 1 still cut off, the checks that follow
-	# would fail and blame something else.
+	# readindex.sh heals node 1 from its exit trap with one ssh for each peer,
+	# and if one fails nothing says so. With node 1 still cut off, the checks
+	# that follow would fail and blame something else.
 	local leftover
 	leftover="$(rules_left)"
 	if [ -n "${leftover}" ]; then
@@ -1125,26 +1125,33 @@ phase_bench() {
 	# that was sent again also measures how long the client waited, so the two
 	# groups are reported apart.
 	local first_us all_us n_first
-	first_us="$(awk '/status=ok/ && /attempts=1/ {gsub(/elapsed_us=/,"",$4); s+=$4; c++} END{if(c>0) printf "%d", s/c}' "${samples}" || true)"
-	n_first="$(grep -c 'attempts=1' "${samples}" || true)"
+	read -r n_first first_us <<< "$(first_attempts "${samples}")"
 	all_us="$(awk '/status=ok/ {gsub(/elapsed_us=/,"",$4); s+=$4; c++} END{if(c>0) printf "%d", s/c}' "${samples}" || true)"
 
 	note ""
 	note "OM.bench: the real machines beside the numbers of the simulation"
 	note "  quantity                  simulated              real (this run)         comparable"
-	note "  write-ack, 3 replicas     about 41ms             ${first_us:-none} us mean over ${n_first:-0} first-attempt samples   YES, both are wall clock on the same operation"
+	note "  write-ack, 3 replicas     about 41ms             ${first_us} us mean over ${n_first} first-attempt samples   YES, both are wall clock on the same operation"
 	note "  write-ack, all samples    not measured           ${all_us:-none} us mean over ${n_ok} samples                  NO, it includes the waits of the client before it tries another node"
 	note "  failover                  14.64 rounds           measured in seconds by this gate                              NO, a round is one tick of every node and exists in the simulator alone"
 	note "  scatter-gather vs K       K1 about 62us          not measured                                                  NO, this gate runs three nodes and one shard"
 	note ""
 
-	if [ -n "${first_us}" ]; then
+	if [ "${n_first}" -gt 0 ]; then
 		pass "OM.bench: the table has ${n_first} writes acknowledged at the first attempt, and says which rows can be compared with the simulation"
 	else
 		fail "OM.bench: no write was acknowledged at the first attempt, so the one row that can be compared is empty"
 	fi
 
 	end_check OM.bench
+}
+
+# first_attempts <samples>: how many writes were acknowledged at their first
+# attempt, and their mean time in microseconds. The number of attempts is
+# compared whole, because attempts=12 begins with attempts=1 too.
+first_attempts() {
+	awk '$3 == "status=ok" && $5 == "attempts=1" { sub(/^elapsed_us=/, "", $4); s += $4; c++ }
+		END { printf "%d %s", c, c ? int(s / c) : "none" }' "$1"
 }
 
 # ---- F5: hygiene ----
@@ -1225,8 +1232,8 @@ The order matters:
   the cluster still running, and refuses to run without that manifest. It stops
   the cluster to copy the data.
 
-  bench and operability remove the data when they start. Run either one before
-  audit and there is nothing left to audit.
+  operability and bench remove the data when they start. Run bench between
+  operability and audit, and there is nothing left to audit.
 USAGE
 }
 

@@ -338,11 +338,13 @@ client_single() {
 # ---- starting and moving the cluster ----
 
 # wipe_hosts clears the data and the logs on the three hosts, so that each phase
-# starts clean. The binary and the certificates stay.
+# starts clean. The binary and the certificates stay. A host that could not be
+# cleared ends the run.
 wipe_hosts() {
 	local n
 	for n in "${NODE_IDS[@]}"; do
-		run_on_ok "$n" 'cd naylamp && rm -rf data logs && mkdir -p data logs'
+		run_on "$n" 'cd naylamp && rm -rf data logs && mkdir -p data logs' \
+			|| stop "the data and the logs of node ${n} could not be removed, and the lines of an earlier phase would be counted in this one"
 	done
 }
 

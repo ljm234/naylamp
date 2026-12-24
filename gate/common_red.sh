@@ -4,10 +4,10 @@
 #
 # They run ask_on, read_on and alive_on against a stub of ssh, which runs the
 # remote commands for real, with bash, inside made-up home folders. Only sudo
-# iptables is replaced. The rows cover the three answers of those functions, the
-# read of an election log, and `omnibus.sh hygiene` from end to end, which is
-# the one verdict with a subcommand of its own. The other places that use the
-# three functions have no row here.
+# iptables is replaced. The rows cover the three answers of those functions,
+# `omnibus.sh hygiene` from end to end, and the functions of omnibus.sh,
+# servicehealth.sh, tls.sh and checkquorum.sh that decide something by them,
+# taken from each script by their text.
 #
 # The stub cannot be taken for the real ssh. It answers only for the made-up
 # hosts of NAYLAMP_GATE_HOSTS and only with NAYLAMP_RED_ARM=1. Otherwise it says
@@ -17,13 +17,19 @@
 # Nothing is exported to the shell that calls this script.
 set -euo pipefail
 
+# The first line names the bench, which tells a saved run from a text that
+# quotes its rows.
+echo "BENCH: common_red"
+
 GATE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 RED="${GATE_DIR}/out/common-red"
 AQUI_GATE="${GATE_DIR}"
 
+ROWS=0
 FAILURES=0
 row() {
 	local id="$1" want="$2" got="$3" why="$4"
+	ROWS=$((ROWS + 1))
 	if [ "${want}" = "${got}" ]; then
 		echo "ROW ${id}: PASS ${why}"
 	else
@@ -559,6 +565,28 @@ cp "${RED}/state/node2.log.f" "${RED}/home/2/naylamp/logs/node.log"
 cp "${RED}/state/node3.log.f" "${RED}/home/3/naylamp/logs/node.log"
 cp "${RED}/state/node1.pid.f" "${RED}/home/1/naylamp/naylampd.pid"
 
+# ---- F9 and F10: two functions of the other gates ----
+
+# F9: a phase of servicehealth.sh starts on clean hosts or does not start. Here
+# the removal fails on node 3.
+fl_take "${GATE_DIR}/servicehealth.sh" wipe_hosts 6 'run_on' || exit 1
+wiped="$(
+	run_on() { [ "$1" != 3 ]; }
+	stop() { echo "stopped at node ${n}"; exit 1; }
+	eval "${fl_src}"
+	wipe_hosts
+	echo "went on"
+)" || true
+row "F9" "stopped at node 3" "${wiped}" "wipe_hosts of servicehealth.sh: a host that cannot be cleared ends the run"
+
+# F10: the times of omnibus.sh. Only the first line is a write acknowledged at
+# its first attempt.
+printf 'timing op=put status=ok elapsed_us=%d attempts=%d\n' 40000 1 5000000 12 > "${RED}/state/samples"
+printf 'timing op=put status=timeout elapsed_us=9000000 attempts=1\n' >> "${RED}/state/samples"
+fl_take "${GATE_DIR}/omnibus.sh" first_attempts 3 'attempts=1' || exit 1
+eval "${fl_src}"
+row "F10" "1 40000" "$(first_attempts "${RED}/state/samples")" "first_attempts of omnibus.sh: a write that took twelve attempts is not counted as one of the first"
+
 # ---- G: the third answer of wait_converged ----
 #
 # An unreadable host must not make cluster_converged answer that a fleet has not
@@ -710,8 +738,9 @@ cp "${RED}/state/node3.log.f" "${RED}/home/3/naylamp/logs/node.log"
 # ---- T: the two forms that must not be used ----
 #
 # run_on in a condition, and run_on piped into a local grep -q, hide a host that
-# cannot be read. This sweep looks for both in every script of gate/. It does
-# not see into a quoted string, so a pipe that runs on the host is not counted.
+# cannot be read. This sweep looks for both in every script of gate/. It reads
+# lines and not quotes, so a grep -q that runs on the host, inside the text given
+# to run_on, is found too.
 #
 # The sweep judges nothing and leaves nothing out, not even comments or this
 # file. What it finds has to be equal, byte for byte, to
@@ -759,5 +788,5 @@ row "T3" "1" "${hits}" "and in a comment too"
 
 # ---- verdict ------------------------------------------------------------------
 
-echo "common_red: ${FAILURES} failing rows"
+echo "RESULT: ${ROWS} rows, ${FAILURES} failing"
 [ "${FAILURES}" -eq 0 ]

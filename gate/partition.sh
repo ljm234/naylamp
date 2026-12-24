@@ -8,7 +8,6 @@
 # ACCEPT for established connections. It drops the traffic to and from both
 # peers, so the node is fully isolated. heal deletes the same rules with -D. The
 # host needs sudo without a password, which the ubuntu user of an EC2 image has.
-# README.md says how to do the same with the firewall of the provider.
 #
 # mute adds one OUTPUT rule that drops only the answers of the node to the
 # client. The rule names the port of the client as well as its ip, because the

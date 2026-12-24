@@ -10,15 +10,15 @@
 #              client authentication were off, the second would be served too.
 #              An openssl probe adds the exact TLS alert as evidence and gives
 #              no verdict, because s_client does not always read that alert
-#              under TLS 1.3
+#              under TLS 1.3. After the attempt the cluster must still have a
+#              leader
 #   encrypt    T4.2: a write with a marked id goes through while tcpdump
 #              captures the Raft port, and neither the marker nor the four bytes
 #              that begin each block (50 4c 59 4e) appear in the clear. T4.3:
 #              the same search over a channel in the clear must find both. If it
 #              does not, the search does not work and T4.2 has no verdict
 #   handshake  T4.4: a new connection between hosts negotiates TLS 1.3
-#   all        peer, encrypt and handshake, and then whether the cluster still
-#              has a leader
+#   all        the three, in this order
 #
 # Usage: tls.sh <all|peer|encrypt|handshake>
 #

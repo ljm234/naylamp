@@ -33,8 +33,8 @@
 # trap on every path.
 #
 # The majority that the round needs is the one that CheckQuorum watches, so
-# the cut stalls the read at once and makes the leader step down about two
-# windows later. A short deadline could not tell one from the other over ssh.
+# the cut stalls the read at once and makes the leader step down between two and
+# three windows later. A short deadline could not tell one from the other over ssh.
 # The readindex line can: it is written only for a confirmed round, so its
 # absence says that the round was not confirmed, whether or not the node has
 # stepped down.
@@ -61,8 +61,8 @@ GATE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=common.sh
 source "${GATE_DIR}/common.sh"
 
-# The settle waits are far above DEMOTE_BOUND_MS, the time that CheckQuorum
-# takes to make a leader step down, which is about three election windows.
+# The settle waits are far above DEMOTE_BOUND_MS, the longest that CheckQuorum
+# takes to make a leader step down: three election windows.
 TICK_MS=10
 ELECTION_TICKS=10
 DEMOTE_BOUND_MS=$(( 3 * ELECTION_TICKS * TICK_MS ))
