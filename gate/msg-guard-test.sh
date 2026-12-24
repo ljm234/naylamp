@@ -302,7 +302,8 @@ row sitio-14 'a call with no path is not a pass' \
 
 # ---- gate/msg-cifras.sh ----
 #
-# The records have the forms that the benches of this tree print their totals in,
+# The records have the forms in which the tests of this tree print their totals,
+# now and in older runs.
 
 cifras() {
 	sh "${GATE}/msg-cifras.sh" "$@"

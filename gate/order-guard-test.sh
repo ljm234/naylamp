@@ -50,8 +50,7 @@
 #
 # Nothing checks that the rows of this script still fail when they should, and
 # the same is true of gate/clean-guard-test.sh. Whoever changes either one has
-# to run the red rows by hand. The measured way to break this one is to delete
-# two of the four checks of row 3.
+# to run the red rows by hand.
 #
 # Usage: ./gate/order-guard-test.sh    (from any folder)
 # Exit:  0 if every row holds

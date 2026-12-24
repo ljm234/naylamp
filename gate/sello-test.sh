@@ -36,9 +36,9 @@ ROW_LOG="${CAJON}/bench-rows"
 anota_fila() { printf '%s\n' "$1" >> "${ROW_LOG}"; }
 fallos=0
 mal() { echo "$1" >&2; fallos=$((fallos + 1)); }
-# A row that does not apply on this machine is not counted. gate/out is not in
-# git, so the row that reads the seal of a real run has nothing to read in a
-# clone. It is announced and counted apart.
+# A row that does not apply here is announced and counted apart. gate/out is not
+# in git, so the row that reads the seal of a real run has nothing to read in a
+# clone, and a row about a folder that cannot be written shows nothing to root.
 omitidas=0
 no_aplica() { echo "$1" >&2; omitidas=$((omitidas + 1)); }
 
@@ -316,15 +316,19 @@ else
 	comprueba_rechazo "11 damaged: " 20260908T100011Z-777 "a new text with a damaged line is refused"
 fi
 
-# 12: nothing can be written beside the seal, which is how this
-# happens in a real run.
-siembra 20260908T100012Z-777 "${VER_PARCIAL}"
-S12="${CAJON}/out/p1-20260908T100012Z-777/SEALED"
-MD5_ANTES=$(md5 -q "${S12}" 2>/dev/null || md5sum "${S12}" | cut -d' ' -f1)
-chmod 500 "${CAJON}/out/p1-20260908T100012Z-777"
-corre 20260908T100012Z-777 1 "${CAJON}/out/p1-20260908T100012Z-777"
-chmod 700 "${CAJON}/out/p1-20260908T100012Z-777"
-comprueba_rechazo "12 no write: " 20260908T100012Z-777 "nothing can be written beside the seal"
+# 12: nothing can be written beside the seal, which is how this happens in a real
+# run. Root writes in any folder, so with root the row has nothing to show.
+if [ "$(id -u)" -eq 0 ]; then
+	no_aplica "12 no write: NOT APPLICABLE, root can write in any folder"
+else
+	siembra 20260908T100012Z-777 "${VER_PARCIAL}"
+	S12="${CAJON}/out/p1-20260908T100012Z-777/SEALED"
+	MD5_ANTES=$(md5 -q "${S12}" 2>/dev/null || md5sum "${S12}" | cut -d' ' -f1)
+	chmod 500 "${CAJON}/out/p1-20260908T100012Z-777"
+	corre 20260908T100012Z-777 1 "${CAJON}/out/p1-20260908T100012Z-777"
+	chmod 700 "${CAJON}/out/p1-20260908T100012Z-777"
+	comprueba_rechazo "12 no write: " 20260908T100012Z-777 "nothing can be written beside the seal"
+fi
 
 # ---- 13. a seal with no line `verdicts:` ----
 # There is nothing to finish in it, and the function has to say so.

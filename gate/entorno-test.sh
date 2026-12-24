@@ -169,11 +169,12 @@ row sh-3 'the benches for sh are the ones that load gate/entorno.sh, in either f
 
 # fails_under <script>: runs it under the two shells and prints which of them it
 # fails under: dash, bash, both or neither. One that fails under dash alone is
-# not portable, and one that fails under both is broken.
+# not portable, and one that fails under both is broken. What the last one that
+# failed said stays in ${BOX}/said.
 fails_under() {
 	local d=0 b=0
-	/bin/dash "$1" > /dev/null 2>&1 || d=1
-	bash "$1" > /dev/null 2>&1 || b=1
+	/bin/dash "$1" > "${BOX}/out" 2>&1 || { d=1; cp "${BOX}/out" "${BOX}/said"; }
+	bash "$1" > "${BOX}/out" 2>&1 || { b=1; cp "${BOX}/out" "${BOX}/said"; }
 	case "${d}${b}" in
 		10) echo dash ;;
 		01) echo bash ;;
@@ -197,7 +198,7 @@ row sh-5 'four benches of gate/ ask for sh' \
 wrong=""
 for b in ${benches}; do
 	under="$(fails_under "${GATE}/${b}")"
-	[ "${under}" = neither ] || wrong="${wrong}${b} fails under ${under}; "
+	[ "${under}" = neither ] || wrong="${wrong}${b} fails under ${under} and says [$(tail -n 1 "${BOX}/said")]; "
 done
 row sh-6 'each of them passes under dash and under bash' "" "${wrong}"
 

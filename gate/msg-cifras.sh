@@ -177,8 +177,8 @@ if [ "$#" -eq 0 ]; then
 	COMPLETO=1; exit 2
 fi
 
-# The three forms in which the scripts of this tree print their total. A run
-# that has none of them is refused.
+# How the line of a total begins. The tests of this tree write RESULT, and the
+# other words are in older runs. A run with none of them is refused.
 ANCLA='^[[:space:]]*(RESULT|RESULTADO|RESUMEN|resumen|filas)[[:space:]]*:'
 
 fuera=0

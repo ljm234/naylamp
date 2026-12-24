@@ -5,7 +5,7 @@
 # Messages are kept outside the repository, in
 # <workspace>/mensajes/NN-name-commit-msg.txt, and `git commit -F` takes them
 # through a pattern. If the file is somewhere else the pattern matches nothing,
-# and the shell hands an empty argument to git.
+# and git is given the name of a file that does not exist.
 #
 # A folder named mensajes inside the repository is refused too. `git add -A`
 # would commit it. .gitignore covers it, and this says that it is there.

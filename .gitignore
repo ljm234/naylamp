@@ -5,8 +5,7 @@
 bin/
 dist/
 # The daemon, when it is built without -o. Both names are anchored, because
-# without a slash they would also match the source packages
-# engine/cmd/naylampd and engine/naylamp.
+# without a slash they would also match its source, engine/cmd/naylampd.
 /naylampd
 /engine/naylampd
 # The demo binary, for the same reason. There is no line for
