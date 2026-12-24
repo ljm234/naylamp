@@ -8,8 +8,9 @@
 #           earlier run is alive, no snapshot is left, and the rehearsal of
 #           p2.sh passes
 #   hot     with the three hosts on. They answer, they allow the restart by
-#           sysrq, their disks have a snapshot from today, the binary is
-#           deployed, the data is empty, and the cluster has a leader
+#           sysrq, their disks have a snapshot from today, the binary of this
+#           commit is on them, the data is empty, and the cluster has a leader.
+#           It can be run again: it stops the nodes that it finds running
 #   close   at the end. It turns the three off, reads that they are off, removes
 #           the snapshots, and counts that none is left
 #
@@ -38,15 +39,22 @@ case "${CERT_MARGEN_SEG:-}" in
 		exit 2
 		;;
 esac
+# What this script and p2.sh have to agree on is in p2-common.sh.
+if [ ! -r "${GATE_DIR}/p2-common.sh" ]; then
+	echo "gate: ${GATE_DIR}/p2-common.sh is missing, and the width of the vectors and the ports live there" >&2
+	exit 2
+fi
+. "${GATE_DIR}/p2-common.sh"
+if [ -z "${P2_NODE_FLAGS:-}" ]; then
+	echo "gate: P2_NODE_FLAGS is empty, so the nodes would start with another width than the one of gate/p2.sh" >&2
+	exit 2
+fi
 REPO_DIR="$(cd "${GATE_DIR}/.." && pwd)"
 OUT_DIR="${GATE_DIR}/out"
 CERT_DIR="${OUT_DIR}/certs"
 
 NODE_IDS=(1 2 3)
 CLIENT_ID=90
-# The eight loopback ports of the rehearsal, four for the real nodes and four
-# for the mutant. They are the ones gate/p2.sh uses.
-PUERTOS=(19401 19402 19403 19490 19411 19412 19413 19500)
 
 # The hosts, with their region written out. The group is in another region than
 # its content, and a command that did not name one would take the one of the
@@ -81,11 +89,19 @@ mal()  {
 }
 dato() { printf '          %s\n' "$*"; }
 
-# az_lee runs an az command that only reads. It never ends the script: with set
-# -e, a session that expired half way would stop `close` after turning the
-# machines off and before removing the snapshots, without a word. What it
-# printed is what is judged.
-az_lee() { "${AZ}" "$@" 2>/dev/null || true; }
+# az_lee runs an az command that only reads, and returns its status. An az that
+# failed prints nothing, and an empty answer would read as an empty list, so
+# whoever asks for a list looks at the status too. Every call is in a condition
+# or ends in `||`: with set -e, a session that expired half way would stop
+# `close` after turning the machines off and before removing the snapshots,
+# without a word.
+az_lee() { "${AZ}" "$@" 2>/dev/null; }
+
+# snapshots_del_gate: the names of the snapshots of this gate, one per line. It
+# returns 1 when they could not be listed.
+snapshots_del_gate() {
+	az_lee snapshot list -g "${GRUPO}" --query "[?contains(name,'${SNAP_FAMILIA}')].name" -o tsv
+}
 
 AZ=""
 hay_az() {
@@ -97,6 +113,27 @@ hay_az() {
 	return 0
 }
 nombre_snap() { printf '%s-%s' "$1" "${SNAP_SUFIJO}"; }
+
+# revisa_certificados: that the CA and the certificate and the key of every id
+# are there and have time left. It returns 1 when something is missing.
+revisa_certificados() {
+	local id falta=0
+	for id in "${NODE_IDS[@]}" "${CLIENT_ID}"; do
+		[ -f "${CERT_DIR}/node-${id}.pem" ] || { mal "there is no certificate for id ${id}"; falta=1; continue; }
+		[ -f "${CERT_DIR}/node-${id}-key.pem" ] || { mal "there is no private key for id ${id}"; falta=1; continue; }
+		if ! openssl x509 -in "${CERT_DIR}/node-${id}.pem" -noout -checkend "${CERT_MARGEN_SEG}" >/dev/null 2>&1; then
+			mal "the certificate for id ${id} is expired or has fewer than $((CERT_MARGEN_SEG/3600)) hours left"; falta=1
+		fi
+	done
+	if [ ! -f "${CERT_DIR}/ca.pem" ]; then
+		mal "there is no CA"; falta=1
+	elif ! openssl x509 -in "${CERT_DIR}/ca.pem" -noout -checkend "${CERT_MARGEN_SEG}" >/dev/null 2>&1; then
+		mal "the CA is expired or has fewer than $((CERT_MARGEN_SEG/3600)) hours left"; falta=1
+	fi
+	[ "${falta}" -eq 0 ] || return 1
+	ok "all the certificates are there and last at least $((CERT_MARGEN_SEG/3600)) hours more"
+	dato "CA valid until $(openssl x509 -in "${CERT_DIR}/ca.pem" -noout -enddate | cut -d= -f2)"
+}
 
 # ---- cold: with the hosts off ----
 
@@ -122,8 +159,8 @@ frio() {
 		dato "commit them or take them out before the machines are started"
 	fi
 	[ "${firma}" = G ] && ok "the signature on HEAD verifies" || mal "git log -1 --format='%G?' returns [${firma}] and not G"
-	# CI is looked at when gh is there and the network answers. If not, the step
-	# says that it was not checked, which is not a pass.
+	# CI is asked through gh. Without gh, or without an answer, it is not known
+	# whether it is green, and that is a failure of this step.
 	if command -v gh >/dev/null 2>&1 || [ -x /opt/homebrew/bin/gh ]; then
 		local GH concl
 		GH="$(command -v gh || echo /opt/homebrew/bin/gh)"
@@ -131,64 +168,34 @@ frio() {
 			| /usr/bin/python3 -c "import json,sys;d=json.load(sys.stdin);print(next((r['conclusion'] for r in d if r['headSha']=='${head}'),'no run'))" 2>/dev/null || echo 'could not be asked')"
 		[ "${concl}" = success ] && ok "CI green for this HEAD" || mal "CI for this HEAD says [${concl}]"
 	else
-		dato "gh is not on this machine, so CI was not checked"
+		mal "gh is not on this machine, so it is not known whether CI is green for this HEAD"
 	fi
 
 	paso "The certificates"
 	dato "they last 24 hours, as engine/cluster/tlstest/tlstest.go makes them"
-	local id falta=0
-	for id in "${NODE_IDS[@]}" "${CLIENT_ID}"; do
-		[ -f "${CERT_DIR}/node-${id}.pem" ] || { mal "there is no certificate for id ${id}"; falta=1; continue; }
-		[ -f "${CERT_DIR}/node-${id}-key.pem" ] || { mal "there is no private key for id ${id}"; falta=1; continue; }
-		if ! openssl x509 -in "${CERT_DIR}/node-${id}.pem" -noout -checkend "${CERT_MARGEN_SEG}" >/dev/null 2>&1; then
-			mal "the certificate for id ${id} is expired or has fewer than $((CERT_MARGEN_SEG/3600)) hours left"; falta=1
-		fi
-	done
-	if [ -f "${CERT_DIR}/ca.pem" ]; then
-		dato "CA valid until $(openssl x509 -in "${CERT_DIR}/ca.pem" -noout -enddate | cut -d= -f2)"
-		openssl x509 -in "${CERT_DIR}/ca.pem" -noout -checkend "${CERT_MARGEN_SEG}" >/dev/null 2>&1 \
-			|| { mal "the CA is expired or has fewer than $((CERT_MARGEN_SEG/3600)) hours left"; falta=1; }
-	else
-		mal "there is no CA"; falta=1
-	fi
-	if [ "${falta}" -eq 1 ]; then
+	if ! revisa_certificados; then
 		dato "it is fixed with:  cd ${REPO_DIR} && ./gate/build.sh"
 		dato "and then run this again; build.sh makes all of them again"
-	else
-		ok "all the certificates are there and last at least $((CERT_MARGEN_SEG/3600)) hours more"
 	fi
 
 	paso "The eight ports of this machine that the rehearsal uses"
-	# lsof exits 1 when a port is free, and 127 when it is not installed, so
-	# whether it is there is asked first.
-	if ! command -v lsof >/dev/null 2>&1; then
-		mal "lsof is not on this machine, so the ports were not checked"
+	local ocupados
+	if ! ocupados="$(puertos_ocupados "${P2_NODE_PORTS[@]:1}" "${P2_CLIENT_PORT}" "${P2_MUT_PORTS[@]:1}" "${P2_MUT_CLIENT_PORT}")"; then
+		mal "the ports could not be tried, so it is not known whether they are free"
+	elif [ -n "${ocupados}" ]; then
+		mal "these ports are in use: ${ocupados}"
 	else
-		local p ocupados=0 quien
-		for p in "${PUERTOS[@]}"; do
-			quien="$(lsof -nP -iTCP:"${p}" -sTCP:LISTEN -Fcp 2>/dev/null | tr '\n' ' ' || true)"
-			if [ -n "${quien}" ]; then
-				mal "port ${p} is already listening: ${quien}"; ocupados=1
-			fi
-		done
-		[ "${ocupados}" -eq 0 ] && ok "the eight are free"
+		ok "the eight are free"
 	fi
 
 	paso "Nothing from the rehearsal alive from a previous run"
-	# The list of processes goes to a file and is filtered afterwards, so that
-	# the filter does not find itself. It looks for the path of the binary, so a
-	# daemon started by its bare name would not be seen. The pids are read
-	# before the file is removed.
-	local instantanea vivos quienes
-	instantanea="$(mktemp -t naylamp-p2-pre)"
-	ps -Ao pid,args > "${instantanea}"
-	vivos="$(grep -cE '^ *[0-9]+ [^ ]*/(p2-naylampd|naylampd-mutante) node -id ' "${instantanea}" || true)"
-	quienes="$(grep -E '^ *[0-9]+ [^ ]*/(p2-naylampd|naylampd-mutante) node -id ' "${instantanea}" | awk '{print $1}' | tr '\n' ' ' || true)"
-	rm -f -- "${instantanea}"
-	if [ "${vivos}" -eq 0 ]; then
+	local vivos
+	if ! vivos="$(replicas_vivas)"; then
+		mal "ps failed, so it is not known whether a replica is still running"
+	elif [ -z "${vivos}" ]; then
 		ok "zero rehearsal replicas running"
 	else
-		mal "${vivos} rehearsal replicas are still alive, pids: ${quienes}"
+		mal "rehearsal replicas are still alive, pids: ${vivos}"
 		dato "stop them one by one, by their pid, before going on"
 	fi
 
@@ -200,8 +207,9 @@ frio() {
 		dato "it is fixed with: az login"
 	else
 		local sobran
-		sobran="$(az_lee snapshot list -g "${GRUPO}" --query "[?contains(name,'${SNAP_FAMILIA}')].name" -o tsv | tr '\n' ' ')"
-		if [ -z "${sobran}" ]; then
+		if ! sobran="$(snapshots_del_gate | tr '\n' ' ')"; then
+			mal "the snapshots could not be listed, so it is not known whether one is left"
+		elif [ -z "${sobran}" ]; then
 			ok "no snapshot of this gate is left"
 		else
 			mal "snapshots of an older session are still there: ${sobran}"
@@ -231,16 +239,16 @@ frio() {
 		dato "the detail is in $(basename "${log}")"
 	fi
 
-	# The rehearsal starts eight replicas and stops them, so the processes are
-	# looked at again.
+	# The rehearsal starts its nodes and stops them, so the processes are looked
+	# at again.
 	paso "Nothing left running by the rehearsal"
-	local ins2 v2 q2
-	ins2="$(mktemp -t naylamp-p2-pre)"
-	ps -Ao pid,args > "${ins2}"
-	v2="$(grep -cE '^ *[0-9]+ [^ ]*/(p2-naylampd|naylampd-mutante) node -id ' "${ins2}" || true)"
-	q2="$(grep -E '^ *[0-9]+ [^ ]*/(p2-naylampd|naylampd-mutante) node -id ' "${ins2}" | awk '{print $1}' | tr '\n' ' ' || true)"
-	rm -f -- "${ins2}"
-	[ "${v2}" -eq 0 ] && ok "no replica is running" || mal "${v2} replicas are still running, pids: ${q2}"
+	if ! vivos="$(replicas_vivas)"; then
+		mal "ps failed, so it is not known whether a replica is still running"
+	elif [ -z "${vivos}" ]; then
+		ok "no replica is running"
+	else
+		mal "replicas are still running, pids: ${vivos}"
+	fi
 
 	# The summary counts steps and failures apart, because one step can record
 	# several failures.
@@ -263,68 +271,72 @@ frio() {
 }
 
 # ---- hot: with the three hosts on ----
+#
+# common.sh is read before this, so the hosts are asked with the same
+# connection, and with the same three answers, as in gate/p2.sh. It stops by
+# itself when a variable is missing or a list does not have three addresses.
+
+# entradas_en <n>: how many entries there are on that host in the folders of the
+# data and of the logs, and among what a run leaves. find -mindepth 1 counts
+# entries, and `ls -A` with several folders prints a line for each one even when
+# they are empty.
+entradas_en() {
+	read_on "$1" "0 1" "{ find naylamp/data naylamp/logs -mindepth 1; ls -d -- ${P2_RESTOS}; } 2>/dev/null | grep -c ."
+}
+
+# The text that a daemon logs when it takes office. It is in a variable so that
+# gate/p2-iron-test.sh can read it from here.
+LITERAL_LIDER='role=leader'
+# How long to wait for a leader, in seconds.
+LIDER_MAX=40
 
 caliente() {
 	echo "CHECKS BEFORE AN IRON RUN OF PHASE 2, with the machines on"
 	echo "date: $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+	echo "hosts: ${NAYLAMP_GATE_HOSTS}"
 	echo "The three machines have to be on, and they cost money while they are."
-	: "${NAYLAMP_GATE_HOSTS:?the hot half needs NAYLAMP_GATE_HOSTS}"
-	: "${NAYLAMP_GATE_KEY:?the hot half needs NAYLAMP_GATE_KEY}"
-	: "${NAYLAMP_GATE_USER:=ubuntu}"
-
-	local hosts h i=0
-	IFS=',' read -r -a hosts <<< "${NAYLAMP_GATE_HOSTS}"
-
-	# The number of hosts is counted. With one address in the variable the rest
-	# of this half would pass.
-	paso "NAYLAMP_GATE_HOSTS has three hosts"
-	if [ "${#hosts[@]}" -eq 3 ]; then
-		ok "three hosts: ${hosts[*]}"
-	else
-		mal "NAYLAMP_GATE_HOSTS has ${#hosts[@]} hosts and not 3"
-	fi
+	local n v rc
 
 	paso "The three hosts answer"
-	for h in "${hosts[@]}"; do
-		i=$((i + 1))
-		# ConnectTimeout limits only the connection. The other two options end a
-		# session that accepts it and then hangs.
-		if ssh -i "${NAYLAMP_GATE_KEY}" -o BatchMode=yes -o ConnectTimeout=10 \
-			-o ServerAliveInterval=5 -o ServerAliveCountMax=3 \
-			-o StrictHostKeyChecking=accept-new "${NAYLAMP_GATE_USER}@${h}" true 2>/dev/null; then
-			ok "host ${i} (${h}) answers"
+	for n in "${NODE_IDS[@]}"; do
+		if ask_on "$n" true; then
+			ok "host ${n} (${HOSTS[$n]}) answers"
 		else
-			mal "host ${i} (${h}) does not answer over ssh"
+			mal "host ${n} (${HOSTS[$n]}) does not answer over ssh"
 		fi
 	done
 
 	paso "The sysrq bit that allows the reboot, on the three"
 	dato "Ubuntu documents 176 as its default value"
-	# The value is not a plain mask: 0 allows nothing, 1 allows
-	# everything, and above 1 it is a mask whose bit 128 is the restart.
-	# So 1 is looked at first.
-	i=0
-	for h in "${hosts[@]}"; do
-		i=$((i + 1))
-		local v
-		v="$(ssh -i "${NAYLAMP_GATE_KEY}" -o BatchMode=yes -o ConnectTimeout=10 \
-			-o ServerAliveInterval=5 -o ServerAliveCountMax=3 \
-			-o StrictHostKeyChecking=accept-new "${NAYLAMP_GATE_USER}@${h}" \
-			'cat /proc/sys/kernel/sysrq 2>/dev/null' 2>/dev/null || true)"
-		case "${v}" in
-			''|*[!0-9]*)
-				mal "host ${i}: /proc/sys/kernel/sysrq could not be read or did not return a number, it gave [${v}]" ;;
-			0)
-				mal "host ${i}: sysrq=0, so it is disabled and the cut would do nothing" ;;
-			1)
-				ok "host ${i}: sysrq=1, which allows every function" ;;
-			*)
-				if [ $(( v & 128 )) -ne 0 ]; then
-					ok "host ${i}: sysrq=${v}, which allows the reboot"
-				else
-					mal "host ${i}: sysrq=${v}, which does not allow the reboot, so the cut would do nothing"
-				fi ;;
-		esac
+	for n in "${NODE_IDS[@]}"; do
+		v="$(read_on "$n" "0" 'cat /proc/sys/kernel/sysrq')" || v=""
+		if sysrq_permite_reinicio "${v}"; then
+			ok "host ${n}: sysrq=${v}, which allows the reboot"
+		else
+			mal "host ${n}: sysrq=[${v}], which does not allow the reboot, so the cut would do nothing"
+		fi
+	done
+
+	# The cut runs `sudo -n`. gate/p2.sh throws away the output and the status of
+	# that command, because the machine dies while it answers, so a host where
+	# sudo asks for a password would only be seen after the cut.
+	paso "sudo without a password, and /proc/sysrq-trigger writable, on the three"
+	for n in "${NODE_IDS[@]}"; do
+		if ask_on "$n" 'sudo -n test -w /proc/sysrq-trigger'; then
+			ok "host ${n}: sudo -n works and /proc/sysrq-trigger is writable"
+		else
+			mal "host ${n}: sudo -n failed or /proc/sysrq-trigger is not writable, so the cut would do nothing"
+		fi
+	done
+
+	# No shell command syncs a folder, so the canary is written with python3.
+	paso "python3 on the three, which the canary needs to sync its file and its folder"
+	for n in "${NODE_IDS[@]}"; do
+		if ask_on "$n" 'python3 -c "import os; os.fsync(os.open(\".\", os.O_RDONLY))"'; then
+			ok "host ${n}: python3 is there and can sync a folder"
+		else
+			mal "host ${n}: python3 is missing or cannot sync a folder, and the canary needs it"
+		fi
 	done
 
 	# The three snapshots are needed, because the cut hits the three machines at
@@ -335,14 +347,14 @@ caliente() {
 	if ! hay_az; then
 		mal "az is not there or its login has expired, so the snapshots were not taken"
 	else
-		local v disco snap hechos=0
-		for v in "${VMS[@]}"; do
-			snap="$(nombre_snap "${v}")"
-			# A snapshot that exists counts only if it finished well and
-			# is from today.
-			local estado_snap fecha_snap salida_snap
-			estado_snap="$(az_lee snapshot show -g "${GRUPO}" -n "${snap}" --query provisioningState -o tsv)"
-			fecha_snap="$(az_lee snapshot show -g "${GRUPO}" -n "${snap}" --query timeCreated -o tsv)"
+		local vm disco snap hechos=0 estado_snap fecha_snap salida_snap
+		for vm in "${VMS[@]}"; do
+			snap="$(nombre_snap "${vm}")"
+			# A snapshot that exists counts only if it finished well and is from
+			# today. When it cannot be read it is taken for one that does not
+			# exist, and then making it fails and says so.
+			estado_snap="$(az_lee snapshot show -g "${GRUPO}" -n "${snap}" --query provisioningState -o tsv)" || estado_snap=""
+			fecha_snap="$(az_lee snapshot show -g "${GRUPO}" -n "${snap}" --query timeCreated -o tsv)" || fecha_snap=""
 			if [ -n "${estado_snap}" ]; then
 				if [ "${estado_snap}" = Succeeded ] && [ "${fecha_snap%%T*}" = "$(date -u '+%Y-%m-%d')" ]; then
 					ok "${snap} already exists, ${estado_snap}, from ${fecha_snap%%T*}"
@@ -352,9 +364,9 @@ caliente() {
 				fi
 				continue
 			fi
-			disco="$(az_lee vm show -g "${GRUPO}" -n "${v}" --query "storageProfile.osDisk.managedDisk.id" -o tsv)"
+			disco="$(az_lee vm show -g "${GRUPO}" -n "${vm}" --query "storageProfile.osDisk.managedDisk.id" -o tsv)" || disco=""
 			if [ -z "${disco}" ]; then
-				mal "the OS disk of ${v} could not be read"; continue
+				mal "the OS disk of ${vm} could not be read"; continue
 			fi
 			if salida_snap="$("${AZ}" snapshot create -g "${GRUPO}" -n "${snap}" -l "${REGION}" \
 				--source "${disco}" --sku Standard_LRS --incremental true \
@@ -368,57 +380,36 @@ caliente() {
 		[ "${hechos}" -eq 3 ] || mal "there are ${hechos} snapshots and not 3"
 	fi
 
-	# Time has passed since the certificates were made, so they are
-	# looked at again.
-	paso "The certificates again, now that the machines are on"
-	local id2 caduca=0
-	for id2 in "${NODE_IDS[@]}" "${CLIENT_ID}"; do
-		openssl x509 -in "${CERT_DIR}/node-${id2}.pem" -noout -checkend "${CERT_MARGEN_SEG}" >/dev/null 2>&1 \
-			|| { mal "the certificate for id ${id2} expires within $((CERT_MARGEN_SEG/3600)) hours or has already expired"; caduca=1; }
-	done
-	openssl x509 -in "${CERT_DIR}/ca.pem" -noout -checkend "${CERT_MARGEN_SEG}" >/dev/null 2>&1 \
-		|| { mal "the CA expires within $((CERT_MARGEN_SEG/3600)) hours or has already expired"; caduca=1; }
-	if [ "${caduca}" -eq 0 ]; then
-		ok "the certificates are still valid: CA until $(openssl x509 -in "${CERT_DIR}/ca.pem" -noout -enddate | cut -d= -f2)"
-		dato "that has to be later than the end of the run"
-	fi
-
-	# ---- what a run needs on the hosts ----
-	#
 	# gate/p2.sh compares the binary of the hosts byte for byte with the one it
-	# builds, and the certificates last a day, so both are deployed again here.
-	#
-	# python3 is needed because the canary has to sync a file and its folder,
-	# and no shell command syncs a folder.
-	paso "python3 on the three, which the canary needs to sync its file and its folder"
-	i=0
-	for h in "${hosts[@]}"; do
-		i=$((i + 1))
-		if ssh -i "${NAYLAMP_GATE_KEY}" -o BatchMode=yes -o ConnectTimeout=10 \
-			-o ServerAliveInterval=5 -o ServerAliveCountMax=3 \
-			-o StrictHostKeyChecking=accept-new "${NAYLAMP_GATE_USER}@${h}" \
-			'python3 -c "import os; os.fsync(os.open(\".\", os.O_RDONLY))"' >/dev/null 2>&1; then
-			ok "host ${i}: python3 is there and can sync a folder"
-		else
-			mal "host ${i}: python3 is missing or cannot sync a folder, and the canary needs it"
-		fi
-	done
+	# builds. deploy.sh copies the file that is in gate/out and builds nothing,
+	# so a file from before the last commit would fail the run with the machines
+	# on. It is built again here, and with it the certificates, if they have
+	# little time left.
+	paso "The binary of this commit and the certificates, built here"
+	mkdir -p "${OUT_DIR}"
+	if "${GATE_DIR}/build.sh" >"${OUT_DIR}/preflight-build.txt" 2>&1; then
+		ok "build.sh built them"
+	else
+		mal "build.sh failed; its output is in gate/out/preflight-build.txt"
+	fi
+	revisa_certificados || dato "build.sh makes all of them again when one has little time left"
 
-	# The cut runs `sudo -n`. gate/p2.sh throws away the output and the
-	# status of that command, because the machine dies while it answers, so a
-	# host where sudo asks for a password would only be seen after the cut.
-	# It is tried here.
-	paso "sudo without a password, and /proc/sysrq-trigger writable, on the three"
-	i=0
-	for h in "${hosts[@]}"; do
-		i=$((i + 1))
-		if ssh -i "${NAYLAMP_GATE_KEY}" -o BatchMode=yes -o ConnectTimeout=10 \
-			-o ServerAliveInterval=5 -o ServerAliveCountMax=3 \
-			-o StrictHostKeyChecking=accept-new "${NAYLAMP_GATE_USER}@${h}" \
-			'sudo -n test -w /proc/sysrq-trigger' >/dev/null 2>&1; then
-			ok "host ${i}: sudo -n works and /proc/sysrq-trigger is writable"
+	# A node of an earlier session that is still running would keep its port and
+	# the binary that is about to be copied over, and would lose its folders
+	# while it writes in them.
+	paso "No node of an earlier session running on the three"
+	local archivo quedan
+	for n in "${NODE_IDS[@]}"; do
+		quedan=0
+		for archivo in naylamp/naylampd.pid naylamp/naylampd-mutante.pid; do
+			para_en "$n" "${archivo}"
+			rc=0; vivo_en "$n" "${archivo}" || rc=$?
+			[ "${rc}" -eq 1 ] || quedan=1
+		done
+		if [ "${quedan}" -eq 0 ]; then
+			ok "host ${n}: none is running"
 		else
-			mal "host ${i}: sudo -n failed or /proc/sysrq-trigger is not writable, so the cut would do nothing"
+			mal "host ${n}: one is still running, or the host could not be asked"
 		fi
 	done
 
@@ -429,73 +420,35 @@ caliente() {
 		mal "deploy.sh failed"
 	fi
 
-	# The folders have to be empty. An entry of an earlier run would read as an
-	# id nobody wrote, and a data-mutante left behind would make it look as if
-	# the mutant had lost nothing. They are counted, cleaned and counted again.
-	#
-	# find -mindepth 1 counts entries. `ls -A` with several folders prints a
-	# line for each one even when they are empty.
-	#
-	# The binary, the pid file and the canary of the mutant go too.
-	paso "naylamp/data, naylamp/logs and naylamp/data-mutante empty on the three"
-	i=0
-	for h in "${hosts[@]}"; do
-		i=$((i + 1))
-		local antes despues
-		antes="$(ssh -i "${NAYLAMP_GATE_KEY}" -o BatchMode=yes -o ConnectTimeout=10 \
-			-o ServerAliveInterval=5 -o ServerAliveCountMax=3 \
-			-o StrictHostKeyChecking=accept-new "${NAYLAMP_GATE_USER}@${h}" \
-			'find naylamp/data naylamp/logs naylamp/data-mutante -mindepth 1 2>/dev/null | grep -c . ; echo __FIN__' 2>/dev/null || true)"
-		case "${antes}" in
-			*__FIN__*) antes="${antes%%__FIN__*}" ;;
-			*) mal "host ${i}: it did not answer when asked about its folders"; continue ;;
-		esac
-		antes="$(printf '%s' "${antes}" | tr -d '[:space:]')"
-		[ -n "${antes}" ] || antes=0
-		if [ "${antes}" -eq 0 ]; then
-			ok "host ${i}: its folders were already empty"
-			continue
+	# An entry of an earlier run would read as an id nobody wrote, and data of the
+	# mutant left behind would make it look as if it had lost nothing.
+	paso "Nothing of an earlier session left on the three"
+	local antes despues
+	for n in "${NODE_IDS[@]}"; do
+		antes="$(entradas_en "$n")" || { mal "host ${n}: it did not answer when asked about its folders"; continue; }
+		if [ "${antes}" -ne 0 ]; then
+			dato "host ${n}: there were ${antes} entries of an older session; removing them"
 		fi
-		dato "host ${i}: there were ${antes} entries of an older session in its folders; removing them"
-		ssh -i "${NAYLAMP_GATE_KEY}" -o BatchMode=yes -o ConnectTimeout=10 \
-			-o ServerAliveInterval=5 -o ServerAliveCountMax=3 \
-			-o StrictHostKeyChecking=accept-new "${NAYLAMP_GATE_USER}@${h}" \
-			'cd naylamp && rm -rf data logs data-mutante && rm -f bin/naylampd-mutante naylampd-mutante.pid testigo-corte.bin && mkdir -p data logs' >/dev/null 2>&1 || true
-		despues="$(ssh -i "${NAYLAMP_GATE_KEY}" -o BatchMode=yes -o ConnectTimeout=10 \
-			-o ServerAliveInterval=5 -o ServerAliveCountMax=3 \
-			-o StrictHostKeyChecking=accept-new "${NAYLAMP_GATE_USER}@${h}" \
-			'find naylamp/data naylamp/logs naylamp/data-mutante -mindepth 1 2>/dev/null | grep -c . ; echo __FIN__' 2>/dev/null || true)"
-		case "${despues}" in
-			*__FIN__*) despues="${despues%%__FIN__*}" ;;
-			*) mal "host ${i}: it did not answer when asked again about its folders"; continue ;;
-		esac
-		despues="$(printf '%s' "${despues}" | tr -d '[:space:]')"
-		[ -n "${despues}" ] || despues=0
+		ask_on "$n" "rm -rf -- naylamp/data naylamp/logs ${P2_RESTOS} && mkdir -p naylamp/data naylamp/logs" || true
+		despues="$(entradas_en "$n")" || { mal "host ${n}: it did not answer when asked again about its folders"; continue; }
 		if [ "${despues}" -eq 0 ]; then
-			ok "host ${i}: its folders are empty now"
+			ok "host ${n}: its folders are empty"
 		else
-			mal "host ${i}: ${despues} entries are still in its folders, and P2.recover.faithful would take an old one for a write that nobody made"
+			mal "host ${n}: ${despues} entries are still in its folders, and P2.recover.faithful would take an old one for a write that nobody made"
 		fi
 	done
 
 	# And a leader. The daemons can start and never elect one, for example with
 	# expired certificates.
 	paso "The cluster running on the three, with a leader"
-	if "${GATE_DIR}/cluster.sh" start >/dev/null 2>&1; then
+	if NAYLAMP_GATE_NODE_FLAGS="${P2_NODE_FLAGS}" "${GATE_DIR}/cluster.sh" start >/dev/null 2>&1; then
 		ok "cluster.sh start did not fail"
 	else
 		mal "cluster.sh start failed"
 	fi
-	local vivos=0 lider=""
-	i=0
-	for h in "${hosts[@]}"; do
-		i=$((i + 1))
-		if ssh -i "${NAYLAMP_GATE_KEY}" -o BatchMode=yes -o ConnectTimeout=10 \
-			-o ServerAliveInterval=5 -o ServerAliveCountMax=3 \
-			-o StrictHostKeyChecking=accept-new "${NAYLAMP_GATE_USER}@${h}" \
-			'pid=$(cat naylamp/naylampd.pid 2>/dev/null); [ -n "${pid}" ] && kill -0 "${pid}"' 2>/dev/null; then
-			vivos=$((vivos + 1))
-		fi
+	local vivos=0
+	for n in "${NODE_IDS[@]}"; do
+		if vivo_en "$n" naylamp/naylampd.pid; then vivos=$((vivos + 1)); fi
 	done
 	if [ "${vivos}" -eq 3 ]; then
 		ok "the three daemons are running"
@@ -503,31 +456,18 @@ caliente() {
 		mal "${vivos} daemons are running and not 3"
 	fi
 	# The three hosts are asked, up to a limit, because only the node that wins
-	# writes that line. The text is the one the daemon logs. It is in a
-	# variable so that gate/p2-iron-test.sh can read it from here and look for
-	# it in engine/.
-	local LITERAL_LIDER='role=leader'
-	local espera=0 quien=""
-	while [ "${espera}" -lt 40 ]; do
-		i=0
-		for h in "${hosts[@]}"; do
-			i=$((i + 1))
-			lider="$(ssh -i "${NAYLAMP_GATE_KEY}" -o BatchMode=yes -o ConnectTimeout=10 \
-				-o ServerAliveInterval=5 -o ServerAliveCountMax=3 \
-				-o StrictHostKeyChecking=accept-new "${NAYLAMP_GATE_USER}@${h}" \
-				"grep -h -o '${LITERAL_LIDER}' naylamp/logs/node.log 2>/dev/null | head -1; echo __FIN__" 2>/dev/null || true)"
-			case "${lider}" in
-				*"${LITERAL_LIDER}"*) quien="${i}"; break ;;
-			esac
+	# writes that line. The logs were just emptied, so it is of this start.
+	local fin=$(( SECONDS + LIDER_MAX )) quien=""
+	while [ -z "${quien}" ] && [ "${SECONDS}" -lt "${fin}" ]; do
+		for n in "${NODE_IDS[@]}"; do
+			if ask_on "$n" "grep -q '${LITERAL_LIDER}' naylamp/logs/node.log"; then quien="${n}"; break; fi
 		done
-		[ -n "${quien}" ] && break
-		sleep 0.5
-		espera=$((espera + 1))
+		[ -n "${quien}" ] || sleep 0.5
 	done
 	if [ -n "${quien}" ]; then
 		ok "there is a leader, and host ${quien} wrote it with ${LITERAL_LIDER}"
 	else
-		mal "none of the three has written that it leads in 20 s, which happens when a certificate has expired or belongs to another node"
+		mal "none of the three has written that it leads in ${LIDER_MAX} s, which happens when a certificate has expired or belongs to another node"
 	fi
 
 	echo
@@ -583,7 +523,7 @@ cierre() {
 	# It is read, and not assumed.
 	paso "The three are deallocated"
 	for v in "${VMS[@]}"; do
-		estado="$(az_lee vm show -d -g "${GRUPO}" -n "${v}" --query powerState -o tsv)"
+		estado="$(az_lee vm show -d -g "${GRUPO}" -n "${v}" --query powerState -o tsv)" || estado="no answer"
 		[ "${estado}" = "VM deallocated" ] && ok "${v}: ${estado}" \
 			|| mal "${v} says [${estado}] and not [VM deallocated]"
 	done
@@ -592,8 +532,9 @@ cierre() {
 	# list of names.
 	paso "Removing the snapshots of this gate"
 	local snap listado
-	listado="$(az_lee snapshot list -g "${GRUPO}" --query "[?contains(name,'${SNAP_FAMILIA}')].name" -o tsv)"
-	if [ -z "${listado}" ]; then
+	if ! listado="$(snapshots_del_gate)"; then
+		mal "the snapshots could not be listed, so none was removed"
+	elif [ -z "${listado}" ]; then
 		ok "there was none"
 	else
 		while IFS= read -r snap; do
@@ -614,9 +555,13 @@ cierre() {
 
 	paso "No snapshot is left"
 	local quedan
-	quedan="$(az_lee snapshot list -g "${GRUPO}" --query "[?contains(name,'${SNAP_FAMILIA}')].name" -o tsv | tr '\n' ' ')"
-	[ -z "${quedan}" ] && ok "no snapshot of this gate in ${GRUPO}" \
-		|| mal "still there: ${quedan}"
+	if ! quedan="$(snapshots_del_gate | tr '\n' ' ')"; then
+		mal "the snapshots could not be listed, so it is not known whether one is left, and it would still cost money"
+	elif [ -z "${quedan}" ]; then
+		ok "no snapshot of this gate in ${GRUPO}"
+	else
+		mal "still there: ${quedan}"
+	fi
 
 	echo
 	echo "CLOSE SUMMARY"
@@ -635,7 +580,10 @@ cierre() {
 
 case "${1:-}" in
 	cold)   frio ;;
-	hot)    caliente ;;
+	hot)
+		# shellcheck source=common.sh
+		source "${GATE_DIR}/common.sh"
+		caliente ;;
 	close|cierre) cierre ;;
 	*)
 		cat >&2 <<'USAGE'
@@ -647,8 +595,10 @@ usage: p2-preflight.sh <cold|hot|close>
           and a rehearsal over this tree that passes
   hot     with the three machines on: they answer over ssh, sysrq allows the
           reboot, sudo asks for no password, a snapshot of each disk is taken,
-          the binary and the certificates are copied, the folders of the data
-          are emptied, and the cluster starts and elects a leader
+          the binary and the certificates are built and copied, what an earlier
+          session left is stopped and removed, and the cluster starts and elects
+          a leader. It needs the three variables of gate/common.sh, and it can
+          be run again
   close   at the end: turns the three machines off, checks that they are
           deallocated, removes the snapshots and checks that none is left
 

@@ -7,8 +7,8 @@
 #
 # It is not a step of CI and is run by hand after a change in p2.sh. Each
 # mistake is found by the exact text it replaces, so any edit of those lines
-# needs an edit here, and CI would fail over a change that is right. The last
-# line says how long it took.
+# needs an edit here, and CI would fail over a change that is right. The line
+# before the total says how long it took.
 #
 # Usage:
 #   bash gate/sello-mutantes-p2.sh <repository path> <parent directory>
@@ -36,28 +36,19 @@ PADRE="$2"
 	echo "sello-mutantes: ${REPO} does not look like the root of this repository" >&2; exit 2; }
 [ -d "${PADRE}" ] || {
 	echo "sello-mutantes: ${PADRE} does not exist, and this script does not create the parent directory" >&2; exit 2; }
+# Each mistake has a name of its own. This is checked before anything is made,
+# because two with the same name could not be told apart in the report.
+IDS_REPES="$(grep -oE '^(mutante|mitad) M[0-9a-z]+' "$0" | awk '{print $2}' | sort | uniq -d | tr '\n' ' ')"
+if [ -n "${IDS_REPES%% }" ]; then
+	echo "sello-mutantes: these names are repeated: ${IDS_REPES}" >&2
+	exit 2
+fi
 TALLER="${PADRE}/naylamp-sello-mutantes-$$"
 case "${TALLER}" in
 	"${PADRE}/naylamp-sello-mutantes-"[0-9]*) ;;
 	*) echo "sello-mutantes: refusing to run: ${TALLER} does not have the form of the folders this script removes" >&2; exit 2 ;;
 esac
 rm -rf -- "${PADRE}/naylamp-sello-mutantes-$$"; mkdir -p "${TALLER}/gate/out"
-for f in "${REPO}"/gate/*.sh "${REPO}"/gate/*.txt; do cp "${f}" "${TALLER}/gate/"; done
-cp "${REPO}/go.work" "${TALLER}/" 2>/dev/null || true
-# The sources of the engine go too, because row 17db looks in engine/ for the
-# text that p2-preflight.sh waits for. Nothing is compiled.
-(cd "${REPO}" && find engine -name '*.go' -print0) | while IFS= read -r -d '' g; do
-	mkdir -p "${TALLER}/$(dirname "${g}")"
-	cp "${REPO}/${g}" "${TALLER}/${g}"
-done
-
-# Each mistake has a name of its own. This is checked before anything is copied,
-# because two with the same name could not be told apart in the report.
-IDS_REPES="$(grep -oE '^(mutante|mitad) M[0-9a-z]+' "$0" | awk '{print $2}' | sort | uniq -d | tr '\n' ' ')"
-if [ -n "${IDS_REPES%% }" ] && [ -n "${IDS_REPES}" ]; then
-	echo "sello-mutantes: these names are repeated: ${IDS_REPES}" >&2
-	exit 2
-fi
 
 T_INICIO="$(/usr/bin/python3 -c 'import time; print("%.3f" % time.time())' 2>/dev/null || echo 0)"
 echo "SWEEP: gate/p2-iron-test.sh against one mistake at a time in gate/p2.sh"
@@ -73,9 +64,7 @@ corre() {
 	bash "${TALLER}/gate/p2-iron-test.sh" 2>/dev/null
 }
 control() {
-	# Every script is restored, because a mistake can be in more than one.
-	for f in "${REPO}"/gate/*.sh; do cp "${f}" "${TALLER}/gate/"; done
-	cp "${REPO}/gate/p2.sh" "${TALLER}/gate/p2.sh"
+	cp "${REPO}"/gate/*.sh "${TALLER}/gate/"
 	local n salida
 	salida="$(corre)"
 	n="$(printf '%s' "${salida}" | grep -cE '^ROW .* FAILING ' || true)"
@@ -120,12 +109,10 @@ FINDELPYTHON
 # does. The mistake that removes both goes apart, as an ordinary one.
 mitad() {
 	local etiqueta="$1" viejo="$2" nuevo="$3" glosa="$4" salida caidas
-	local objeto="${5:-p2.sh}"
 	MUTANTES=$((MUTANTES + 1))
 	MITADES=$((MITADES + 1))
-	for f in "${REPO}"/gate/*.sh; do cp "${f}" "${TALLER}/gate/"; done
-	cp "${REPO}/gate/${objeto}" "${TALLER}/gate/${objeto}"
-	if ! aplica_mutacion "${TALLER}/gate/${objeto}" "${viejo}" "${nuevo}"; then
+	cp "${REPO}/gate/p2.sh" "${TALLER}/gate/p2.sh"
+	if ! aplica_mutacion "${TALLER}/gate/p2.sh" "${viejo}" "${nuevo}"; then
 		printf '%-5s NOT APPLIED   %s\n' "${etiqueta}" "${glosa}"
 		MITADES_MAL=$((MITADES_MAL + 1))
 		return
@@ -145,13 +132,9 @@ mitad() {
 
 mutante() {
 	local etiqueta="$1" viejo="$2" nuevo="$3" caidas
-	# The fifth argument is the file, p2.sh by default. Two of the decisions are
-	# in p2-preflight.sh. The file is restored after each mistake.
-	local objeto="${5:-p2.sh}"
 	MUTANTES=$((MUTANTES + 1))
-	for f in "${REPO}"/gate/*.sh; do cp "${f}" "${TALLER}/gate/"; done
-	cp "${REPO}/gate/${objeto}" "${TALLER}/gate/${objeto}"
-	if ! aplica_mutacion "${TALLER}/gate/${objeto}" "${viejo}" "${nuevo}"; then
+	cp "${REPO}/gate/p2.sh" "${TALLER}/gate/p2.sh"
+	if ! aplica_mutacion "${TALLER}/gate/p2.sh" "${viejo}" "${nuevo}"; then
 		printf '%-5s NOT APPLIED   %s\n' "${etiqueta}" "$4"
 		MUDOS=$((MUDOS + 1))
 		return
@@ -235,13 +218,6 @@ mutante M12 '	if [ ! -s "${OUT_DIR}/p2-${RUN_ID}/SEALED.a-medias" ]; then
 	elif [ "${vistas}" -eq 0 ]; then' '	if [ "${vistas}" -eq 0 ]; then' \
 'a folder that cannot be written gets the message of another cause'
 
-# M18 puts back an ask_on whose status ends the phase under set -e. Only row 17r
-# runs the whole phase and sees it.
-mutante M18 '		rc_a="$(ask_on "$n" '"'"'pid=$(cat naylamp/naylampd-mutante.pid 2>/dev/null); [ -n "${pid}" ] && kill -0 "${pid}"'"'"'; echo $?)"' \
-'		ask_on "$n" '"'"'pid=$(cat naylamp/naylampd-mutante.pid 2>/dev/null); [ -n "${pid}" ] && kill -0 "${pid}"'"'"'
-		rc_a=$?' \
-'a question that is answered no ends the phase under set -e'
-
 # M13 and M14: the two messages of veredicto_del_sello.
 mutante M13 '		fail "P2.hygiene: p2 iron artifacts under gate/out with no SEALED file:${sin}"' \
 '		note "P2.hygiene: p2 iron artifacts under gate/out with no SEALED file:${sin}"' \
@@ -293,12 +269,10 @@ mitad M22 '	for nombre in $(cd "${OUT_DIR}" 2>/dev/null && ls -dt p2-local-[0-9]
 
 mitad M22b '		case "${nombre}" in
 			p2-local-[0-9]*Z-[0-9]*)
-				rm -rf -- "${OUT_DIR}/${nombre}"
-				retirados=$((retirados + 1)) ;;
+				rm -rf -- "${OUT_DIR}/${nombre}" && retirados=$((retirados + 1)) ;;
 			*)
 				echo "gate: not removing ${d}: not a rehearsal artifact of this gate" >&2 ;;
-		esac' '		rm -rf -- "${OUT_DIR}/${nombre}"
-		retirados=$((retirados + 1))' \
+		esac' '		rm -rf -- "${OUT_DIR}/${nombre}" && retirados=$((retirados + 1))' \
 'the second of two checks: the name is not looked at'
 
 mutante M22c '	for nombre in $(cd "${OUT_DIR}" 2>/dev/null && ls -dt p2-local-[0-9]*Z-[0-9]* 2>/dev/null); do
@@ -319,8 +293,7 @@ mutante M22c '	for nombre in $(cd "${OUT_DIR}" 2>/dev/null && ls -dt p2-local-[0
 		esac
 		case "${nombre}" in
 			p2-local-[0-9]*Z-[0-9]*)
-				rm -rf -- "${OUT_DIR}/${nombre}"
-				retirados=$((retirados + 1)) ;;
+				rm -rf -- "${OUT_DIR}/${nombre}" && retirados=$((retirados + 1)) ;;
 			*)
 				echo "gate: not removing ${d}: not a rehearsal artifact of this gate" >&2 ;;
 		esac
@@ -330,8 +303,7 @@ mutante M22c '	for nombre in $(cd "${OUT_DIR}" 2>/dev/null && ls -dt p2-local-[0
 		[ "${nombre}" = "${propio}" ] && continue
 		n=$((n + 1))
 		[ "${n}" -le "${CONSERVA_ENSAYOS}" ] && continue
-		rm -rf -- "${OUT_DIR}/${nombre}"
-		retirados=$((retirados + 1))
+		rm -rf -- "${OUT_DIR}/${nombre}" && retirados=$((retirados + 1))
 	done' \
 'neither check: every output is listed and removed'
 
@@ -366,13 +338,14 @@ mutante M26 '	if kill -0 "${pid}" 2>/dev/null || ps -p "${pid}" >/dev/null 2>&1;
 mutante M27 '	[ -f "${d}/RUNNING" ] || { printf '"'"'sin-marcador'"'"'; return 0; }' '	[ -f "${d}/RUNNING" ] && { printf '"'"'vivo'"'"'; return 0; }' \
 'every marker counts as the one of a live run'
 
-# M28 to M37: what a run on the hosts prints, where its client runs, and the
-# steps of p2-preflight.sh.
+# M28 to M33: what a run on the hosts prints, how its canary is made, and what
+# the writer writes down.
 mutante M28 '	if [ "${ES_FIERRO}" -eq 1 ]; then
 		banner_fierro
-	else
-		banner_ensayo
-	fi' '	banner_ensayo' \
+		banner_fierro >&2
+	else' '	if false; then
+		:
+	else' \
 'an iron run prints the text of a rehearsal'
 
 mutante M29 '		if [ "${ES_FIERRO}" -eq 1 ]; then
@@ -381,10 +354,6 @@ mutante M29 '		if [ "${ES_FIERRO}" -eq 1 ]; then
 			echo "gate: all rehearsal checks passed (${EXPECTED})"
 		fi' '		echo "gate: all rehearsal checks passed (${EXPECTED})"' \
 'the last line of an iron run says rehearsal'
-
-mutante M30 '		out="$(run_on 1 "cd naylamp && NAYLAMP_TLS_CERT=certs/node-${CLIENT_ID}.pem NAYLAMP_TLS_KEY=certs/node-${CLIENT_ID}-key.pem NAYLAMP_TLS_CA=certs/ca.pem ./bin/naylampd client -listen ${PRIV[1]}:${MUT_CLIENT_PORT_FIERRO} -group '"'"'${mgroup}'"'"' -dim ${DIM} -op put -id 7 -vec '"'"'$(vec_for 7)'"'"' ; echo __RC__=\$?" 2>&1)"' \
-'		out="$("${BIN}" client -listen "${PRIV[1]}:${MUT_CLIENT_PORT_FIERRO}" -group "${mgroup}" -dim "${DIM}" -op put -id 7 -vec "$(vec_for 7)" </dev/null 2>&1)"' \
-'the client of the mutant runs on this machine'
 
 # M31 leaves a script that still runs. A mistake that broke the syntax would
 # stop the bench and show nothing about the row.
@@ -411,25 +380,19 @@ mutante M33 '			seguidos=$(( seguidos + 1 ))
 			[ "${seguidos}" -ge "${EN_VUELO_FALLOS_SEGUIDOS}" ] && break' '			seguidos=$(( seguidos + 1 ))' \
 'the writer does not stop after three failures'
 
-mutante M34 '	if "${GATE_DIR}/deploy.sh" >/dev/null 2>&1; then' '	if true; then' \
-'caliente does not deploy' p2-preflight.sh
-
-mutante M35 '	if "${GATE_DIR}/cluster.sh" start >/dev/null 2>&1; then' '	if true; then' \
-'caliente does not start the nodes' p2-preflight.sh
-
-mutante M36 '	paso "naylamp/data, naylamp/logs and naylamp/data-mutante empty on the three"' \
-'	paso "naylamp/data not looked at"' \
-'caliente does not look at the folders of the data' p2-preflight.sh
-
-mutante M37 '			'"'"'sudo -n test -w /proc/sysrq-trigger'"'"' >/dev/null 2>&1; then' \
-'			'"'"'true'"'"' >/dev/null 2>&1; then' \
-'caliente does not check sudo' p2-preflight.sh
-
-# M38 to M44: the manifest, the range of ids of the writer, and the waits
-# after a cut.
+# M38 to M43: the manifest, the range of ids of the writer, and its verdict.
 mutante M38 '    if estado == INCIERTO:
-        continue' '    pass' \
+        if p[0] == '"'"'del'"'"':
+            dudosos.add(p[1])
+    elif p[0]' '    if p[0]' \
 'the list of ids has the uncertain ones'
+
+mutante M65 '            dudosos.add(p[1])' '            pass' \
+'the list has an id whose delete got no answer'
+
+mutante M66 '        if p[0] == '"'"'del'"'"':
+            dudosos.add(p[1])' '        dudosos.add(p[1])' \
+'the list lacks an id whose write had to be sent twice'
 
 mutante M39 'ID_EN_VUELO_DESDE=100' 'ID_EN_VUELO_DESDE=500' \
 'the ids of the writer begin at 500'
@@ -439,101 +402,72 @@ mutante M40 '	choques="$(comprueba_rango_en_vuelo)"
 	if false; then' \
 'the range of ids is not checked before writing'
 
-mutante M41 '		printf '"'"'%s %s\n'"'"' "${id}" "${vec}" >> "${OUT_LOCAL}/en-vuelo-enviados.txt"' '		:' \
+mutante M41 '		printf '"'"'%s %s\n'"'"' "${id}" "${vec}" >> "${OUT_LOCAL}/${EN_VUELO}-enviados.txt"' '		:' \
 'an id is not written down before it is sent'
 
 mutante M42 '		grep -q "^put ${id} ${vec} confirmed\$" "${MANIFEST}" 2>/dev/null && continue
 		grep -q "^put ${id} ${vec} uncertain\$" "${MANIFEST}" 2>/dev/null && continue' '		grep -q "^put ${id} ${vec} confirmed\$" "${MANIFEST}" 2>/dev/null && continue' \
 'the ids with no answer are added again on a second call'
 
-mutante M43 '	if [ "${acks_en_vuelo}" -gt 0 ]; then' '	if true; then' \
+mutante M43 '	if [ "${acks_en_vuelo:-0}" -gt 0 ] && [ "${sin_ack:-0}" -gt 0 ]; then' '	if true; then' \
 'P2.cut.envuelo passes with no acknowledged write'
 
-mutante M44 '	wait ${pids_corte_rojo}' '	wait' \
-'phase_red_fierro waits for everything after the cut'
-
-# M45 to M49: the order of the verdicts in the phase of the cut, and the checks
-# of p2-preflight.sh.
-mutante M45 '	end_check P2.cut.fired
-
-	veredicto_en_vuelo' '	veredicto_en_vuelo
-	end_check P2.cut.fired' \
-'veredicto_en_vuelo runs inside the check of P2.cut.fired and clears its failures'
-
-mutante M46 '			'"'"'find naylamp/data naylamp/logs naylamp/data-mutante -mindepth 1 2>/dev/null | grep -c . ; echo __FIN__'"'"' 2>/dev/null || true)"
-		case "${antes}" in' \
-'			'"'"'ls -A naylamp/data naylamp/logs naylamp/data-mutante 2>/dev/null | grep -c . ; echo __FIN__'"'"' 2>/dev/null || true)"
-		case "${antes}" in' \
-'the entries of the folders are counted with ls -A' p2-preflight.sh
-
-mutante M47 '		ok "there is a leader, and host ${quien} wrote it with ${LITERAL_LIDER}"' \
-'		ok "there is a leader"' \
-'the message of the leader does not say which host it is' p2-preflight.sh
-
-# M50 to M53: the writer that runs while the cut happens, and the marker
-# of a live run.
-mutante M50 '	veredicto_en_vuelo' '	# the verdict goes away from here' \
-'the verdict of the writer is not given'
-
-mutante M51 '	if grep -q '"'"'^ack '"'"' "${OUT_LOCAL}/en-vuelo.txt" 2>/dev/null; then
-		note "the in-flight writer has at least one acknowledged write; cutting now"' \
-'	if false; then
-		note "the in-flight writer has at least one acknowledged write; cutting now"' \
-'the cut does not wait for the first acknowledgement'
-
+# M52: the exit trap has to stop the writer.
 mutante M52 '	if [ -n "${PID_EN_VUELO:-}" ]; then
 		kill "${PID_EN_VUELO}" 2>/dev/null || true
 		wait "${PID_EN_VUELO}" 2>/dev/null || true
 	fi' '	:' \
 'the exit trap does not stop the writer'
 
-# M53 is expected to make no row fail. The bench does not run phase_build, which
-# would build and copy binaries, and gate/sitio-test.sh declares that call for
-# the same reason.
-mitad M53 '	escribe_running
-	if [ "${ES_FIERRO}" -eq 1 ]; then' '	if [ "${ES_FIERRO}" -eq 1 ]; then' \
-'phase_build does not write the marker; gate/sitio-test.sh declares this call'
-
-# M47b and M54 to M56: one mistake for each of the rows 17db, 17ic, 17ib
-# and 17ie.
-
-mutante M47b "	local LITERAL_LIDER='role=leader'" \
-"	local LITERAL_LIDER='became leader'" \
-'the text that caliente looks for is not the one of the engine' p2-preflight.sh
-
-mutante M54 '		( if testigo_arma "$n"; then echo 0 > "${OUT_LOCAL}/arma-rc-${n}"; else echo 1 > "${OUT_LOCAL}/arma-rc-${n}"; fi ) &' \
-'		( testigo_arma "$n"; echo $? > "${OUT_LOCAL}/arma-rc-${n}" ) &' \
-'under set -e, a host that does not arm ends the phase'
-
-mutante M55 '	wait ${pids_arma}' \
-'	:' \
-'the cut does not wait for the hosts to be armed'
-
-mutante M56 '	if [ "${acks_en_vuelo}" -gt 0 ]; then' \
-'	if [ "${acks_en_vuelo}" -gt 999 ]; then' \
+# M56: the verdict of the writer, on its other side.
+mutante M56 '	if [ "${acks_en_vuelo:-0}" -gt 0 ] && [ "${sin_ack:-0}" -gt 0 ]; then' \
+'	if [ "${acks_en_vuelo:-0}" -gt 999 ]; then' \
 'P2.cut.envuelo never passes'
 
-# M57 and M58 take -durable out of one of the two calls to verify-log. Row 17ja
-# sees the first and row 17jb the second: without the flag a copy is judged by
-# what it calls committed and not by what it has on disk.
+# M57 takes -durable out of the call to verify-log. Row 17ja sees it: without the
+# flag a copy is judged by what it calls committed and not by what it has on
+# disk.
 mutante M57 '-manifest "${MANIFEST}" -dim "${DIM}" -durable' \
 '-manifest "${MANIFEST}" -dim "${DIM}"' \
-'P2.recover.faithful calls verify-log without -durable'
-
-mutante M58 '-manifest "${OUT_LOCAL}/manifest-mutante.txt" -dim "${DIM}" -durable' \
-'-manifest "${OUT_LOCAL}/manifest-mutante.txt" -dim "${DIM}"' \
-'P2.red.barrier calls verify-log without -durable'
-
-# M59: the redirection over the whole `if`, which row 17if sees.
-mutante M59 '		( if testigo_arma "$n"; then echo 0 > "${OUT_LOCAL}/arma-rc-${n}"; else echo 1 > "${OUT_LOCAL}/arma-rc-${n}"; fi ) &' \
-'		( if testigo_arma "$n"; then echo 0; else echo 1; fi > "${OUT_LOCAL}/arma-rc-${n}" ) &' \
-'the file with the status of the arming also takes what testigo_arma prints'
+'verify-log is asked for what the hard state calls committed, and not for what is on disk'
 
 # M60: the rehearsal says nothing about one of the verdicts it does not give,
 # which row 17bi sees.
 mutante M60 'reason: P2.pre.sysrq, P2.cut.bytes, P2.cut.envuelo, P2.red.barrier and' \
 'reason: P2.pre.sysrq, P2.cut.bytes, P2.red.barrier and' \
 'the text of the rehearsal leaves out P2.cut.envuelo'
+
+# M61 to M64: which binary runs, the status of the client, and the verdicts that
+# are not given.
+mutante M61 '[ "$1" = "$2" ] && [ "$1" != "$3" ]' '[ "$1" != "$3" ]' \
+'any file that is not the real build counts as the mutant'
+
+mutante M62 '	case "$(printf '"'"'%s'"'"' "$1" | tail -1)" in
+		__RC__=0) printf 0 ;;' '	case "$1" in
+		*__RC__=0*) printf 0 ;;' \
+'the status of the client is looked for anywhere in its output'
+
+mutante M63 '	elif [ "$(verdict_of "$1")" != none ] || [[ "${VERDICTS}" != *" $1="* ]]; then' '	else' \
+'a check that did not run gets a second word in the seal'
+
+mutante M64 '	if [ "${acks_en_vuelo:-0}" -gt 0 ] && [ "${sin_ack:-0}" -gt 0 ]; then' '	if [ "${acks_en_vuelo:-0}" -gt 0 ]; then' \
+'P2.cut.envuelo passes when the writer had ended before the cut'
+
+# M67 to M69: what an older run left, which is removed at the end.
+mutante M67 '				rm -rf -- "${OUT_DIR}/${nombre}" && retirados=$((retirados + 1)) ;;' '				rm -rf -- "${OUT_DIR}/${nombre}"; retirados=$((retirados + 1)) ;;' \
+'an output that could not be removed is counted'
+
+mutante M68 '"${base}"/naylamp-p2-mut-*) rm -rf -- "${d}" && retirados=$((retirados + 1)) ;;' '"${base}"/naylamp-p2-mut-*) rm -rf -- "${d}"; retirados=$((retirados + 1)) ;;' \
+'the tree of a mutant that cannot be removed ends the run'
+
+mutante M69 '		if kill -0 "${pid}" 2>/dev/null || ps -p "${pid}" >/dev/null 2>&1; then
+			note "mutant tree ${d##*/} belongs to pid' '		if false; then
+			note "mutant tree ${d##*/} belongs to pid' \
+'the tree of a mutant goes while its run is alive'
+
+# M70: a signal that comes while the exit trap works.
+mutante M70 "	trap '' INT TERM" '	:' \
+'a second signal ends the exit trap half way'
 
 echo
 # The last line has the form that gate/msg-cifras.sh reads: the rows, and how

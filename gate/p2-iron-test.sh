@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# p2-iron-test.sh: tests the part of gate/p2.sh that runs on the hosts,
-# without hosts.
+# p2-iron-test.sh: tests the functions of gate/p2.sh one by one, and above all
+# the ones for the hosts, without hosts. gate/p2-hosts-test.sh runs them all
+# together.
 #
 # It checks each decision from both sides: the function of the script as it is,
 # and the same decision with a mistake in it. A row that only passes on the good
@@ -110,7 +111,7 @@ destino=""
 while [ $# -gt 0 ]; do
 	case "$1" in
 		-o|-i) shift 2 ;;
-		-n|-q|-r) shift ;;
+		-n) shift ;;
 		*) destino="$1"; shift; break ;;
 	esac
 done
@@ -128,12 +129,6 @@ cd "${casa}" || exit 255
 # are written.
 orden="$*"
 orden="${orden//\/proc\//${casa}/proc/}"
-# A host can be told to fail when the canary is armed and not when it is made,
-# which are two trips. The first is the only one that adds to the file with
-# `>>`, so it is recognized by that.
-if [ -f "${BANCO_ESTADO}/${n}.no-arma" ]; then
-	case "${orden}" in *">> naylamp/testigo-corte.bin"*) exit 1 ;; esac
-fi
 bash -c "${orden}"
 SSHFIN
 chmod +x "${BANCO}/bin/ssh"
@@ -239,7 +234,7 @@ ln -sf "raft-1.log" "${FLEET}/node2/data/raft-1.log"
 roja 12 "2" "$( entry_log_bytes 2 >/dev/null 2>&1; echo $? )" "a segment that stat cannot read returns 2, and not a total that is too low"
 
 # ---- 13 and 14: the name of the output of a run on the hosts ----
-fila 13 "p2" "$(basename "${OUT_LOCAL}" | cut -d- -f1)" "on the hosts the output is p2-<run id>, which make clean keeps until it has a seal"
+fila 13 "p2" "$(basename "${OUT_LOCAL}" | cut -d- -f1)" "on the hosts the output is p2-<run id>, which make clean does not remove: without a seal it refuses, and with one it leaves it"
 fila 14 "1" "$(printf '%s' "$(basename "${OUT_LOCAL}")" | grep -c '^p2-[0-9]')" "and not p2-local-, which make clean removes"
 
 # ---- 15 to 17: the marker RUNNING, with that name ----
@@ -483,22 +478,6 @@ rm -rf -- "${BANCO}/sellos"
 OUT_DIR="${GUARDA_OUTDIR}"; RUN_ID="${GUARDA_RUNID}"; OUT_LOCAL="${GUARDA_OUT}"
 CHECK_FAILED=0
 
-# ---- 17r: phase_hygiene_fierro runs to its end under set -e ----
-#
-# ask_on answers 1 for a no, which is the normal answer in its first step. If
-# that status were not handled, set -e would end the phase there. The row runs
-# the whole phase against the stub hosts and looks for its last line.
-mkdir -p "${ARTEFACTO_REAL}"
-# The phase runs in a subshell with its own set -e and writes to a file. After
-# `||`, or as the condition of an `if`, set -e has no effect inside the
-# function. The set +e around it keeps this bench going if the subshell ends,
-# because sourcing p2.sh turned set -e on here too.
-set +e
-( set -e; phase_hygiene_fierro ) > "${BANCO}/17r.out" 2>&1
-set -e
-roja 17r "1" "$(grep -c 'p2 iron artifacts under gate/out' "${BANCO}/17r.out")" "phase_hygiene_fierro reaches its last line under set -e, with a question that is answered no on the way"
-CHECK_FAILED=0
-
 # ---- 17v to 17z: how many rehearsals are kept ----
 #
 # Each one needs several outputs of rehearsals, and here they are made with
@@ -569,6 +548,10 @@ RETIRADOS="$(barre_ensayos_viejos)"
 ES_FIERRO=0
 roja 17z "0|7" "${RETIRADOS}|$(cuenta_ensayos)" "on the hosts nothing is removed"
 
+# 17za: one that could not be removed is not counted.
+RETIRADOS="$(rm() { return 1; }; barre_ensayos_viejos)"
+roja 17za "0|7" "${RETIRADOS}|$(cuenta_ensayos)" "an output that could not be removed is not counted"
+
 rm -rf -- "${BANCO}/techo"
 OUT_DIR="${GUARDA_OUTDIR}"; OUT_LOCAL="${GUARDA_OUT}"; ES_FIERRO="${GUARDA_FIERRO}"
 
@@ -609,6 +592,30 @@ fila 17ab "no|1" "$([ -d "${OUT_DIR}/p2-local-20260101T000000Z-222" ] && echo ye
 roja 17ac "yes|1" "$([ -d "${OUT_DIR}/p2-local-20260101T000000Z-333" ] && echo yes || echo no)|$(printf '%s' "${SALIDA_MARCADOR}" | grep -c 'cannot be read')" "a marker with a pid that cannot be read keeps the output, and a message says so"
 fila 17ad "no" "$([ -d "${OUT_DIR}/p2-local-20260101T000000Z-444" ] && echo yes || echo no)" "an output with no marker goes as usual"
 
+# ---- 17ae and 17af: the trees of the mutants of older runs ----
+#
+# One tree for each case: its run is alive, its run is gone, its mark has no
+# pid, and it has no mark. Only the second goes.
+arboles() {
+	local caso
+	rm -rf -- "${BANCO}/arboles"
+	for caso in vivo:"${PID_VIVO}" muerto:999999 sin-pid:x sin-marca:; do
+		mkdir -p "${BANCO}/arboles/naylamp-p2-mut-${caso%%:*}"
+		[ -z "${caso#*:}" ] || printf 'pid: %s\n' "${caso#*:}" > "${BANCO}/arboles/naylamp-p2-mut-${caso%%:*}/.naylamp-p2-mut"
+	done
+}
+quedan_arboles() { ( cd "${BANCO}/arboles" && ls -d naylamp-p2-mut-* ) | sed 's/^naylamp-p2-mut-//' | tr '\n' ' '; }
+arboles
+( TMPDIR="${BANCO}/arboles"; barre_mutantes_huerfanos ) > "${BANCO}/arboles.txt" 2>&1
+roja 17ae "sin-marca sin-pid vivo |1" "$(quedan_arboles)|$(grep -c 'swept 1 orphaned' "${BANCO}/arboles.txt")" "only the tree of a run that is gone is removed"
+# With set -e, as in the script. After `||`, or in a condition, it would have no
+# effect inside the function.
+arboles
+set +e
+( set -e; TMPDIR="${BANCO}/arboles"; rm() { return 1; }; barre_mutantes_huerfanos; echo "went on" ) > "${BANCO}/arboles.txt" 2>&1
+set -e
+roja 17af "1|0" "$(grep -c 'went on' "${BANCO}/arboles.txt")|$(grep -c 'swept' "${BANCO}/arboles.txt")" "one that cannot be removed does not end the run, and is not counted"
+
 kill "${PID_VIVO}" 2>/dev/null || true
 wait "${PID_VIVO}" 2>/dev/null || true
 rm -rf -- "${OUT_DIR}"
@@ -636,12 +643,11 @@ fila 17bc "yes|yes" "$([[ ${BANNER_FIERRO} == *'sysrq-trigger'* ]] && echo yes |
 
 # The verdicts that only a run on the hosts gives are the ones of its list that
 # the list of the rehearsal does not have. The text of the rehearsal has to name
-# each of them, and its phases have to report it as not run. The names of the
-# phases are in quotes because gate/sitio-test.sh would read them as calls.
+# each of them, and its phases have to report it as not run.
 LISTAS="$(sed -n 's/^[[:space:]]*EXPECTED="\(P2[.]build P2[.]pre[.]fleet .* P2[.]hygiene\)"$/\1/p' "${GATE_DIR}/p2.sh")"
 LISTA_HOSTS="$(printf '%s\n' "${LISTAS}" | sed -n 1p)"
 LISTA_ENSAYO="$(printf '%s\n' "${LISTAS}" | sed -n 2p)"
-FASES_ENSAYO="$(declare -f "phase_pre" "phase_cut" "phase_red")"
+FASES_ENSAYO="$(declare -f phase_pre phase_cut phase_red_local)"
 SOLO_HOSTS=0; SIN_NOMBRAR=""; SIN_DECIR=""
 for v in ${LISTA_HOSTS}; do
 	case " ${LISTA_ENSAYO} " in *" ${v} "*) continue ;; esac
@@ -661,13 +667,6 @@ fila 17bd "1|0" "$(printf '%s' "${CIERRE_FIERRO}" | grep -c 'all IRON checks pas
 roja 17be "1" "$(printf '%s' "${CIERRE_ENSAYO}" | grep -c 'all rehearsal checks passed')" "and the one of the rehearsal does"
 ES_FIERRO="${GUARDA_FIERRO}"; EXPECTED="${GUARDA_EXPECTED}"; VERDICTS="${GUARDA_VERDICTS}"
 COMPLETED="${GUARDA_COMPLETED}"; RUN_STARTED="${GUARDA_STARTED}"
-
-# ---- the client of the mutant runs on host 1 ----
-#
-# -listen takes the address of that host, and this machine does not have it.
-CUERPO_RED_FIERRO="$(awk '/^phase_red_fierro\(\) \{/,/^\}$/' "${GATE_DIR}/p2.sh")"
-fila 17bf "yes|no" "$([[ ${CUERPO_RED_FIERRO} == *'run_on 1 "cd naylamp'* ]] && echo yes || echo no)|$([[ ${CUERPO_RED_FIERRO} == *'"${BIN}" client -listen'* ]] && echo yes || echo no)" "the client of the mutant runs on host 1, which has the address it needs"
-roja 17bg "yes" "$([[ ${CUERPO_RED_FIERRO} == *'__RC__=0)'* ]] && echo yes || echo no)" "and its status is read from the last line, whole"
 
 # ---- the canary syncs its file and its folder, and not the whole machine ----
 #
@@ -726,19 +725,6 @@ rm -f -- "${BANCO}/estado/1.acepta" "${BANCO}/estado/1.cuenta"
 rm -rf -- "${BANCO}/vuelo"
 OUT_DIR="${GUARDA_OUTDIR}"; OUT_LOCAL="${GUARDA_OUT}"; ES_FIERRO="${GUARDA_FIERRO}"; MANIFEST="${GUARDA_MANIFEST}"
 
-# ---- 17da to 17dd: the steps that p2-preflight.sh needs ----
-#
-# These read the text of caliente() and do not run it, because it needs the
-# three machines. They check that its steps are there: it deploys again, because
-# the binary of the hosts is compared byte for byte; it waits for a leader; it
-# clears the data, because an old entry would read as one nobody wrote; and it
-# checks the permission for sysrq.
-CUERPO_CALIENTE="$(awk '/^caliente\(\) \{/,/^\}$/' "${GATE_DIR}/p2-preflight.sh")"
-fila 17da "yes|yes" "$([[ ${CUERPO_CALIENTE} == *'"${GATE_DIR}/deploy'[!$'\n']'sh"'* ]] && echo yes || echo no)|$([[ ${CUERPO_CALIENTE} == *'"${GATE_DIR}/cluster'[!$'\n']'sh" start'* ]] && echo yes || echo no)" "caliente deploys the binary and the certificates, and starts the nodes"
-roja 17db "yes|yes|yes" "$([[ ${CUERPO_CALIENTE} == *'LITERAL_LIDER='* ]] && echo yes || echo no)|$([[ ${CUERPO_CALIENTE} == *'quien='* ]] && echo yes || echo no)|$(LIT=; IFS=$'\n'; set -f; for _l in ${CUERPO_CALIENTE}; do if [[ ${_l} == *"LITERAL_LIDER='"*"'"* ]]; then _l=${_l%"'"*}; _l=${_l##*"LITERAL_LIDER='"}; LIT=${_l%%"'"*}; break; fi; done; unset IFS; set +f; [ -n "${LIT}" ] && grep -rqF "${LIT}" "${GATE_DIR}/../engine" && echo yes || echo no)" "it waits for a leader, and the text that it looks for is in the engine"
-fila 17dc "yes|yes|yes" "$([[ ${CUERPO_CALIENTE} == *'rm -rf data logs data-mutante'* ]] && echo yes || echo no)|$([[ ${CUERPO_CALIENTE} == *'empty on the three'* ]] && echo yes || echo no)|$([[ ${CUERPO_CALIENTE} == *'naylamp/data-mutante -mindepth 1'* ]] && echo yes || echo no)" "it empties naylamp/data, naylamp/logs and naylamp/data-mutante, and counts them again"
-roja 17dd "yes|yes" "$([[ ${CUERPO_CALIENTE} == *'sudo -n test -w /proc/sysrq-trigger'* ]] && echo yes || echo no)|$([[ ${CUERPO_CALIENTE} == *'os'[!$'\n']'fsync(os'[!$'\n']'open'* ]] && echo yes || echo no)" "it checks that sudo asks for no password, and that python3 can sync a folder"
-
 # ---- 17ea to 17ef: what reads the manifest ----
 #
 # These give the manifest to the code that makes live-ids.txt, taken from p2.sh
@@ -748,9 +734,9 @@ awk '/^\t\/usr\/bin\/python3 - "\$\{MANIFEST\}" > "\$\{OUT_LOCAL\}\/live-ids.txt
 fila 17ea "yes" "$([ -s "${LIVEIDS}" ] && echo yes || echo no)" "the code that makes live-ids.txt is found in p2.sh"
 
 MAN_PRUEBA="${BANCO}/manifiesto-de-prueba.txt"
-printf 'put 1 1,0,0,0,0,0,0,0 confirmed\nput 100 0,0,1,0,0,1,1,0 uncertain\nput 2 0,1,0,0,0,0,0,0\ndel 1\n' > "${MAN_PRUEBA}"
+printf 'put 1 1,0,0,0,0,0,0,0 confirmed\nput 100 0,0,1,0,0,1,1,0 uncertain\nput 2 0,1,0,0,0,0,0,0\nput 3 1,1,0,0,0,0,0,0\nput 4 0,0,1,0,0,0,0,0 uncertain\nput 4 0,0,1,0,0,0,0,0\ndel 1\ndel 3 uncertain\n' > "${MAN_PRUEBA}"
 VIVOS="$(/usr/bin/python3 "${LIVEIDS}" "${MAN_PRUEBA}" | tr '\n' ' ')"
-roja 17eb "2 " "${VIVOS}" "an uncertain id is not in the list, one without a mark is, and a del takes its id out"
+roja 17eb "2 4 " "${VIVOS}" "the list has the ids with a confirmed write, and not the ones with a delete, confirmed or uncertain"
 
 # The range of ids of the writer, compared with vec_for
 roja 17ec "0 0" "$(comprueba_rango_en_vuelo)" "no id of the writer has a vector of the workload, or the zero vector"
@@ -771,11 +757,6 @@ pliega_en_vuelo_sin_ack
 roja 17ef "1|2" "$(grep -c ' confirmed$' "${MANIFEST}")|$(grep -c ' uncertain$' "${MANIFEST}")" "and doing it twice adds nothing"
 OUT_LOCAL="${GUARDA_OUT2}"; MANIFEST="${GUARDA_MAN2}"
 rm -rf -- "${BANCO}/pliegue"
-
-# No `wait` without arguments after a cut, in either phase
-CUERPO_CUT_FIERRO="$(awk '/^phase_cut_fierro\(\) \{/,/^\}$/' "${GATE_DIR}/p2.sh")"
-CUERPO_RED_FIERRO2="$(awk '/^phase_red_fierro\(\) \{/,/^\}$/' "${GATE_DIR}/p2.sh")"
-roja 17eg "yes|yes" "$([[ ${CUERPO_CUT_FIERRO} == *'wait ${pids_corte}'* ]] && echo yes || echo no)|$([[ ${CUERPO_RED_FIERRO2} == *'wait ${pids_corte_rojo}'* ]] && echo yes || echo no)" "neither phase that cuts has a wait without arguments behind the cut"
 
 # P2.cut.envuelo is among the verdicts a run on the hosts expects
 roja 17eh "yes|yes" "$(grep -q 'P2.cut.envuelo' "${GATE_DIR}/p2.sh" && echo yes || echo no)|$([ "$(grep -c '^[[:space:]]*EXPECTED=.*P2\.pre\.sysrq.*P2\.cut\.envuelo' "${GATE_DIR}/p2.sh")" -ge 1 ] && echo yes || echo no)" "P2.cut.envuelo is among the verdicts that a run on the hosts expects"
@@ -809,10 +790,17 @@ ID_EN_VUELO_DESDE="${GUARDA_DESDE3}"; EN_VUELO_MAX=4
 escritor_en_vuelo >/dev/null 2>&1
 fila 17fb "4" "$(grep -c ' confirmed$' "${MANIFEST}")" "and with the right range it writes"
 
-# 17fc and 17fd: the verdict, with acknowledged writes and without them
+# 17fc to 17fe: the verdict. It needs a write that was acknowledged and a later
+# one that got no answer, which shows that the writer was at work when the power
+# went.
+T_CORTE="$(ahora)"
 CHECK_FAILED=0; VERDICTS=" "
 veredicto_en_vuelo
-fila 17fc "pass" "$(verdict_of P2.cut.envuelo)" "with an acknowledged write, P2.cut.envuelo passes"
+roja 17fc "none" "$(verdict_of P2.cut.envuelo)" "with acknowledged writes and none without an answer, the writer had ended, and P2.cut.envuelo has no verdict"
+printf 'sin-ack 104 2026-09-09T00:00:09Z\n' >> "${OUT_LOCAL}/en-vuelo.txt"
+CHECK_FAILED=0; VERDICTS=" "
+veredicto_en_vuelo
+fila 17fe "pass" "$(verdict_of P2.cut.envuelo)" "with a later one that got no answer, it passes"
 printf '' > "${OUT_LOCAL}/en-vuelo.txt"
 VERDICTS=" "; CHECK_FAILED=0
 veredicto_en_vuelo
@@ -824,21 +812,14 @@ rm -f -- "${BANCO}/estado/1.acepta"; rm -rf -- "${BANCO}/circuito"
 OUT_LOCAL="${GUARDA_OUT3}"; MANIFEST="${GUARDA_MAN3}"; ES_FIERRO="${GUARDA_FIERRO3}"
 CHECK_FAILED=0
 
-# ---- 17ga to 17gf ----
+# ---- 17gb: veredicto_en_vuelo and the failures from before ----
 #
-# 17ga: veredicto_en_vuelo is called after `end_check P2.cut.fired`. It opens a
-# check of its own, and begin_check clears the flag of failures, so inside the
-# other check it would erase them.
-CUERPO_VEREDICTO="$(awk '/^veredicto_en_vuelo\(\) \{/,/^\}$/' "${GATE_DIR}/p2.sh")"
-CUERPO_CUT2="$(awk '/^phase_cut_fierro\(\) \{/,/^\}$/' "${GATE_DIR}/p2.sh")"
-POS_END="$(printf '%s\n' "${CUERPO_CUT2}" | grep -n 'end_check P2.cut.fired' | tail -1 | cut -d: -f1)"
-POS_VER="$(printf '%s\n' "${CUERPO_CUT2}" | grep -n '^	veredicto_en_vuelo$' | tail -1 | cut -d: -f1)"
-roja 17ga "yes" "$([ -n "${POS_END}" ] && [ -n "${POS_VER}" ] && [ "${POS_VER}" -gt "${POS_END}" ] && echo yes || echo no)" "veredicto_en_vuelo is called after the last end_check of P2.cut.fired"
-
-# 17gb: the same with a failure recorded before the call, which has to stay.
+# It opens a check of its own, and begin_check clears the flag of failures. So it
+# is called after `end_check P2.cut.fired`, and a failure that was recorded
+# there has to stay.
 GUARDA_CF="${CHECK_FAILED}"; GUARDA_V="${VERDICTS}"; GUARDA_OUT4="${OUT_LOCAL}"
 OUT_LOCAL="${BANCO}/veredicto"; rm -rf -- "${OUT_LOCAL}"; mkdir -p "${OUT_LOCAL}"
-printf 'ack 100 2026-09-09T00:00:00Z\n' > "${OUT_LOCAL}/en-vuelo.txt"
+printf 'ack 100 2026-09-09T00:00:00Z 1788912000.000\nsin-ack 101 2026-09-09T00:00:01Z\n' > "${OUT_LOCAL}/en-vuelo.txt"
 # What is looked at is the verdict of P2.cut.fired and not the flag, which by
 # then belongs to the second check.
 VERDICTS=" "; begin_check
@@ -846,24 +827,19 @@ fail "P2.cut.fired: a fake FAIL, to see whether it survives" >/dev/null 2>&1
 end_check P2.cut.fired
 veredicto_en_vuelo >/dev/null 2>&1
 roja 17gb "fail|pass" "$(verdict_of P2.cut.fired)|$(verdict_of P2.cut.envuelo)" "a failure of P2.cut.fired is still there after veredicto_en_vuelo"
-OUT_LOCAL="${GUARDA_OUT4}"; CHECK_FAILED="${GUARDA_CF}"; VERDICTS="${GUARDA_V}"
+# A check that was given as not run stays that way, with one word in the seal.
+VERDICTS=" "; begin_check
+not_run P2.cut.bytes "for this row" >/dev/null 2>&1
+end_check P2.cut.bytes
+roja 17gc " P2.cut.bytes=none " "${VERDICTS}" "ending a check that was given as not run adds no second word for it"
+OUT_LOCAL="${GUARDA_OUT4}"; CHECK_FAILED="${GUARDA_CF}"; VERDICTS="${GUARDA_V}"; T_CORTE=""
 
-# 17gc to 17ge: how the entries of a folder are counted when it is empty
-mkdir -p "${BANCO}/vacios/data" "${BANCO}/vacios/logs" "${BANCO}/vacios/data-mutante"
-roja 17gc "3|0" "$(cd "${BANCO}/vacios" && ls -A data logs data-mutante 2>/dev/null | grep -c .)|$(cd "${BANCO}/vacios" && find data logs data-mutante -mindepth 1 2>/dev/null | grep -c .)" "over three empty folders ls -A counts 3, because of its headings, and find counts 0"
-printf 'x\n' > "${BANCO}/vacios/data/algo"
-fila 17gd "1" "$(cd "${BANCO}/vacios" && find data logs data-mutante -mindepth 1 2>/dev/null | grep -c .)" "and with one entry inside, find counts 1"
-rm -rf -- "${BANCO}/vacios"
-roja 17ge "yes|no" "$([[ ${CUERPO_CALIENTE} == *'find naylamp/data naylamp/logs naylamp/data-mutante -mindepth 1'* ]] && echo yes || echo no)|$([[ ${CUERPO_CALIENTE} == *'ls -A naylamp/data naylamp/logs'* ]] && echo yes || echo no)" "caliente counts with find"
-
-# 17gf: the leader is asked of the three hosts, up to a limit
-roja 17gf "yes|yes" "$([[ ${CUERPO_CALIENTE} == *'for h in "${hosts[@]}"'* ]] && { _k=; IFS=$'\n'; set -f; for _l in ${CUERPO_CALIENTE}; do [[ ${_l} == *'and host '*' wrote it with'* ]] && { _k=1; break; }; done; unset IFS; set +f; [[ -n ${_k} ]]; } && echo yes || echo no)|$([[ ${CUERPO_CALIENTE} == *'none of the three has written that it leads in 20 s'* ]] && echo yes || echo no)" "caliente asks the three hosts for the leader, for 20 s at most"
-
-# ---- 17ha and 17hb: al_salir, whole ----
+# ---- 17ha to 17hc: al_salir, whole ----
 #
 # Several functions are called only from the exit trap, so the row runs all of
 # it, in a subshell because it ends with exit. It looks at what is left: the
-# seal with its line `closed:`, no marker, and the order in which it was done.
+# seal with its line `closed:`, no marker, and no writer that could still add to
+# the output after the seal.
 GUARDA_OUT5="${OUT_LOCAL}"; GUARDA_MAN5="${MANIFEST}"; GUARDA_FIERRO5="${ES_FIERRO}"
 GUARDA_RUN5="${RUN_STARTED}"; GUARDA_EMIT5="${EMITIDO}"; GUARDA_V5="${VERDICTS}"
 GUARDA_EXP5="${EXPECTED}"; GUARDA_RID5="${RUN_ID}"; GUARDA_OD5="${OUT_DIR}"
@@ -886,229 +862,44 @@ VIVE_TRAS_LA_TRAMPA="$(kill -0 "${PID_EN_VUELO}" 2>/dev/null && echo yes || echo
 kill "${PID_EN_VUELO}" 2>/dev/null || true
 fila 17ha "yes|1|no|no" "$([ -e "${OUT_LOCAL}/SEALED" ] && echo yes || echo no)|$(grep -c '^closed:' "${OUT_LOCAL}/SEALED" 2>/dev/null || echo 0)|$([ -e "${OUT_LOCAL}/RUNNING" ] && echo yes || echo no)|${VIVE_TRAS_LA_TRAMPA}" "after the exit trap the output has a seal with its closed line, and the marker and the writer are gone"
 roja 17hb "0" "$(ls -1 "${OUT_LOCAL}" 2>/dev/null | grep -c '^SEALED\.a-medias$')" "and nothing is left beside the seal"
+# 17hc: a signal that comes while al_salir works. The stand-in of its first step
+# sends it.
+rm -rf -- "${OUT_LOCAL}"; mkdir -p "${OUT_LOCAL}"
+printf 'something the run wrote\n' > "${OUT_LOCAL}/hygiene.log"
+PID_EN_VUELO=""
+escribe_running
+set +e
+(
+	trap al_salir EXIT
+	trap 'exit 143' TERM
+	limpia_flota() { sh -c 'kill -TERM "${PPID}"'; }
+	exit 0
+) > /dev/null 2>&1
+set -e
+roja 17hc "1|no" "$(cat "${OUT_LOCAL}/SEALED" 2>/dev/null | grep -c '^closed:' || true)|$([ -e "${OUT_LOCAL}/RUNNING" ] && echo yes || echo no)" "a signal that comes meanwhile does not cut it: the seal is there and closed, and the marker is gone"
 rm -rf -- "${OUT_DIR}"
 OUT_DIR="${GUARDA_OD5}"; RUN_ID="${GUARDA_RID5}"; OUT_LOCAL="${GUARDA_OUT5}"
 MANIFEST="${GUARDA_MAN5}"; ES_FIERRO="${GUARDA_FIERRO5}"; RUN_STARTED="${GUARDA_RUN5}"
 EMITIDO="${GUARDA_EMIT5}"; VERDICTS="${GUARDA_V5}"; EXPECTED="${GUARDA_EXP5}"
 SELLO_ESCRITO_AQUI=1; CHECK_FAILED=0
 
-# ---- 17hc: ES_FIERRO chooses the phase for the hosts ----
-GUARDA_FIERRO6="${ES_FIERRO}"
-ES_FIERRO=1
-DESPACHO="$( set +e; phase_hygiene 2>&1 )"
-ES_FIERRO="${GUARDA_FIERRO6}"
-# It looks for a phrase that only one of the two forms prints.
-roja 17hc "yes|no" "$([[ ${DESPACHO} == *'sane fleet is at'* ]] && echo yes || echo no)|$([[ ${DESPACHO} == *'is still running'* ]] && echo yes || echo no)" "with ES_FIERRO=1, phase_hygiene runs the form for the hosts"
-CHECK_FAILED=0
-
-# ---- 17ia and 17ib: the cut, whole ----
+# ---- 17ja and 17jb: what verify-log is asked ----
 #
-# phase_cut_fierro runs against the stub hosts, because its order cannot be seen
-# from its parts: the writer starts before the cut, the wait is only for the
-# cuts, and the verdict of the writer goes outside the other check. A helper in
-# the background plays the cut: it marks the three hosts as down, changes their
-# boot ids, leaves the canary at its first size and brings them back.
-GUARDA_OUT7="${OUT_LOCAL}"; GUARDA_MAN7="${MANIFEST}"; GUARDA_FIERRO7="${ES_FIERRO}"
-GUARDA_V7="${VERDICTS}"; GUARDA_CF7="${CHECK_FAILED}"; GUARDA_MAXV7="${EN_VUELO_MAX}"
-OUT_LOCAL="${BANCO}/fasecorte"; rm -rf -- "${OUT_LOCAL}"; mkdir -p "${OUT_LOCAL}"
-MANIFEST="${OUT_LOCAL}/manifest.txt"; : > "${MANIFEST}"
-ES_FIERRO=1; VERDICTS=" "; EN_VUELO_MAX=6
-: > "${BANCO}/estado/1.acepta"
-cat > "${BANCO}/casa/1/naylamp/bin/naylampd" <<'FALSO'
-#!/bin/sh
-[ -e "${BANCO_ESTADO}/1.acepta" ] || exit 7
-exit 0
-FALSO
-chmod +x "${BANCO}/casa/1/naylamp/bin/naylampd"
-
-# Node 2 cannot arm its canary in this run, which is what a full disk or a cut
-# ssh gives. The stub refuses only the trip that adds to the file. The phase has
-# to note the node and go on.
-: > "${BANCO_ESTADO}/2.no-arma"
-
-# The helper that plays the cut. Its times are short, because the row looks at
-# the order and not at how long a machine takes to come back.
-(
-	sleep 3
-	for n in 1 2 3; do : > "${BANCO_ESTADO}/${n}.muerto"; done
-	sleep 2
-	for n in 1 2 3; do
-		printf 'dddd-eeee-ffff-000%s\n' "${n}" > "${BANCO_CASA}/${n}/proc/sys/kernel/random/boot_id"
-		head -c 4096 /dev/zero > "${BANCO_CASA}/${n}/naylamp/testigo-corte.bin" 2>/dev/null || true
-		rm -f -- "${BANCO_ESTADO}/${n}.muerto"
-	done
-) &
-AYUDANTE=$!
-# The call goes through phase_cut, so that the choice of the form for the hosts
-# is part of the row. Its output goes to a file and it runs in this shell. In a
-# command substitution the verdicts would stay in the subshell.
-set +e
-phase_cut > "${BANCO}/fasecorte.salida" 2>&1
-set -e
-SALIDA_CORTE="$(cat "${BANCO}/fasecorte.salida")"
-wait "${AYUDANTE}" 2>/dev/null || true
-# Node 2 can arm again. Row 25 needs it.
-rm -f -- "${BANCO_ESTADO}/2.no-arma"
-rm -f -- "${BANCO}/estado/1.acepta"
-printf 'healthy binary, the same on all three\n' > "${BANCO}/casa/1/naylamp/bin/naylampd"
-
-# 17ia looks at the phase waiting for the first acknowledgement, and not only at
-# the writer starting.
-fila 17ia "yes|yes|yes|yes|no" "$([[ ${SALIDA_CORTE} == *'starting the in-flight writer'* ]] && echo yes || echo no)|$([[ ${SALIDA_CORTE} == *'has at least one acknowledged write'* ]] && echo yes || echo no)|$([[ ${SALIDA_CORTE} == *'cutting the three hosts'* ]] && echo yes || echo no)|$([[ ${SALIDA_CORTE} == *'boot id after'* ]] && echo yes || echo no)|$([[ ${SALIDA_CORTE} == *'cutting nodes 1 and 2 with kill -9'* ]] && echo yes || echo no)" "phase_cut runs the form for the hosts: the writer starts, the phase waits for its first acknowledgement, cuts the three, and reads their new boot ids"
-# There is no `case` inside `$( )`, which bash 3.2 cannot read. 17ib asks for
-# pass and not for one of two answers, because in this run the writer does get
-# acknowledgements.
-roja 17ib "yes|pass" "$([[ ${SALIDA_CORTE} == *'in flight:'* ]] && echo yes || echo no)|$(verdict_of P2.cut.envuelo)" "and it counts what was in flight, and P2.cut.envuelo passes"
-
-# ---- 17ic: the time between arming and cutting ----
-#
-# It has to stay under VENTANA_MAX, so the writer starts before the hosts are
-# armed, the three are armed at the same time, and the phase waits for them. The
-# row compares the numbers of those lines inside the function. Its comments are
-# left out, because one of them could hold the same text.
-CUERPO_CORTE_F="$(awk '/^phase_cut_fierro\(\) \{/,/^\}$/' "${GATE_DIR}/p2.sh" | grep -v '^[[:space:]]*#')"
-roja 17ic "yes|yes|yes" "$(L_ESC=; _n=0; _t=${CUERPO_CORTE_F}$'\n'; while [[ -n ${_t} ]]; do _n=$((_n + 1)); [[ ${_t%%$'\n'*} == *'escritor_en_vuelo &'* ]] && { L_ESC=${_n}; break; }; _t=${_t#*$'\n'}; done; L_ARM=; _n=0; _t=${CUERPO_CORTE_F}$'\n'; while [[ -n ${_t} ]]; do _n=$((_n + 1)); [[ ${_t%%$'\n'*} == *'testigo_arma "$n"'* ]] && { L_ARM=${_n}; break; }; _t=${_t#*$'\n'}; done; [ -n "${L_ESC}" ] && [ -n "${L_ARM}" ] && [ "${L_ESC}" -lt "${L_ARM}" ] && echo yes || echo no)|$({ _k=; IFS=$'\n'; set -f; for _l in ${CUERPO_CORTE_F}; do _l=${_l#"${_l%%[![:space:]]*}"}; [[ ${_l} == '( if testigo_arma "$n";'*') &' ]] && { _k=1; break; }; done; unset IFS; set +f; [[ -n ${_k} ]]; } && echo yes || echo no)|$([[ ${CUERPO_CORTE_F} == *'wait ${pids_arma}'* ]] && echo yes || echo no)" "the writer starts before the hosts are armed, and the three are armed at the same time and waited for"
-
-# ---- 17id: one host that does not arm does not end the run ----
-#
-# It reads the output of 17ia. The host is named, the phase goes on to the cut,
-# and P2.cut.fired gets its verdict.
-roja 17id "yes|yes|fail" "$([[ ${SALIDA_CORTE} == *'node 2 would not arm its canary'* ]] && echo yes || echo no)|$([[ ${SALIDA_CORTE} == *'cutting the three hosts'* ]] && echo yes || echo no)|$(verdict_of P2.cut.fired)" "a host that cannot arm its canary is named, the cut goes on, and P2.cut.fired fails"
-
-# ---- 17ie: the same under set -e ----
-#
-# 17id cannot see whether set -e would end the phase, because it runs with
-# set -e off. So the lines that arm the hosts are taken from p2.sh, from the
-# one that declares pids_arma to its wait, and run in a script with `set
-# -euo pipefail` and a testigo_arma that always fails. The script has to
-# reach its last line.
-#
-# What is taken is checked first: it has to hold the line that the row looks for
-# and end where it should. If the lines had moved, the row would otherwise fail
-# for the wrong cause. It is read from a file and not through a pipe, because
-# under pipefail `grep -q` closes the pipe early and the status would say that
-# nothing was found.
-piece_ok() {	# piece_ok <file> <pattern>
-	grep -q '[^[:space:]]' "$1" && grep -q "$2" "$1"
-}
-range_ok() {	# range_ok <file> <pattern> <closing line>
-	piece_ok "$1" "$2" || return 1
-	[ "$(tail -n1 "$1" | sed 's/^[[:space:]]*//')" = "$3" ]
-}
-ARM_PIECE="$(printf '%s\n' "${CUERPO_CORTE_F}" | awk '/pids_arma=""/,/wait \$\{pids_arma\}/')"
-mkdir -p "${BANCO}/errexit-arm"
-printf '%s\n' "${ARM_PIECE}" > "${BANCO}/errexit-arm.piece"
-{
-	printf '%s\n' 'set -euo pipefail' 'NODE_IDS=(1 2 3)'
-	printf 'OUT_LOCAL=%s\n' "'${BANCO}/errexit-arm'"
-	printf '%s\n' 'testigo_arma() { return 1; }' 'fail() { :; }' 'arm_the_three() {'
-	printf '%s\n' "${ARM_PIECE}"
-	printf '%s\n' '}' 'arm_the_three' 'echo SURVIVED'
-} > "${BANCO}/errexit-arm.sh"
-roja 17ie "1|3|yes" "$(bash "${BANCO}/errexit-arm.sh" 2>/dev/null | grep -c SURVIVED)|$(ls -1 "${BANCO}/errexit-arm" 2>/dev/null | grep -c '^arma-rc-')|$(range_ok "${BANCO}/errexit-arm.piece" 'testigo_arma' 'wait ${pids_arma}' && echo yes || echo no)" "under set -e the phase goes on when testigo_arma fails, and the three statuses are written"
-
-# ---- 17if: what testigo_arma prints does not reach its status ----
-#
-# Each host writes a 0 or a 1 to a file, and the phase compares the whole file.
-# If the redirection covered the whole `if`, anything testigo_arma printed
-# would go into the file, and a host that armed well would count as one that
-# did not. Here testigo_arma prints a line, and the writer and the reader are
-# both taken from p2.sh.
-CHANNEL_PIECE="$(printf '%s\n' "${CUERPO_CORTE_F}" | awk '/pids_arma=""/,/wait \$\{pids_arma\}/')"
-READER_PATTERN='rc_arma="$(cat'
-printf '%s\n' "${CUERPO_CORTE_F}" > "${BANCO}/phase-cut-fierro.body"
-READER_LINE="$(grep -m1 "${READER_PATTERN}" "${BANCO}/phase-cut-fierro.body")"
-mkdir -p "${BANCO}/arming-channel"; rm -f -- "${BANCO}"/arming-channel/arma-rc-*
-printf '%s\n' "${CHANNEL_PIECE}" > "${BANCO}/arming-channel.piece"
-printf '%s\n' "${READER_LINE}" > "${BANCO}/arming-channel.reader"
-{
-	printf '%s\n' 'set -euo pipefail' 'NODE_IDS=(1 2 3)'
-	printf 'OUT_LOCAL=%s\n' "'${BANCO}/arming-channel'"
-	printf '%s\n' 'testigo_arma() { echo "arming the canary on node $1"; return 0; }' 'fail() { :; }' 'arm_the_three() {'
-	printf '%s\n' "${CHANNEL_PIECE}"
-	printf '%s\n' '}' 'arm_the_three' 'armed=0'
-	printf '%s\n' 'for n in "${NODE_IDS[@]}"; do'
-	printf '%s\n' "${READER_LINE}"
-	printf '%s\n' '	if [ "${rc_arma}" = 0 ]; then armed=$((armed + 1)); fi'
-	printf '%s\n' 'done'
-	printf '%s\n' 'echo "ARMED ${armed}"'
-} > "${BANCO}/arming-channel.sh"
-roja 17if "1|3|yes|yes" "$(bash "${BANCO}/arming-channel.sh" 2>/dev/null | grep -c '^ARMED 3$')|$(cat "${BANCO}"/arming-channel/arma-rc-* 2>/dev/null | awk 'END{print NR}')|$(range_ok "${BANCO}/arming-channel.piece" 'testigo_arma' 'wait ${pids_arma}' && echo yes || echo no)|$(piece_ok "${BANCO}/arming-channel.reader" "${READER_PATTERN}" && echo yes || echo no)" "what testigo_arma prints does not reach the file with its status"
-
-# ---- 17ja and 17jb: verify-log runs with -durable ----
-#
-# p2.sh calls it in phase_recover_lecturas and in phase_red_fierro. With
-# -durable it looks at what the copy holds on disk, and without it at what its
-# hard state calls committed. A replica that is cut just after an
-# acknowledgement has the entry on disk and does not know yet that it is
-# committed, so without the flag a correct one would read as one that lost it.
-#
-# Each row takes its loop from p2.sh and runs it with a stand-in for verify-log
-# that answers faithful only when it gets -durable. It counts what the loop
-# finds, how many of its three calls had the flag, and what the same loop finds
-# without it. The last column says that the loop was taken whole.
-DURABLE_DIR="${BANCO}/durable"
-rm -rf -- "${DURABLE_DIR}"
-mkdir -p "${DURABLE_DIR}"
-printf '%s\n' '#!/bin/sh' \
-	'# verify-log as a copy cut right after an ack answers it: the entry is on disk and' \
-	'# the hard state does not yet call it committed (stub of rows 17ja and 17jb)' \
-	'[ "$1" = verify-log ] || exit 2' \
-	'd=no' \
-	'for a in "$@"; do [ "${a}" = -durable ] && d=yes; done' \
-	'echo "durable=${d}" >> "${DURABLE_CALLS}"' \
-	'[ "${d}" = yes ] && exit 0' \
-	'echo "verify: NOT FAITHFUL instrument=committed (stub of rows 17ja and 17jb)"' \
-	'exit 1' > "${DURABLE_DIR}/naylampd"
-chmod +x "${DURABLE_DIR}/naylampd"
-# durable_piece <function> <first line of the piece> <file>: the lines of that
-# function in p2.sh, from the first one that holds the text to the `done` that
-# closes its loop.
-durable_piece() {
-	awk -v f="$1" '$0 == f "() {" {p = 1} p {print} p && $0 == "}" {exit}' "${GATE_DIR}/p2.sh" > "$3.body"
-	awk -v a="$2" 'index($0, a) {p = 1} p {print} p && $0 == "\tdone" {exit}' "$3.body" > "$3"
-}
-# durable_run <piece> <folder> <name of the count> <script>: writes a script
-# that runs the piece inside a function, with the stand-in as BIN, runs it, and
-# prints the count.
-durable_run() {
-	rm -rf -- "$2"
-	mkdir -p "$2/cold-node1" "$2/cold-node2" "$2/cold-node3"
-	{
-		printf '%s\n' 'set -euo pipefail' 'NODE_IDS=(1 2 3)' 'ES_FIERRO=1' 'DIM=3'
-		printf '%s\n' 'HOSTS=([1]=192.0.2.1 [2]=192.0.2.2 [3]=192.0.2.3)' 'SSH_OPTS=(-o BatchMode=yes)' 'NAYLAMP_GATE_USER=stub'
-		printf 'OUT_LOCAL=%s\n' "'$2'"
-		printf 'MANIFEST=%s\n' "'$2/manifest.txt'"
-		printf 'BIN=%s\n' "'${DURABLE_DIR}/naylampd'"
-		printf 'export DURABLE_CALLS=%s\n' "'$2/calls'"
-		printf '%s\n' 'fail() { :; }' 'note() { :; }' 'scp() { return 0; }' 'vec_for() { echo "[1 0 0]"; }'
-		printf '%s\n' 'peers_of() { echo "1=a,2=b,3=c"; }' 'mayoria_de() { echo 2; }'
-		printf '%s\n' 'echo "put 7 [1 0 0] confirmed" > "${MANIFEST}"' ': > "${DURABLE_CALLS}"'
-		printf '%s\n' 'the_loop() {' '	local perdidas=0 fieles=0'
-		cat "$1"
-		printf '%s\n' "	echo \"$3 \${$3}\"" '}' 'the_loop'
-	} > "$4"
-	bash "$4" > "$4.out" 2>&1
-	sed -n "s/^$3 //p" "$4.out"
-}
-durable_piece 'phase_recover_lecturas' 'local copia fieles=0 mayoria' "${DURABLE_DIR}/recover.piece"
-durable_piece 'phase_red_fierro' 'local ilegibles_perdida=0' "${DURABLE_DIR}/red.piece"
-DURABLE_TEXT="$(cat "${DURABLE_DIR}/recover.piece")"
-printf '%s\n' "${DURABLE_TEXT// -durable / }" > "${DURABLE_DIR}/recover-without.piece"
-DURABLE_TEXT="$(cat "${DURABLE_DIR}/red.piece")"
-printf '%s\n' "${DURABLE_TEXT// -durable / }" > "${DURABLE_DIR}/red-without.piece"
-roja 17ja "3|3|0|yes" "$(durable_run "${DURABLE_DIR}/recover.piece" "${DURABLE_DIR}/recover" fieles "${DURABLE_DIR}/recover.sh")|$(awk '$0 == "durable=yes" {n++} END {print n + 0}' "${DURABLE_DIR}/recover/calls" 2>/dev/null)|$(durable_run "${DURABLE_DIR}/recover-without.piece" "${DURABLE_DIR}/recover-without" fieles "${DURABLE_DIR}/recover-without.sh")|$(range_ok "${DURABLE_DIR}/recover.piece" 'verify-log' 'done' && echo yes || echo no)" "P2.recover.faithful calls verify-log with -durable on the three copies, and without it none would count"
-roja 17jb "0|3|3|yes" "$(durable_run "${DURABLE_DIR}/red.piece" "${DURABLE_DIR}/red" perdidas "${DURABLE_DIR}/red.sh")|$(awk '$0 == "durable=yes" {n++} END {print n + 0}' "${DURABLE_DIR}/red/calls" 2>/dev/null)|$(durable_run "${DURABLE_DIR}/red-without.piece" "${DURABLE_DIR}/red-without" perdidas "${DURABLE_DIR}/red-without.sh")|$(range_ok "${DURABLE_DIR}/red.piece" 'verify-log' 'done' && echo yes || echo no)" "P2.red.barrier calls it with -durable too, and without it the three would count as a loss"
-
-# The stub hosts go back to how they were, because row 18 reads their boot ids.
-for n in 1 2 3; do
-	printf 'aaaa-bbbb-cccc-000%s\n' "${n}" > "${BANCO}/casa/${n}/proc/sys/kernel/random/boot_id"
-	rm -f -- "${BANCO}/estado/${n}.muerto"
-done
-rm -f -- "${BANCO}/casa/1/naylamp/testigo-corte.bin" "${BANCO}/casa/2/naylamp/testigo-corte.bin" "${BANCO}/casa/3/naylamp/testigo-corte.bin"
-rm -rf -- "${OUT_LOCAL}"
-OUT_LOCAL="${GUARDA_OUT7}"; MANIFEST="${GUARDA_MAN7}"; ES_FIERRO="${GUARDA_FIERRO7}"
-VERDICTS="${GUARDA_V7}"; CHECK_FAILED="${GUARDA_CF7}"; EN_VUELO_MAX="${GUARDA_MAXV7}"
+# A stand-in answers as verify-log does for a replica that was cut just after an
+# acknowledgement: the entry is on its disk, and its hard state does not call it
+# committed yet. Only -durable finds it. verifica has to give that flag, the
+# manifest and the copy, and to return the status.
+GUARDA_BIN="${BIN}"; GUARDA_MAN8="${MANIFEST}"
+MANIFEST="${BANCO}/manifiesto-17j.txt"
+printf '%s\n' '#!/bin/sh' 'printf "%s " "$@"' 'echo' 'case " $* " in *" -durable "*) exit 0 ;; esac' 'exit 1' > "${BANCO}/verify-log-falso"
+chmod +x "${BANCO}/verify-log-falso"
+BIN="${BANCO}/verify-log-falso"
+rc=0; verifica 2 "${BANCO}/copia-17j" "${BANCO}/17j.txt" || rc=$?
+fila 17ja "0|yes" "${rc}|$([[ "$(cat "${BANCO}/17j.txt")" == "verify-log -id 2 "*" -dir ${BANCO}/copia-17j -manifest ${MANIFEST} "* ]] && echo yes || echo no)" "verifica asks for what the copy has on disk, and names the copy and the manifest"
+printf '%s\n' '#!/bin/sh' 'exit 1' > "${BANCO}/verify-log-falso"
+rc=0; verifica 2 "${BANCO}/copia-17j" "${BANCO}/17j.txt" || rc=$?
+roja 17jb "1" "${rc}" "and it returns what verify-log answers"
+BIN="${GUARDA_BIN}"; MANIFEST="${GUARDA_MAN8}"
 
 # ---- 18 to 21: the questions to a host, against the stub ----
 fila 18 "aaaa-bbbb-cccc-0002" "$(boot_id_de 2)" "boot_id_de reads the boot id"
@@ -1121,13 +912,13 @@ fila 21 "176" "$(sysrq_de 1)" "sysrq_de reads the value from the host"
 # ---- 22 to 25: the canary ----
 testigo_siembra 1 >/dev/null 2>&1
 fila 22 "${TESTIGO_SEMILLA}" "$(testigo_tamano 1)" "the canary is made with ${TESTIGO_SEMILLA} bytes"
-testigo_arma 1 >/dev/null 2>&1
+run_on 1 "$(testigo_cola)" >/dev/null 2>&1
 fila 23 "$(( TESTIGO_SEMILLA + TESTIGO_COLA ))" "$(testigo_tamano 1)" "and armed it has its tail on top"
 # A cut that takes the tail with it, played by cutting the file to
 # its first size.
 head -c "${TESTIGO_SEMILLA}" /dev/zero > "${BANCO}/casa/1/${TESTIGO_REMOTO}"
 fila 24 "${TESTIGO_SEMILLA}" "$(testigo_tamano 1)" "after a cut it is back to its first size"
-roja 25 "$(( TESTIGO_SEMILLA + TESTIGO_COLA ))" "$(testigo_siembra 2 >/dev/null 2>&1; testigo_arma 2 >/dev/null 2>&1; testigo_tamano 2)" "a canary with its tail means that nothing was cut"
+roja 25 "$(( TESTIGO_SEMILLA + TESTIGO_COLA ))" "$(testigo_siembra 2 >/dev/null 2>&1; run_on 2 "$(testigo_cola)" >/dev/null 2>&1; testigo_tamano 2)" "a canary with its tail means that nothing was cut"
 
 # ---- 26 to 31: the decisions of p2.sh, called by their names ----
 fila 26 "2" "$(mayoria_de 3)" "mayoria_de(3) is 2, as in engine/cluster/config.go"
@@ -1192,10 +983,11 @@ fila 36 "accepts" "$(corte_completo 3 3 && echo accepts || echo refuses)" "and c
 faithful_viejo() { [ "$1" -eq "$2" ]; }
 roja 37 "fails" "$(faithful_viejo 2 3 && echo passes || echo fails)" "mutant: asking for the three copies would fail a healthy fleet, because Raft answers with two"
 
-# 38 and 39: which binary runs, by content
-roja 38 "same" "$(identidad_confirmada deadbeef deadbeef && echo differs || echo same)" "identidad_confirmada does not take the same sum twice for two binaries"
-fila 39 "differs" "$(identidad_confirmada cafe1234 deadbeef && echo differs || echo same)" "and it tells two different sums apart"
-roja 39b "same" "$(identidad_confirmada "" deadbeef && echo differs || echo same)" "an empty sum does not count as a different one"
+# 38 and 39: which binary runs, by content. The three sums are the one that runs,
+# the one of the mutant and the one of the real build.
+fila 38 "yes" "$(identidad_confirmada cafe1234 cafe1234 deadbeef && echo yes || echo no)" "identidad_confirmada accepts the mutant"
+roja 39 "no|no|no" "$(identidad_confirmada deadbeef cafe1234 deadbeef && echo yes || echo no)|$(identidad_confirmada 0badf00d cafe1234 deadbeef && echo yes || echo no)|$(identidad_confirmada "" cafe1234 deadbeef && echo yes || echo no)" "and neither the real build, nor any other file, nor an empty answer"
+roja 39b "no" "$(identidad_confirmada cafe1234 cafe1234 cafe1234 && echo yes || echo no)" "a mutant that is the same file as the real build is not one"
 
 # 39c to 39g: testigo_veredicto and its five answers
 fila 39c "seco"         "$(testigo_veredicto 4096 4096 65536)"  "testigo_veredicto: the first size alone is a cut"
@@ -1209,21 +1001,10 @@ roja 39g "ilegible"     "$(testigo_veredicto "" 4096 65536)"    "an empty answer
 # On the hosts the client runs inside host 1, and its status comes back as the
 # last line of the output. The whole line is compared. Anywhere else in the
 # output, a text of the client could pass for it.
-cliente_estado() {
-	local salida="$1" ultima rc
-	ultima="$(printf '%s' "${salida}" | tail -1)"
-	rc=1
-	case "${ultima}" in
-		__RC__=0) rc=0 ;;
-		__RC__=[0-9]*) rc=1 ;;
-		*) rc=2 ;;
-	esac
-	printf '%s' "${rc}"
-}
-fila 42 "0" "$(cliente_estado "$(printf 'id=1 score=0.9\n__RC__=0\n')")" "the client exits 0"
-roja 43 "1" "$(cliente_estado "$(printf 'error\n__RC__=3\n')")" "the client exits with another status"
-roja 44 "1" "$(cliente_estado "$(printf 'id=1 texto __RC__=0 pegado\n__RC__=3\n')")" "its output holds __RC__=0 and its status is 3"
-roja 45 "2" "$(cliente_estado "$(printf 'a medias\n')")" "its output was cut and has no line with the status"
+fila 42 "0" "$(estado_del_cliente "$(printf 'id=1 score=0.9\n__RC__=0\n')")" "the client exits 0"
+roja 43 "1" "$(estado_del_cliente "$(printf 'error\n__RC__=3\n')")" "the client exits with another status"
+roja 44 "1" "$(estado_del_cliente "$(printf 'id=1 texto __RC__=0 pegado\n__RC__=3\n')")" "its output holds __RC__=0 and its status is 3"
+roja 45 "2" "$(estado_del_cliente "$(printf 'a medias\n')")" "its output was cut and has no line with the status"
 
 # ---- 46: committed() ----
 #
@@ -1232,6 +1013,24 @@ roja 45 "2" "$(cliente_estado "$(printf 'a medias\n')")" "its output was cut and
 # a new file: with none left to open, a write that was acknowledged would read
 # as one that was not. The third answer runs with a limit of three open files.
 roja 46 "yes|no|yes" "$(committed $'ok index=7\nexit=0' && echo yes || echo no)|$(committed $'exit=0\nexit=1' && echo yes || echo no)|$( (ulimit -n 3 && committed $'ok index=7\nexit=0') </dev/null 2>/dev/null && echo yes || echo no)" "committed() reads exit=0 only in the last line, and opens no file to do it"
+
+# ---- 47: replicas_vivas ----
+#
+# A function plays ps. Without -ww it cuts each line at the width of a terminal.
+CARPETA=/home/somebody/a/folder/whose/path/is/longer/than/the/width/of/a/terminal
+ps() {
+	local ancho=79 o
+	for o in "$@"; do [ "${o}" != -ww ] || ancho=500; done
+	cut -c "1-${ancho}" <<LISTA
+  101 ${CARPETA}/p2-naylampd node -id 1 -listen 127.0.0.1:19401
+  102 ${CARPETA}/naylampd-mutante node -id 2 -listen 127.0.0.1:19412
+  103 ${CARPETA}/naylampd node -id 3 -listen 127.0.0.1:9401
+  104 vi ${CARPETA}/p2-naylampd node
+  105 grep p2-naylampd node
+LISTA
+}
+roja 47 "101 102 " "$(replicas_vivas)" "replicas_vivas finds the nodes of a rehearsal by the path of their program, however long, and neither a real node nor whoever names them"
+unset -f ps
 
 # ---- 40 and 41: the mutant has a path of its own ----
 fila 40 "0" "$(printf '%s' "${MUT_REMOTO}" | grep -c '^naylamp/bin/naylampd$')" "the mutant does not go to naylamp/bin/naylampd"
@@ -1252,7 +1051,8 @@ if [ "${FILAS}" -eq 0 ]; then
 	exit 1
 fi
 echo "Not covered: this bench starts no machine and cuts none. It checks the"
-echo "decisions of the script, and a run on the hosts checks the rest."
+echo "functions of the script one by one. gate/p2-hosts-test.sh runs them together,"
+echo "and a run on the hosts cuts for real."
 echo "=============================================================================="
 [ "${FALLAS}" -eq 0 ] || exit 1
 exit 0

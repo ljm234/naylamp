@@ -107,23 +107,13 @@ jobs:
         working-directory: .
         run: ./gate/sello-test.sh
 
-      # Tests the path of gate/p2.sh that runs on real machines, and reaches
-      # none. Its fleet is a stand-in for ssh over the addresses reserved for
-      # documentation, which answers only with NAYLAMP_RED_ARM=1. It writes
-      # under gate/out, always removes the artifact it makes, and removes its
-      # working folder when every row is green.
-      #
-      # gate/p2-guard-test.sh is not run here: it starts three real
-      # nodes and takes minutes.
+      # Tests the functions of gate/p2.sh that only a run on the hosts uses, one
+      # by one, and reaches no host. It writes under gate/out, always removes the
+      # artifact it makes, and removes its working folder when every row is
+      # green. The job below runs the script whole.
       - name: P2 iron path guard
         working-directory: .
         run: ./gate/p2-iron-test.sh
-      # A row of the step above can call a function of gate/p2.sh by its name
-      # while nothing tests the place where the script calls it. This finds
-      # those calls and fails if one is not declared in it, with a reason.
-      - name: Call guard
-        working-directory: .
-        run: ./gate/sitio-test.sh
       # Tests gate/common.sh, and what the other gates do when a host answers
       # yes, answers no or does not answer. Its hosts are folders behind a stub
       # of ssh, under gate/out.
@@ -136,3 +126,29 @@ jobs:
       - name: Portability guard
         working-directory: .
         run: ./gate/entorno-test.sh
+
+  # The tests that run gate/p2.sh whole. Both start three real nodes many times
+  # and take some minutes, so they have a job of their own, beside the other one.
+  #
+  # p2-hosts-test.sh runs what needs three hosts. Its hosts are folders behind a
+  # stand-in for ssh, which can also cut their power and start them again.
+  # p2-guard-test.sh runs the rehearsal. In both, each row has one mistake, and
+  # the verdict that has to see it is the one that must fail.
+  whole-gates:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        test: [p2-hosts-test, p2-guard-test]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.work
+          cache: false
+      - name: ${{ matrix.test }}
+        run: ./gate/${{ matrix.test }}.sh

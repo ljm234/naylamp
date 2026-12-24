@@ -40,20 +40,22 @@ is seal, `sitio` is place, `cifras` are figures and `mutantes` are mutations.
 | `p1.sh` | after thousands of upserts and deletes the index has exactly the live ids, finds each one, and keeps its recall | five changes to the source, each of which has to fail its own check |
 | `p2.sh` | every acknowledged write is there after the three hosts lose power at once | a build that does not call fsync, which has to lose writes |
 
-`p2.sh` has run only as a rehearsal so far. What the gates print is not in the
+`p2.sh` has not run on real hosts yet. What the gates print is not in the
 repository.
 
-`common.sh`, `cert-margen.sh` and `entorno.sh` are loaded by the others. They
-have the hosts and the functions that ask them something, the time that a
-certificate must have left, and a check of the grep patterns of the script that
-loads it.
+Five files are loaded by the others. `common.sh` has the hosts and the functions
+that ask them something, `p2-common.sh` what `p2.sh` and `p2-preflight.sh` have
+to agree on, `cert-margen.sh` the time that a certificate must have left,
+`entorno.sh` a check of the grep patterns of the script that loads it, and
+`hosts-common.sh` the three folders that take the place of the hosts in the
+tests that run a gate whole.
 
 ## Running them on hosts
 
 Three Linux hosts on arm64 are needed, in one private network, with `ssh` open
 to this machine and TCP ports 9401 and 9490 open between them. The user needs
-`sudo` without a password. `tls.sh` also needs `tcpdump`, `openssl`, `nc`, `od`
-and `timeout` on the hosts.
+`sudo` without a password. On the hosts, `p2.sh` also needs `python3`, and
+`tls.sh` needs `tcpdump`, `openssl`, `nc`, `od` and `timeout`.
 
     export NAYLAMP_GATE_HOSTS=<public 1>,<public 2>,<public 3>
     export NAYLAMP_GATE_PRIVATE=<private 1>,<private 2>,<private 3>
@@ -108,16 +110,16 @@ for the key.
 | Script | What it tests | In CI |
 |---|---|---|
 | `common_red.sh` | how the gates read a host that answers yes, answers no or does not answer | yes |
-| `p2-iron-test.sh` | the part of `p2.sh` that runs on the hosts, with a stub in place of `ssh` | yes |
-| `sitio-test.sh` | that a call of `p2.sh` that the test above does not reach is declared, with its reason | yes |
+| `p2-hosts-test.sh` | whole sessions of `p2.sh` on three hosts that are folders of this machine, and what it says when a script or a host has a mistake | yes |
+| `p2-iron-test.sh` | the functions of `p2.sh` that only a run on the hosts uses, one by one | yes |
 | `sello-test.sh` | how `p1.sh` finishes its seal | yes |
 | `clean-guard-test.sh` | that `make clean` keeps what is sealed and what is still running | yes |
 | `cert-margen-test.sh` | that every script asks the certificates for the same time left | yes |
 | `entorno-test.sh` | that the scripts read the same on macOS and on Linux | yes |
 | `order-guard-test.sh` | that two tests of the engine fail when the steps of a write change places | yes |
 | `msg-guard-test.sh` | the three checks of a commit message | yes |
-| `p2-guard-test.sh` | whole rehearsals of `p2.sh`, each with one mistake | no, it runs three nodes many times |
-| `sello-mutantes-p2.sh` | `p2-iron-test.sh`, against one mistake at a time in `p2.sh` | no, it takes too long |
+| `p2-guard-test.sh` | whole rehearsals of `p2.sh`, each with one mistake | yes |
+| `sello-mutantes-p2.sh` | `p2-iron-test.sh`, against one mistake at a time in `p2.sh` | no, it finds each mistake by its text, so a good change of that line would make it fail |
 | `redrow-guard-test.sh` | that `p1.sh` tells an output that was cut short from a whole one | no, it reads the output of two iron runs |
 
 ## Commit messages

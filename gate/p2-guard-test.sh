@@ -21,8 +21,8 @@
 # have something to find.
 #
 # Not every row runs the script. Some are refused before anything is made, and
-# some only look at what is left behind. The end counts each kind and does not
-# print the total unless the kinds add up to the rows that ran.
+# some only look at what is left behind. The end counts each kind, and counts one
+# more failure when the kinds do not add up to the rows that ran.
 set -euo pipefail
 
 # The first line names the bench, which tells a saved run from a
@@ -221,9 +221,9 @@ PY
 prepara() {
 	local nombre="$1" copia="${SCRATCH}/$1.sh"
 	cp "${P2}" "${copia}"
-	# gate/p2.sh loads gate/cert-margen.sh from its own folder and refuses to
-	# run without it, so the copy needs both.
-	cp "${P2%/*}/cert-margen.sh" "${SCRATCH}/cert-margen.sh"
+	# gate/p2.sh loads two files from its own folder and refuses to run without
+	# them, so the copy needs the three.
+	cp "${P2%/*}/cert-margen.sh" "${P2%/*}/p2-common.sh" "${SCRATCH}/"
 	corta_workload "${copia}"
 	if [ -n "${2:-}" ]; then
 		if ! /usr/bin/python3 - "${copia}" "$2" "$3" <<'PY'
@@ -243,6 +243,17 @@ PY
 	printf '%s' "${copia}"
 }
 
+# nodos_vivos: how many of the nodes that a rehearsal starts are running, the ones
+# of the tree and the ones of the mutant. It goes by the folder of their program,
+# at the start of the command line. So it counts neither the nodes of another
+# test that runs at the same time, nor a process that only mentions them, such as
+# the shell that is looking.
+nodos_vivos() {
+	ps -ww -Ao args= | DEL_ARBOL="${REPO_DIR}/gate/out/" DEL_MUTANTE="${TMPDIR:-/tmp}/naylamp-p2-mut-" awk '
+		(index($0, ENVIRON["DEL_ARBOL"]) == 1 || index($0, ENVIRON["DEL_MUTANTE"]) == 1) && / node -id / { n++ }
+		END { print n + 0 }'
+}
+
 # sin_supervivientes asks what the verdict cannot say: whether something the
 # script started is still running after it ended. A run can end with the right
 # red verdict and leave three nodes listening.
@@ -251,13 +262,8 @@ sin_supervivientes() {
 	FILAS=$((FILAS + 1))
 	SUPERVIV=$((SUPERVIV + 1))
 	sleep 1
-	# Both fleets count, the one of the tree and the mutant one. The
-	# pattern is anchored to the start of the command line: a search for
-	# the words alone also finds any process that mentions them, such as
-	# the shell that is looking.
-	n=$(ps -Ao args= 2>/dev/null | grep -cE '^[^ ]*/(p2-naylampd|naylampd-mutante) node -id ' || true)
-	[ -z "${n}" ] && n=0
-	if [ "${n}" -eq 0 ]; then
+	n="$(nodos_vivos)" || n="an unknown number of"
+	if [ "${n}" = 0 ]; then
 		anota_fila OK
 		printf '%-26s %s\n' "${etiqueta}-no-survivors" "no node is left running ${glosa}   OK"
 	else
@@ -461,6 +467,34 @@ else
 	anota_fila FAILING; echo "F2-run-id                  FAILING: status ${rc}"; MAL=$((MAL + 1))
 fi
 
+# F3: a node that outlives its run is counted. Two processes take the command
+# lines of a node of each kind, with the paths that gate/p2.sh gives them, and a
+# third one the line of a node of gate/p2-hosts-test.sh, which is not of a
+# rehearsal.
+FILAS=$((FILAS + 1))
+rutas="$(NAYLAMP_P2_LOCAL=1 NAYLAMP_P2_SOURCE_ONLY=1 bash -c 'source "$1"; printf "%s\n" "${BIN}" "${MUTANTE}"' rutas "${P2}")"
+rutas="${rutas}
+${TMPDIR:-/tmp}/naylamp-hosts.other/nativo/naylampd-mutante"
+imitados=""
+while IFS= read -r ruta; do
+	# Without descriptor 9, or it would keep the lock of a bench that was killed.
+	bash -c 'exec -a "$1 node -id 1" sleep 60' imita "${ruta}" 9>&- &
+	imitados="${imitados} $!"
+done <<< "${rutas}"
+sleep 1
+con="$(nodos_vivos)" || con="an unknown number"
+# shellcheck disable=SC2086
+kill ${imitados} 2>/dev/null || true
+# shellcheck disable=SC2086
+wait ${imitados} 2>/dev/null || true
+sin="$(nodos_vivos)" || sin="an unknown number"
+if [ "${con}" = 2 ] && [ "${sin}" = 0 ]; then
+	anota_fila OK; echo "F3-survivors-seen          a node of the tree and one of the mutant are counted, and one of another test is not   OK"
+	NO_EMPIEZAN=$((NO_EMPIEZAN + 1))
+else
+	anota_fila FAILING; echo "F3-survivors-seen          FAILING: it counts ${con} with them and ${sin} without them, and it has to count 2 and 0"; MAL=$((MAL + 1))
+fi
+
 echo
 echo "--- rows that run a rehearsal ---"
 
@@ -470,8 +504,8 @@ fila control pass carry P2.workload.acked "${copia}" 0
 # The manifest stops getting the acknowledged writes. The oracle would be empty
 # and every later check would pass with nothing to look at.
 copia="$(prepara silent-manifest \
-	'		echo "put ${id} ${vec}" >> "${MANIFEST}"' \
-	'		: # mutation: the write is acknowledged and is not in the manifest')"
+	'			echo "$*" >> "${MANIFEST}"' \
+	'			: # mutation: the write is acknowledged and is not in the manifest')"
 fila silent-manifest fail carry P2.workload.acked "${copia}" 1
 
 # An acknowledged id that does not come back: an id nobody wrote is added to
@@ -490,7 +524,8 @@ copia="$(prepara phantom-in-the-manifest \
 fila phantom-in-the-manifest fail carry P2.recover.faithful "${copia}" 1
 
 # Hygiene stops killing. The mutation takes out both passes, the plain kill and
-# the `kill -9` that follows it: with one of them left, the row would pass.
+# the `kill -9` that follows it: either one alone still stops the nodes, and the
+# verdict would be pass.
 copia="$(prepara hygiene-that-kills-nothing \
 	'	for n in "${NODE_IDS[@]}"; do
 		if node_alive "$n"; then
@@ -523,8 +558,8 @@ fila rehearsal-taken-for-a-run fail carry P2.hygiene "${copia}" 1
 # One replica runs another binary. The mutation has a node run a copy with
 # another name, and the check of identity has to see it.
 copia="$(prepara another-binary \
-	'	local n="$1" dir="${FLEET}/node${n}"' \
-	'	local n="$1" dir="${FLEET}/node${n}"
+	'	local dir="${FLEET}/node${n}"' \
+	'	local dir="${FLEET}/node${n}"
 	if [ "${n}" = 3 ]; then cp "${BIN}" "${OUT_LOCAL}/another-naylampd"; local BIN="${OUT_LOCAL}/another-naylampd"; fi')"
 fila another-binary fail carry P2.pre.identity "${copia}" 1
 
@@ -543,11 +578,6 @@ copia="$(prepara stop-in-the-middle \
 	'	t0="$(no-such-command)"
 	for i in $(seq 1 3); do')"
 fila stop-in-the-middle none abort P2.workload.acked "${copia}" nonzero
-
-# The rows of phase_red, which are the red arm of the red arm. They use the
-# subcommand `red`, which runs that phase alone and takes some twenty seconds.
-
-# Rows for five verdicts that had none.
 
 # P2.build: the binary is not where the phase looks for it.
 copia="$(prepara build-with-no-binary \
@@ -574,8 +604,8 @@ fila nodes-not-restarted fail carry P2.recover.boots "${copia}" 1
 
 # P2.recover.elects: the query that shows there is a leader is no longer valid.
 copia="$(prepara query-that-is-not-valid \
-	'client_op -op search -vec "$(vec_for 1)" -k 3' \
-	'client_op -op search -vec "$(vec_for 1)" -k 0')"
+	'	if espera_consulta 3; then' \
+	'	if espera_consulta 0; then')"
 fila query-that-is-not-valid fail carry P2.recover.elects "${copia}" 1
 
 # P2.recover.idem: the second reading is made on another replica, so the two
@@ -585,6 +615,10 @@ copia="$(prepara digest-of-another-copy \
 	'h2="$("${BIN}" state-hash -id 2 -peers "$(peers_of 2)" -dir "${OUT_LOCAL}/cold-node2"')"
 fila digest-of-another-copy fail carry P2.recover.idem "${copia}" 1
 
+# The rows of phase_red use the subcommand `red`, which runs that phase alone and
+# takes some twenty seconds.
+#
+# P2.red.mutation: the mutant does not build.
 copia="$(prepara mutant-that-does-not-build \
 	'b = """	// red arm mutation: the AppendEntries barrier removed.' \
 	'b = """	this is not Go')"
@@ -729,8 +763,7 @@ barre_bancos_viejos() {
 		[ "${n}" -le "${CONSERVA}" ] && continue
 		case "${d}" in
 			"${base}"/naylamp-p2-guard-[0-9]*)
-				rm -rf -- "${d}"
-				retirados=$((retirados + 1))
+				rm -rf -- "${d}" && retirados=$((retirados + 1))
 				;;
 			*)
 				echo "guard: not removing ${d}: this script did not make it" >&2
