@@ -116,6 +116,6 @@ func stateHashOf(dir string, id cluster.NodeID, cfg cluster.Config, dim int) (st
 	}
 
 	sum := node.StateHash()
-	return fmt.Sprintf("state-hash: OK dir=%s replica=%d digest=%s committed_commands=%d; equal digests across replicas CATCH a divergence that survived to the final state, they do NOT prove state machine safety, and a digest read from a cold copy attests that the durable logs replay to equal state, not what a replica applied while running",
+	return fmt.Sprintf("state-hash: OK dir=%s replica=%d digest=%s committed_commands=%d; equal digests across replicas catch a divergence that survived to the final state, they do not prove state machine safety, and a digest read from a cold copy attests that the durable logs replay to equal state, not what a replica applied while running",
 		dir, id, hex.EncodeToString(sum[:]), len(cmds)), true
 }

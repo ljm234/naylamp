@@ -66,9 +66,10 @@ func (idx *Index) queryDistance(query []float32, queryNorm float32, n *node) flo
 // layer. It is the core navigation step: from each candidate it walks to
 // neighbors that get closer, keeping the best ef results.
 //
-// Distances use cached node norms (and a query norm computed once here) via the
-// cosine fast path when available, removing repeated norm computation from this
-// hot loop. The visited set and both heaps are pre-sized from ef.
+// Distances use the cached norm of each node and the norm of the query, which
+// the caller computes once, via the cosine fast path when available. That keeps
+// the computation of norms out of this hot loop. The visited set and both heaps
+// are pre-sized from ef.
 func (idx *Index) searchLayer(query []float32, queryNorm float32, entryPoints []uint64, ef, layer int) []candidate {
 	visited := make(map[uint64]struct{}, ef*8)
 

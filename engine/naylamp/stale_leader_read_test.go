@@ -33,9 +33,10 @@ import (
 // ends it with StatusNotLeader. A node that read its local state would
 // answer StatusOK at once.
 //
-// The seeded sweep does not reach this case, because it sends no reads to
-// a shard with a fault. That is right there, and it is why this scenario
-// has a driver of its own.
+// The seeded sweep does not judge this case. Its client searches while faults
+// are active, but the read whose answer it checks, the probe for
+// read-your-writes, skips a shard with a fault. That is right there, and it is
+// why this scenario has a driver of its own.
 //
 // The main assertion is that something does not happen, so the test also
 // shows that the read path works. The majority goes on committing while the

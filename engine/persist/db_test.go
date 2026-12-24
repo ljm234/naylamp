@@ -8,8 +8,7 @@ import (
 	"naylamp/engine/vector"
 )
 
-// insertRandom inserts n deterministic random vectors into the db and returns
-// the queries and the db's answers, for later comparison after recovery.
+// insertRandom inserts n deterministic random vectors into the db.
 func insertRandom(t *testing.T, db *DB, n, dim int, seed uint64) {
 	t.Helper()
 	rng := rand.New(rand.NewPCG(seed, 0)) //nolint:gosec // deterministic RNG for reproducible test data, not security

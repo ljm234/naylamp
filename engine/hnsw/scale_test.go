@@ -11,11 +11,10 @@ import (
 )
 
 // TestHNSW_BuildScale builds a large index and records build time, memory,
-// query latency, and an estimated recall. Progress is written to a result file
-// every 50k inserts, so an unattended (overnight) run leaves readable partial
-// results even if it is interrupted or runs out of memory. Exact recall is
-// infeasible at this size, so recall is estimated against a sampled subset and
-// labeled as an estimate.
+// query latency and recall. Progress is written to a result file every 50k
+// inserts, so an unattended (overnight) run leaves readable partial results even
+// if it is interrupted or runs out of memory. The recall is exact: for a few
+// queries, the whole corpus is searched by brute force.
 //
 // Run explicitly, e.g.:
 //
@@ -115,9 +114,9 @@ func TestHNSW_BuildScale(t *testing.T) {
 	// the k closest as ground truth, then measure the overlap with the index
 	// result. At n=1.5M and dim=64 this costs on the order of a second per
 	// query, so a fixed set of queries keeps it cheap while giving a true,
-	// unbiased measurement. The earlier sampled estimator compared against
-	// the top k of a one-in-fifteen sample, which cannot measure index
-	// quality: a perfect index would score about 0.067 against it.
+	// unbiased measurement. A sample of the corpus would not do as ground
+	// truth: against the top k of one vector in fifteen, a perfect index would
+	// score about 0.067.
 	const recallQueries = 50
 	var hitSum float64
 	for q := 0; q < recallQueries; q++ {

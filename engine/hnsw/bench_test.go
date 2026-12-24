@@ -78,14 +78,14 @@ func measureRecall(t *testing.T, store *vector.Store, idx *Index, dim, k, nQuery
 // quality of the index, not just that it works on toy inputs.
 //
 // This case is not -short skipped, on purpose: it is the only recall floor
-// above toy size that CI executes. Measured under the race detector, which is
-// what CI runs, it costs 20.6s against a CI run of roughly six minutes.
+// above toy size in the step of CI that runs every test under the race detector.
+// It costs 20.6s there. The floor at n=50000 has a step of its own.
 //
-// It is worth that because the other CI-live floor is nearly blind. At n=500,
+// It is worth that because the other floor of that step is nearly blind. At n=500,
 // in hnsw_test.go, the 0.95 floor holds until efSearch drops under about 20, a
 // fifteenfold collapse from the default of 300: ef=18 measures 0.945 and fails,
 // ef=20 measures 0.950 and passes. At n=5000 the same floor trips at ef=30 with
-// 0.878, which the previous 0.85 threshold accepted.
+// 0.878.
 func TestHNSW_RecallAtScale(t *testing.T) {
 	const (
 		n      = 5000

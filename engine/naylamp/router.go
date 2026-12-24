@@ -131,14 +131,13 @@ type RouteResult struct {
 	Exhausted bool
 }
 
-// RouterOptions tunes a coordinator's retry behavior. Its zero value is the
-// historical coordinator: no target rotation on timeout and the default
-// retransmit budget. RotateOnTimeout turns on the timeout-driven target rotation
-// and the redirect-hint suppression that pair with the core's service-health
-// signal; the two are one feature and must be enabled together, since rotating
-// without the signal reopens the mute-leader hint bounce and the signal without
-// rotating deadlocks the recovery. The tuning fields fall back to their defaults
-// when left zero.
+// RouterOptions tunes a coordinator's retry behavior. Its zero value means no
+// target rotation on timeout and the default retransmit budget. RotateOnTimeout
+// turns on the timeout-driven target rotation and the redirect-hint suppression
+// that pair with the core's service-health signal; the two are one feature and
+// must be enabled together, since rotating without the signal reopens the
+// mute-leader hint bounce and the signal without rotating deadlocks the recovery.
+// The tuning fields fall back to their defaults when left zero.
 type RouterOptions struct {
 	RotateOnTimeout bool
 	// RotateAfterTimeouts is how many consecutive timeouts against one target the
@@ -171,17 +170,17 @@ const (
 	defaultProbeTicks          cluster.Tick = 10
 )
 
-// NewRouter builds a write coordinator over a shard map with the default options
-// (no timeout rotation), byte-for-byte the historical coordinator.
+// NewRouter builds a write coordinator over a shard map with the default options,
+// without timeout rotation.
 func NewRouter(id cluster.NodeID, m cluster.ShardMap) (*Router, error) {
 	return NewRouterWithOptions(id, m, RouterOptions{})
 }
 
 // NewRouterWithOptions builds a coordinator with explicit retry options. The map
 // is validated, and the router's own id may be neither the reserved zero nor a
-// member of any group: a router that shared an id with a replica would hand that
-// replica's consensus traffic to the router and hand a Node the client responses
-// it declares fatal.
+// member of any group: a router that shared an id with a replica would receive
+// the consensus traffic of that replica, and the replica the answers meant for
+// the router, which it drops.
 func NewRouterWithOptions(id cluster.NodeID, m cluster.ShardMap, opts RouterOptions) (*Router, error) {
 	if err := m.Validate(); err != nil {
 		return nil, err
@@ -263,9 +262,8 @@ func (r *Router) Search(query []float32, k int) (uint64, [][]byte, error) {
 		o.legs[i] = searchLeg{shard: i, targetIdx: 0, attemptsLeft: 3 * len(r.shards.Groups[i].Nodes)}
 	}
 	r.searchOps[opID] = o
-	// The only function that emits more than one frame, and in a fixed order:
-	// the first attempt of every leg, shard 0 to K-1, so a seeded run replays
-	// the fan-out identically.
+	// The first attempt of every leg goes out in a fixed order, shard 0 to K-1,
+	// so a seeded run replays the fan-out identically.
 	var out [][]byte
 	for i := range o.legs {
 		frames, err := r.emitLegAttempt(opID, o, i)
@@ -280,7 +278,7 @@ func (r *Router) Search(query []float32, k int) (uint64, [][]byte, error) {
 // begin registers a write operation and emits its first attempt at target index
 // zero, the deterministic starting point. The retry budget is three full passes
 // over the shard's group: enough to ride out the churn of one election without
-// permitting an infinite loop, and the bound is the promise the roadmap makes.
+// permitting an infinite loop.
 func (r *Router) begin(op ClientOp, id uint64, vec []float32) (uint64, [][]byte, error) {
 	shard := r.shards.ShardFor(id)
 	group := r.shards.Groups[shard].Nodes
@@ -393,12 +391,9 @@ func (r *Router) Tick(now cluster.Tick) ([][]byte, error) {
 	}
 	sort.Slice(due, func(i, j int) bool { return due[i] < due[j] })
 	for _, reqID := range due {
-		ref, ok := r.pending[reqID]
-		if !ok {
-			// A retransmit earlier in this same tick already retired the op and
-			// swept this leg's entry: nothing is left to resend.
-			continue
-		}
+		// Every one is still pending: resending an attempt adds entries to the
+		// map and removes only its own.
+		ref := r.pending[reqID]
 		// Consume the timed-out attempt before re-emitting, exactly as the
 		// response path deletes the old request id before emitAttempt hands out a
 		// fresh one. A late reply for this id now lands on the stale path.
@@ -493,9 +488,8 @@ func (r *Router) probeHeld(now cluster.Tick) ([][]byte, error) {
 // nextLiveTarget returns the next target index after from, skipping a target
 // under an active suppression cooldown. With nothing suppressed, which is always
 // the case while rotation is off and also once a cooldown elapses, it is a plain
-// round-robin step, byte-for-byte the old hintless rotation. If every member is
-// the suppressed one it steps anyway, so an operation never deadlocks on an empty
-// choice.
+// round-robin step. If every member is the suppressed one it steps anyway, so an
+// operation never deadlocks on an empty choice.
 func nextLiveTarget(group []cluster.NodeAddr, from int, rot *rotState, now cluster.Tick) int {
 	n := len(group)
 	suppressed := rot.suppressedTarget != cluster.None && now < rot.suppressUntil

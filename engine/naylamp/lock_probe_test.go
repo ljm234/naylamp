@@ -125,7 +125,7 @@ func TestHost_NeverSendsWhileHoldingItsLock(t *testing.T) {
 // as Host does, so the same io-under-lock seam exists in its send path. One
 // probed RouterHost drives a healthy single-shard cluster through a full
 // write: issue, redirect or ack in deliver, retransmit in Tick. Every one of
-// those paths crosses the router's sendAll; the violation count must be zero.
+// those paths sends through sendRouted; the violation count must be zero.
 func TestRouterHost_NeverSendsWhileHoldingItsLock(t *testing.T) {
 	shard := []cluster.NodeID{1, 2, 3}
 	cfg := cluster.Config{Nodes: []cluster.NodeAddr{{ID: 1}, {ID: 2}, {ID: 3}}}

@@ -140,8 +140,8 @@ func TestDisk_LoseSuffixNeverEatsSyncedBytes(t *testing.T) {
 
 // TestDisk_CrashVisitsFilesInSortedOrder is the guard for the sort in Crash.
 // The policy records the order it is called in, and the assertion is that
-// order. Comparing the bytes of two runs would not do: with few files, two
-// iterations of a map can coincide, and a Crash with no sort would pass.
+// order. Comparing the bytes of two runs would not do: without the sort both
+// would follow the order in which the files were opened, and agree.
 func TestDisk_CrashVisitsFilesInSortedOrder(t *testing.T) {
 	dir := t.TempDir()
 	d := NewDisk(SyncFsync)
@@ -178,8 +178,8 @@ func TestDisk_CrashVisitsFilesInSortedOrder(t *testing.T) {
 }
 
 // TestDisk_SameSeedSameCuts is the end-to-end half: one seed, one set of bytes,
-// every time. The sort is what makes it hold, and the guard for the sort itself
-// is the test above.
+// every time. Both runs open their files in the same order, so the guard for the
+// sort is the test above and not this one.
 func TestDisk_SameSeedSameCuts(t *testing.T) {
 	run := func(seed uint64) []string {
 		dir := t.TempDir()

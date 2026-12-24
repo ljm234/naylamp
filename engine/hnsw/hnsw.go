@@ -50,8 +50,8 @@ func DefaultParams() Params {
 	}
 }
 
-// Index is an HNSW graph: the full "album" of nodes plus the bookkeeping
-// needed to navigate it. It stores graph structure (who links to whom); the
+// Index is an HNSW graph: all of its nodes plus the bookkeeping needed to
+// navigate it. It stores graph structure (who links to whom); the
 // actual vector data lives in the vector.Store, which the index queries
 // through the provided metric. An RWMutex guards the graph so reads can run
 // in parallel while writes (insertions) are exclusive.

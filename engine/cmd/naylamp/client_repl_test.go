@@ -8,8 +8,8 @@ import (
 	"testing"
 )
 
-// newStdin swaps os.Stdin for a file holding exactly the given bytes and returns
-// a function that puts it back. The file is created rather than opened, so the
+// newStdin swaps os.Stdin for a file holding exactly the given bytes, and puts it
+// back when the test ends. The file is created rather than opened, so the
 // test hands the scanner a descriptor it made itself and no path is ever read
 // from a variable, which is what gosec's G304 is about.
 func newStdin(t *testing.T, input string) {

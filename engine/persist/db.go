@@ -38,8 +38,9 @@ func Open(dir string, metric vector.MetricFunc, policy FsyncPolicy, seed uint64)
 // compaction policy), Open takes a fresh snapshot and truncates the WAL before
 // returning, so the next startup loads the snapshot instead of replaying the
 // whole WAL again. A slow recovery from a large WAL therefore happens at most
-// once. The metric must match the data on disk; seed is used only when there is
-// no prior snapshot to restore.
+// once. The metric must match the data on disk. seed feeds the generator that
+// gives each node of the index its layer, for the records that are replayed and
+// for every later upsert.
 func OpenWithPolicy(dir string, metric vector.MetricFunc, policy FsyncPolicy, seed uint64, compaction CompactionPolicy) (*DB, error) {
 	return openWith(dir, metric, policy, seed, compaction, openerFor(policy))
 }

@@ -100,8 +100,9 @@ var fullSyncs atomic.Uint64
 // FullSync. It never decreases and it is not reset.
 func FullSyncCount() uint64 { return fullSyncs.Load() }
 
-// OSOpener opens a real file whose Sync is fsync(2). This is what every
-// production caller uses, and it returns the *os.File unwrapped.
+// OSOpener opens a real file whose Sync is fsync(2), and returns the *os.File
+// unwrapped. It is what production callers use, except for a WAL that was asked
+// for the stronger barrier, which gets its files from OSOpenerMode.
 func OSOpener(path string, flag int, perm os.FileMode) (File, error) {
 	f, err := os.OpenFile(path, flag, perm) //nolint:gosec // path is built from a caller-provided data dir, not untrusted input
 	if err != nil {

@@ -246,9 +246,9 @@ func TestCompareIDSets_MessageDoesNotDependOnArgumentOrder(t *testing.T) {
 	}
 }
 
-// TestCompareIDSets_LongMismatchIsCappedButCounted checks that a mismatch of
-// thousands stays readable and that the cap hides no information: the counts are
-// exact and the message says how many ids it left out.
+// TestCompareIDSets_LongMismatchIsCappedButCounted checks that a long mismatch
+// stays readable and that the cap hides no information: the counts are exact and
+// the message says how many ids it left out.
 func TestCompareIDSets_LongMismatchIsCappedButCounted(t *testing.T) {
 	var index []uint64
 	for id := uint64(1); id <= 25; id++ {

@@ -65,7 +65,7 @@ type clusterSeedOutcome struct {
 func runClusterSeed(t *testing.T, seed uint64) clusterSeedOutcome {
 	t.Helper()
 
-	// G2: one deterministic model per seed. The fabric's fault profile is
+	// One deterministic model per seed. The fabric's fault profile is
 	// derived from the seed within modest ranges. Latency jitters between 1 and
 	// 6 ticks so deliveries reorder; drop and dup stay low, 2% to 5%, on
 	// purpose: a consensus cluster only makes progress when most messages land,
@@ -251,7 +251,7 @@ func runClusterSeed(t *testing.T, seed uint64) clusterSeedOutcome {
 	// exercises the same fault history with the probe on or off.
 	readGen := testRNG(seed ^ 0x5EAD5EAD5EAD5EAD)
 
-	// G3: first bring both shards to an initial leader, then run the bounded
+	// First bring both shards to an initial leader, then run the bounded
 	// chaos loop. Each round advances once, then with the higher probability
 	// runs one client op, then with the lower probability injects one fault.
 	const initBudget = 600
@@ -451,7 +451,7 @@ func runClusterSeed(t *testing.T, seed uint64) clusterSeedOutcome {
 		}
 	}
 
-	// G4: quiesce. Restart any crashed node and heal every partition, then drive
+	// Quiesce. Restart any crashed node and heal every partition, then drive
 	// each shard to convergence within a bounded budget. A shard that will not
 	// reconverge is the liveness failure and stops the seed.
 	if downNode != cluster.None {
@@ -515,9 +515,9 @@ func runClusterSeed(t *testing.T, seed uint64) clusterSeedOutcome {
 	// (3) Scatter-gather. A final search against the RouterHost matches the
 	// brute-force top-k over the whole oracle: exact ids in order, distances
 	// within 1e-6. The pairwise separation is self-checked first, three orders of
-	// magnitude above the value tolerance (the 5b soundness check), so the order
-	// is unambiguous by construction; a live set that fails to separate is a
-	// vector-generation bug, never a reason to relax the tolerance.
+	// magnitude above the value tolerance, so the order is unambiguous by
+	// construction; a live set that fails to separate is a vector-generation bug,
+	// never a reason to relax the tolerance.
 	liveIDs := make([]uint64, 0, len(oracle))
 	for id := range oracle {
 		liveIDs = append(liveIDs, id)
@@ -875,8 +875,8 @@ func TestClusterDST_SilentTargetRecoversByProtocol(t *testing.T) {
 	}
 
 	// Long enough for at least one retransmission, and well under the limit of
-	// 3*len(group) = 9 attempts. Each one goes to the same leader, because
-	// emitAttempt changes the target only on a NotLeader answer, and none
+	// 3*len(group) = 9 attempts. Each one goes to the same leader, because the
+	// router changes the target of a write only on a NotLeader answer, and none
 	// arrives from a muted leader. So the operation cannot resolve while the
 	// mute holds, which is what the check below asserts.
 	const muteWindow = int(retransmitTimeout)*2 + 20
@@ -924,9 +924,10 @@ func TestClusterDST_SilentTargetRecoversByProtocol(t *testing.T) {
 // shard is a complete record of its final state. It reads the log through
 // Node.CommittedCommands, which only reads. It runs a small two-shard cluster
 // of real nodes with crashes until it converges, replays the committed commands
-// of every replica in index order, and asserts three things: every committed id
-// is one the schedule wrote, every id maps to the shard whose log holds it, and
-// the replay gives the live set of the oracle for that shard.
+// of every replica in index order, and asserts four things: (1) every committed
+// id is one the schedule wrote, (2) every id maps to the shard whose log holds
+// it, (3) the replay gives the live set of the oracle for that shard, and (4) the
+// index of each replica serves exactly what its log replays.
 //
 // It has a harness of its own, the deterministic pump of the router tests over
 // nodes without SimNet, so it does not change the numbers of the sweep.
@@ -934,8 +935,8 @@ func TestClusterDST_SilentTargetRecoversByProtocol(t *testing.T) {
 // It does not claim that an operation is in the log exactly once. A log
 // entry does not carry the id of the request (see command.go), so a write
 // that is repeated or sent again commits a duplicate, and a replay
-// overwrites it. The schedule repeats ids on purpose. The duplicates are
-// counted and are not a violation.
+// overwrites it. The schedule repeats ids on purpose, and a duplicate is not a
+// violation.
 func TestClusterDST_CommittedLogIsFaithful(t *testing.T) {
 	// The number of seeds has a variable of its own, NAYLAMP_FAITHFUL_SEEDS, so
 	// that this test and the sweep can be scaled apart: each one takes minutes
@@ -1117,7 +1118,7 @@ func checkFaithfulSeed(t *testing.T, seed uint64) {
 			}
 			replay := map[uint64][]float32{}
 			for _, c := range cmds {
-				// (3) Correct sharding: the log of shard sh holds only ids that map there.
+				// (2) Correct sharding: the log of shard sh holds only ids that map there.
 				if sm.ShardFor(c.ID) != sh {
 					t.Fatalf("seed %d: shard %d node %d committed id %d that maps to shard %d", seed, sh, id, c.ID, sm.ShardFor(c.ID))
 				}
@@ -1134,7 +1135,7 @@ func checkFaithfulSeed(t *testing.T, seed uint64) {
 					t.Fatalf("seed %d: shard %d node %d committed an unknown op %d", seed, sh, id, c.Op)
 				}
 			}
-			// (2) and (4): the replay reproduces exactly the oracle's live set for
+			// (3) The replay reproduces exactly the oracle's live set for
 			// this shard, on every replica. Duplicate upserts collapsed to one live
 			// value along the way, which is the idempotency the checker relies on.
 			if len(replay) != len(want) {
@@ -1150,7 +1151,7 @@ func checkFaithfulSeed(t *testing.T, seed uint64) {
 				}
 			}
 
-			// The replay has to equal what the index of this replica serves. It
+			// (4) The replay has to equal what the index of this replica serves. It
 			// is checked on every replica, each one against its own log. A
 			// search with k above the number of live ids returns all of them.
 			got, gerr := nodes[id].Search(enumQuery, clusterIDRange)

@@ -114,7 +114,7 @@ func runClient(args []string) {
 		log.Fatalf("load tls material: %v", err)
 	}
 
-	// (i) The client transport is created once with the trampoline as its
+	// The client transport is created once with the trampoline as its
 	// handler, so the listener and the outbound links the nodes cache toward it
 	// outlive every view rotation.
 	swap := &handlerSwap{}
@@ -124,7 +124,7 @@ func runClient(args []string) {
 	}
 	defer func() { _ = tr.Close() }()
 
-	// (iii) Register every node of every shard once on the shared transport.
+	// Register every node of every shard once on the shared transport.
 	for _, g := range parsed {
 		for _, na := range g {
 			tr.AddPeer(na.id, na.addr)

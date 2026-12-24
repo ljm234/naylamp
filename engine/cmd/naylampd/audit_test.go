@@ -45,7 +45,7 @@ func verifyWith(t *testing.T, manifestLines []string, cmds [][]byte) (bool, stri
 	return ok, strings.Join(reasons, "\n")
 }
 
-// --- P1 red arm: an acknowledged write that is missing ---
+// --- verify-log, red: an acknowledged write that is missing ---
 
 func TestVerifyLog_RedWhenAConfirmedWriteIsMissing(t *testing.T) {
 	ok, out := verifyWith(t,
@@ -60,7 +60,7 @@ func TestVerifyLog_RedWhenAConfirmedWriteIsMissing(t *testing.T) {
 	}
 }
 
-// --- P1 red arm: a phantom id nobody ever emitted ---
+// --- verify-log, red: a phantom id nobody ever emitted ---
 
 func TestVerifyLog_RedWhenAnIDWasNeverEmitted(t *testing.T) {
 	ok, out := verifyWith(t,
@@ -78,7 +78,7 @@ func TestVerifyLog_RedWhenAnIDWasNeverEmitted(t *testing.T) {
 	}
 }
 
-// --- P1 green control: an uncertain operation that did not land ---
+// --- verify-log, green control: an uncertain operation that did not land ---
 
 func TestVerifyLog_GreenWhenAnUncertainWriteIsAbsent(t *testing.T) {
 	ok, out := verifyWith(t,
@@ -93,7 +93,7 @@ func TestVerifyLog_GreenWhenAnUncertainWriteIsAbsent(t *testing.T) {
 	}
 }
 
-// --- P1 green control: an uncertain operation that did land ---
+// --- verify-log, green control: an uncertain operation that did land ---
 //
 // The client timed out under a partition while the write committed anyway.
 
@@ -191,7 +191,7 @@ func TestVerifyLog_ManifestWithoutStandingsReadsAsAllConfirmed(t *testing.T) {
 }
 
 // TestVerifyLog_TheExistingGateWorkloadIsUnaffected runs the manifest that
-// gate/omnibus.sh writes, line for line as its manifest_put and manifest_del
+// gate/faithlog.sh writes, line for line as its manifest_put and manifest_del
 // emit it, through the parser and the checker. The clean log must pass and each
 // defect must be caught.
 func TestVerifyLog_TheExistingGateWorkloadIsUnaffected(t *testing.T) {
@@ -209,7 +209,8 @@ func TestVerifyLog_TheExistingGateWorkloadIsUnaffected(t *testing.T) {
 		t.Fatalf("the gate's own workload must still verify faithful:\n%s", out)
 	}
 
-	// The three defects that gate/omnibus.sh injects must be caught, by name.
+	// Three defects must be caught, each by its name: an id that nobody wrote, an
+	// acknowledged one that is missing, and one with another value.
 	for _, tc := range []struct {
 		name string
 		log  [][]byte
@@ -261,7 +262,7 @@ func TestReadManifest_RejectsMalformedLinesWithoutPanicking(t *testing.T) {
 	}
 }
 
-// --- P2 red arm: two digests that differ ---
+// --- state-hash, red: two digests that differ ---
 
 func TestStateHash_RedWhenTwoReplicasHoldDifferentData(t *testing.T) {
 	cfg, err := configForReplicas([]cluster.NodeID{1, 2, 3}, "")
@@ -307,7 +308,7 @@ func TestStateHash_GreenWhenTwoReplicasHoldTheSameData(t *testing.T) {
 	if digestOf(t, lineA) != digestOf(t, lineB) {
 		t.Fatalf("replicas holding the same data must agree:\n%s\n%s", lineA, lineB)
 	}
-	if !strings.Contains(lineA, "do NOT prove state machine safety") {
+	if !strings.Contains(lineA, "do not prove state machine safety") {
 		t.Fatalf("the line must carry the scope of the claim, got:\n%s", lineA)
 	}
 }
@@ -350,7 +351,7 @@ func digestOf(t *testing.T, line string) string {
 	return ""
 }
 
-// --- P3 red arm: a disagreement inside the shared prefix ---
+// --- compare-logs, red: a disagreement inside the shared prefix ---
 
 func TestCompareLogs_RedWhenReplicasDisagreeInsideTheSharedPrefix(t *testing.T) {
 	cfg, err := configForReplicas([]cluster.NodeID{1, 2}, "")
@@ -525,7 +526,7 @@ func TestAuditToolsRefuseAPathThatDoesNotExist(t *testing.T) {
 	}
 }
 
-// --- P3 green control: a lagging follower is not a disagreement ---
+// --- compare-logs, green control: a lagging follower is not a disagreement ---
 
 func TestCompareLogs_GreenWhenAFollowerIsBehind(t *testing.T) {
 	cfg, err := configForReplicas([]cluster.NodeID{1, 2, 3}, "")

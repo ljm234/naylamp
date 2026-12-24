@@ -48,16 +48,15 @@ type NodeOptions struct {
 	// ServiceHealth turns on the self-declared client-reach signal in the core:
 	// this node stamps a bit on its MsgAppResp when it framed a client answer this
 	// window, and as a leader it steps down when a peer is reaching clients while
-	// it is not. Its zero value is off, byte-for-byte the historical behavior. It
-	// is only sound paired with the client router's timeout rotation (see the
-	// router's RotateOnTimeout), so the two are enabled together or not at all.
+	// it is not. Its zero value is off. It is only sound paired with the client
+	// router's timeout rotation (see the router's RotateOnTimeout), so the two are
+	// enabled together or not at all.
 	ServiceHealth bool
 	// ServiceHealthWindows overrides the reach signal's hysteresis window count
 	// for tuning under simulation; its zero value uses the core default.
 	ServiceHealthWindows int
 	// Opener is where this node's durable files come from. Its zero value is
-	// nil, which means the ordinary one, so leaving it alone is byte-for-byte
-	// the historical behavior.
+	// nil, which means the ordinary one.
 	//
 	// It exists for one job: putting a replica's durable state on a simulated
 	// disk that can lose power, so a test can cut the power to a whole quorum at
@@ -497,7 +496,7 @@ func (n *Node) Role() raft.Role { return n.core.Role() }
 func (n *Node) DroppedKindFrames() uint64 { return n.droppedKind }
 
 // ConsensusState is one replica's standing in consensus: the role it plays, the
-// node it believes leads, and the term all three belong to. The three travel as
+// node it believes leads, and the term it is in. The three travel as
 // one value because reading them one at a time can straddle a transition and
 // report a combination that never existed, for example the role sampled while
 // this node still led and the term sampled after a higher one deposed it.

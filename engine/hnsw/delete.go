@@ -42,8 +42,9 @@ func (idx *Index) deleteLocked(id uint64) {
 		}
 
 		// Repair: re-link the orphaned neighbors to each other. They were all
-		// close to the deleted node, so they make good replacement links. We
-		// connect each to its nearest few among the group, capped by maxConn.
+		// close to the deleted node, so they make good replacement links. Each
+		// one is linked to the others in the order of the list, while both have
+		// room.
 		idx.repairNeighborhood(neighbors, layer)
 	}
 
@@ -133,7 +134,7 @@ func containsID(ids []uint64, target uint64) bool {
 	return false
 }
 
-// removeID returns a new slice with the first occurrence of target removed.
+// removeID returns a new slice without target.
 // It deliberately allocates a fresh slice rather than mutating in place, since
 // adjacency slices can share backing arrays after appends, and an in-place
 // removal would corrupt other nodes' neighbor lists.

@@ -178,8 +178,8 @@ func TestRaft_ServiceHealth_HysteresisNeedsTwoWindows(t *testing.T) {
 // the mutation guard mirroring the CheckQuorum k=1 case: forced to a single
 // window, the leader cedes after one window of the cede condition, which is
 // exactly the transient first-contact false positive the default two-window
-// hysteresis exists to suppress. It is here to fail loudly if the threshold is
-// ever silently forced to one.
+// hysteresis exists to suppress. It fails if the option is ignored. That the
+// default is two is the test above.
 func TestRaft_ServiceHealth_ThresholdOfOneCedesInOneWindow(t *testing.T) {
 	cfg := cluster.Config{Nodes: []cluster.NodeAddr{{ID: 1}, {ID: 2}, {ID: 3}}}
 	opts := serviceHealthOptions()
@@ -208,8 +208,7 @@ func TestRaft_ServiceHealth_ThresholdOfOneCedesInOneWindow(t *testing.T) {
 }
 
 // TestRaft_ServiceHealth_FlagOffLeaderHolds confirms the option gates the
-// behavior: with ServiceHealth off, the same mute pattern never cedes, so a
-// build that leaves the option at its zero value is byte-for-byte the old one.
+// behavior: with ServiceHealth off, the same mute pattern never cedes.
 func TestRaft_ServiceHealth_FlagOffLeaderHolds(t *testing.T) {
 	cfg := cluster.Config{Nodes: []cluster.NodeAddr{{ID: 1}, {ID: 2}, {ID: 3}}}
 	r, err := New(1, cfg, testRNG(9), DefaultOptions()) // ServiceHealth and CheckQuorum both off
@@ -250,7 +249,7 @@ func TestRaft_ServiceHealth_FollowerStampsOwnBit(t *testing.T) {
 		return rd.Msgs[0].Reached
 	}
 
-	// With the option on but no client answer framed, the bit is clear.
+	// With the option on and a client answer framed, the bit is set.
 	r1, err := New(1, cfg, testRNG(11), serviceHealthOptions())
 	if err != nil {
 		t.Fatalf("new: %v", err)
@@ -264,6 +263,7 @@ func TestRaft_ServiceHealth_FollowerStampsOwnBit(t *testing.T) {
 		t.Fatalf("a follower that framed a client answer did not stamp its bit: %+v", rd.Msgs)
 	}
 
+	// With the option on and none framed, the bit is clear.
 	r2, err := New(1, cfg, testRNG(13), serviceHealthOptions())
 	if err != nil {
 		t.Fatalf("new: %v", err)

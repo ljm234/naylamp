@@ -29,7 +29,7 @@ func L2Distance(a, b []float32) float32 {
 // that smaller means more similar (an angle of zero gives distance zero).
 // It measures direction, not magnitude, which is why it is the default for
 // comparing text embeddings. If either vector has zero magnitude the result
-// is 1 (maximally dissimilar), avoiding a division by zero.
+// is 1, the distance between orthogonal vectors, avoiding a division by zero.
 func CosineDistance(a, b []float32) float32 {
 	var dot, normA, normB float64
 	for i := range a {

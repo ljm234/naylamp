@@ -50,9 +50,10 @@ func TestPowerCutSweep_EveryReplicaStillBoots(t *testing.T) {
 	t.Run("catching-up", func(t *testing.T) { sweepPowerCut(t, catchUpScenario) })
 }
 
-// scenario drives a cluster from the arming point onward. It is called twice
-// per sweep position: once with arm nil to count the write stream, and once
-// with arm installed to cut the power inside it.
+// scenario drives a cluster, and calls arm where the writes to sweep begin. It
+// runs once to count those writes, with an arm that notes how many each disk has
+// had so far, and then once for each position, with an arm that cuts the power
+// there.
 type scenario func(t *testing.T, c *powerLossCluster, lead cluster.NodeID, arm func())
 
 // sweepPowerCut moves the cut over every write the scenario issues after the

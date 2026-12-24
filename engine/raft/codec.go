@@ -40,12 +40,11 @@ const (
 	// responder sets it when it framed an answer to a client within the current
 	// window, so a leader can tell a peer that is reaching clients from one that
 	// is not. Only a sender with the service-health option enabled ever sets it;
-	// with the option off the bit stays zero and every frame is byte-for-byte
-	// what it was before this bit existed. The decoder accepts it unconditionally
-	// so both option settings interoperate on one node, but a node still running
-	// a build from before this bit rejects the whole frame as an invalid flag
-	// (see DecodeMsgEnvelope), so enabling the option across a fleet of mixed
-	// builds is not supported and must wait for a protocol-version handshake.
+	// with the option off the bit stays zero. The decoder accepts it
+	// unconditionally so both option settings interoperate on one node, but a node
+	// whose build does not know this bit rejects the whole frame as an invalid
+	// flag (see DecodeMsgEnvelope), so enabling the option across a fleet of mixed
+	// builds is not supported.
 	flagReached = 1 << 2
 )
 

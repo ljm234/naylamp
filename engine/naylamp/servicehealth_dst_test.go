@@ -418,8 +418,8 @@ func measureHealthyCedes(t *testing.T, seed uint64, p reachParams, layers reachL
 
 // TestClusterDST_HealthyLeaderNeverCedesByReach is the dedicated negative control:
 // a healthy leader serving clients, under a churn of first-contact bursts to a
-// follower at group[0], never cedes. This is the property the hard rule requires
-// before any hardware run: a healthy leader must never be unseated by this signal.
+// follower at group[0], never cedes. A healthy leader must never be unseated by
+// this signal.
 func TestClusterDST_HealthyLeaderNeverCedesByReach(t *testing.T) {
 	p := defaultReachParams()
 	seeds := uint64(2)
@@ -467,11 +467,9 @@ func TestClusterDST_MuteLeaderCedesAndRecovers(t *testing.T) {
 }
 
 // TestClusterDST_MuteLeaderAnswersOnlyIsMeasured runs the arm where only the
-// leader's answers are dropped and its inbound path stays open. An earlier design
-// note held that this case never cedes, detection lost but safe. This measures it
-// under the rotation-and-signal design and asserts only safety (any cede keeps the
-// term, the edge really dropped, and the cluster reconverges); the outcome itself
-// is logged as the finding, never forced green.
+// leader's answers are dropped and its inbound path stays open. It logs whether
+// the leader cedes, and asserts only safety: any cede keeps the term, the edge
+// really dropped, and the cluster reconverges.
 func TestClusterDST_MuteLeaderAnswersOnlyIsMeasured(t *testing.T) {
 	p := defaultReachParams()
 	seeds := uint64(2)
@@ -1041,11 +1039,11 @@ func TestRouter_ProbeHeldSiblingLegExhaust(t *testing.T) {
 
 // TestClusterDST_ServiceHealthSweep measures the recovery across a bounded grid of
 // (K, H, R_rot), the three named parameters, with the probe cadence and cooldown
-// derived. For each triple it counts the healthy-control false cedes (which must be
-// zero) and the one-node-cut-off cede-and-serve rate (which must be complete) and
-// logs the worst-case cede round. The report reads these lines and either names the
-// triple that clears both bars with margin or records the measured impossibility if
-// none does. It is env-gated because it is a measurement, not a pass/fail gate.
+// derived. For each triple it logs how many times a healthy leader ceded, which
+// should be none, how many times a leader that was cut off ceded and the client was
+// served, which should be all, and the worst-case cede round. It asserts nothing
+// about them: it is a measurement, for choosing the triple, and not a pass/fail
+// gate, and that is why it is env-gated.
 func TestClusterDST_ServiceHealthSweep(t *testing.T) {
 	if os.Getenv("NAYLAMP_REACH_SWEEP") == "" {
 		t.Skip("set NAYLAMP_REACH_SWEEP=1 to run the (K,H,R_rot) parameter sweep")

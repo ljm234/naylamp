@@ -219,9 +219,9 @@ func (tf *trackedFile) resolve() (string, os.FileInfo, bool) {
 // an offset the policy chooses inside its unsynced region, and the Disk dies,
 // so nothing can write to it afterward.
 //
-// Files are visited in sorted order, not in map order, because a policy that
-// draws from a seeded generator has to produce the same cut on every run and Go
-// randomizes map iteration.
+// Files are visited in the order of their names, and not in the one in which
+// the engine happened to open them, because a policy that draws from a seeded
+// generator has to produce the same cut on every run.
 //
 // A file that has been unlinked by now is skipped: a checkpoint reclaiming a
 // covered segment leaves nothing to cut. A file that was renamed is found under

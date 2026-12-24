@@ -25,7 +25,7 @@ import (
 // cosine distance, k=10, efSearch=300, dim between 32 and 64, and recall@10 >=
 // 0.95 for n up to 50000.
 //
-// The seeded sweep of this package asserts the three clauses on every push,
+// The seeded sweep of this package asserts the first two clauses on every push,
 // with dim=16 and a hundred ids. The recall tests of package hnsw reach 50000,
 // but they build the index by hand, below Engine.CreateCollection. This file
 // covers the full size and the API at once. It is in package dst because the
@@ -33,19 +33,18 @@ import (
 
 // The sizes are constants and never come from the environment, because a size
 // that can be overridden there is one a saved run cannot state.
-// source, anchoring by function name rather than by line, does not exist yet.
 const (
-	// pointDim is 64, the top of the interval the point declares. The point says
-	// dim from 32 to 64 and this samples one value; that is a sample and not
-	// coverage, and the gate declares it as such.
+	// pointDim is 64, the top of the range the property is claimed for. It is
+	// one value of a range that starts at 32, so it samples the range and does
+	// not cover it.
 	pointDim = 64
 
-	// pointK is the k the point declares.
+	// pointK is the k the property is claimed for.
 	pointK = 10
 
 	// pointQueries is how many query vectors the recall floor averages over. It
-	// matches the count the tree's own 50000 case uses, so the two numbers are
-	// comparable.
+	// matches the count of the 50000 case in package hnsw, so the two numbers
+	// are comparable.
 	pointQueries = 50
 
 	// pointFloor is the recall floor the property claims. It is the number
@@ -325,7 +324,8 @@ func pointCorpus(n, dim int, seed uint64) []vector.Vector {
 }
 
 // pointQueryVectors generates the query stream, in the same order and from the
-// same generator the tree's 50000 case uses, so the recall figures compare.
+// same generator the 50000 case in package hnsw uses, so the recall figures
+// compare.
 func pointQueryVectors(n, dim int, seed uint64) [][]float32 {
 	rng := rand.New(rand.NewPCG(seed, 0)) //nolint:gosec // deterministic RNG for test data
 	out := make([][]float32, n)

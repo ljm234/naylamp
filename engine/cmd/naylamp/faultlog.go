@@ -27,8 +27,8 @@ import (
 //	phantom  a committed upsert for an id the workload never wrote. verify-log
 //	         must red on "phantom id".
 //	missing  the last committed command dropped by lowering the commit index below
-//	         it, so an acked id loses its final op. verify-log must red on "acked
-//	         id ... missing" and a replay mismatch.
+//	         it, so an acked id loses its final op. verify-log must red on "missing
+//	         from the committed record" and a replay mismatch.
 //	corrupt  the log rebuilt into several small segments with a byte flipped inside
 //	         a segment that is not the last, where a raft replay treats the damage as
 //	         real corruption (ErrCorruptLog) rather than a torn tail. verify-log must

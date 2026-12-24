@@ -16,9 +16,10 @@ import (
 // opposite one, to report as persisted what the disk does not hold, and four of
 // these tests, R1 to R4, look for that.
 //
-// The other two are needed as well. Without V1, an accessor that always
-// returned nil would pass the four. Without V2a, nothing would show that it
-// goes past the commit index.
+// The other two look at the opposite side. V1 asks for every entry that was
+// synced, so an accessor that gave back fewer fails it. V2a asks both accessors
+// about one log whose commit index is one entry short, and only this one may
+// return the last entry.
 
 // restoredRaft opens dir cold, hands what came off the disk to a fresh Raft the
 // way a restart does, and returns it. Nothing here fabricates state: the entries
@@ -157,9 +158,8 @@ func TestPersisted_TornTailIsNotPersisted(t *testing.T) {
 		r, recovered, rerr := restoredRaft(t, dir)
 		if rerr != nil {
 			// Damage before the final segment refuses the whole directory, and
-			// then nothing here is persisted either. It is counted, because if
-			// every seed ended here the test would prove nothing. The
-			// assertion below checks that.
+			// then nothing here is persisted either. The seeds that do open are
+			// counted, because if none did the test would prove nothing.
 			continue
 		}
 		opened++
@@ -197,7 +197,8 @@ func TestPersisted_FlippedChecksumIsNotPersisted(t *testing.T) {
 		t.Fatalf("close: %v", err)
 	}
 
-	// Flip a byte inside the final segment's payload, leaving its length alone.
+	// The segment ends with the checksum of its last entry. Flip a byte there,
+	// and leave the length alone.
 	path := dir + "/raft-000001.log"
 	raw, err := os.ReadFile(path) //nolint:gosec // a path this test just created
 	if err != nil {
@@ -254,8 +255,8 @@ func TestPersisted_AppendedAfterOpenIsNotPersisted(t *testing.T) {
 	}
 }
 
-// TestPersisted_FsyncedEntriesArePersisted is V1: what was synced comes back.
-// An accessor that always returned nothing would pass the four tests above.
+// TestPersisted_FsyncedEntriesArePersisted is V1: what was synced comes back,
+// all of it.
 func TestPersisted_FsyncedEntriesArePersisted(t *testing.T) {
 	dir := t.TempDir()
 	disk := faultio.NewDisk(faultio.SyncFsync)
@@ -285,7 +286,7 @@ func TestPersisted_FsyncedEntriesArePersisted(t *testing.T) {
 }
 
 // TestPersisted_ReachesPastTheCommitIndex is V2a: an entry that is on disk and
-// past the commit index is returned. It is the only test here that shows it.
+// past the commit index is returned, and CommittedEntries does not return it.
 func TestPersisted_ReachesPastTheCommitIndex(t *testing.T) {
 	dir := t.TempDir()
 	s, _, _, _ := openForTest(t, dir)

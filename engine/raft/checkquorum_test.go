@@ -343,8 +343,7 @@ func TestRaft_CheckQuorum_HysteresisSuppressesTransientFalsePositive(t *testing.
 }
 
 // TestRaft_CheckQuorum_FlagOffLeaderHolds confirms the option gates the
-// behavior: with CheckQuorum off, an isolated leader retains office exactly as
-// it did before this change.
+// behavior: with CheckQuorum off, an isolated leader retains office.
 func TestRaft_CheckQuorum_FlagOffLeaderHolds(t *testing.T) {
 	off := DefaultOptions() // CheckQuorum is false by default
 	h := newHarnessOpts(t, 3, 7, cluster.DefaultSimConfig(), off)

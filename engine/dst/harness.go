@@ -1,8 +1,9 @@
 // Package dst runs deterministic simulation tests against the Naylamp engine.
-// A seeded random stream drives a long, mixed sequence of operations (upsert,
-// delete, query) while an in-memory oracle tracks what the engine should
-// contain. Because the randomness is seeded, any failure is exactly
-// reproducible by re-running with the same seed.
+// A seeded random stream drives a long, mixed sequence of upserts and deletes
+// while an in-memory oracle tracks what the engine should contain, and from time
+// to time the engine is queried for every id of the oracle. Because the
+// randomness is seeded, any failure is exactly reproducible by re-running with
+// the same seed.
 package dst
 
 import (
@@ -74,8 +75,8 @@ type Config struct {
 }
 
 // Run executes one deterministic simulation. It drives the engine through
-// Steps random operations (upsert / delete / query) chosen by a seeded RNG,
-// mirrors each change in the oracle, and periodically verifies invariants.
+// Steps random operations, upserts and deletes chosen by a seeded RNG, mirrors
+// each change in the oracle, and periodically verifies invariants.
 // It returns an error the moment an invariant is violated; because the RNG is
 // seeded, that failure reproduces exactly on a re-run with the same Config.
 func Run(cfg Config) error {

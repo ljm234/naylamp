@@ -14,8 +14,8 @@ import (
 // FsyncAlways and with FsyncNever alike, so it does not defend the fsync.
 //
 // Here the crash is a power cut at the IO layer. Every file is cut
-// back into the region past its last fsync, so what survives is
-// exactly what crossed the barrier.
+// back into the region past its last fsync, so all that crossed the
+// barrier survives, and what came after it may or may not.
 //
 // The model has two gaps. It takes renames, removes and the fsync of a
 // directory as durable at once, so a missing directory fsync does not show.

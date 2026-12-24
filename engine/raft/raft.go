@@ -46,23 +46,22 @@ func (r Role) String() string {
 type Options struct {
 	ElectionTicks  int
 	HeartbeatTicks int
-	// CheckQuorum makes a leader step down once it has gone a full election
-	// timeout without hearing from a majority, so an isolated leader releases
-	// the term instead of holding it mute forever. Its zero value is off, which
-	// is exactly the behavior before this option existed.
+	// CheckQuorum makes a leader step down once a majority has been silent for
+	// two election timeouts in a row, so an isolated leader releases the term
+	// instead of holding it mute forever. Its zero value is off.
 	CheckQuorum bool
 	// ServiceHealth makes a leader step down when a peer reports having reached a
 	// client this window while the leader itself reached none, sustained for the
 	// hysteresis window count: the case where a leader still holds quorum with its
 	// peers but has gone mute toward clients, which CheckQuorum cannot see. Its
-	// zero value is off, byte-for-byte the behavior before this option existed:
-	// no bit is stamped, no set is kept, and no leader ever steps down for it. It
-	// is only sound paired with the client router's timeout rotation, which is
-	// what stops a redirect hint from bouncing a stuck client straight back to the
-	// mute leader; enabling the signal without that rotation lets the recovery
-	// deadlock, so the two are one feature and must be turned on together. It also
-	// stamps a flag bit a build from before it rejects, so enabling it across a
-	// fleet of mixed builds is unsupported (see flagReached).
+	// zero value is off: no bit is stamped, no set is kept, and no leader ever
+	// steps down for it. It is only sound paired with the client router's timeout
+	// rotation, which is what stops a redirect hint from bouncing a stuck client
+	// straight back to the mute leader; enabling the signal without that rotation
+	// lets the recovery deadlock, so the two are one feature and must be turned on
+	// together. It also stamps a flag bit that a build which does not know it
+	// rejects, so enabling it across a fleet of mixed builds is unsupported (see
+	// flagReached).
 	ServiceHealth bool
 	// ServiceHealthWindows overrides the ServiceHealth hysteresis window count for
 	// tuning under simulation; its zero value falls back to the default.
@@ -1111,8 +1110,8 @@ func (r *Raft) buildAppend(to cluster.NodeID) Message {
 	if r.nextIndex[to] <= r.log.baseIndex {
 		// The follower needs history at or below the compaction base, which
 		// only the snapshot holds now. The base only advances through
-		// Compact or Restore, both of which set the image, so its absence
-		// here is a programming error.
+		// Compact, Restore or an installed snapshot, and the three set the
+		// image, so its absence here is a programming error.
 		if r.snap == nil {
 			panic(fmt.Sprintf("raft: follower %d needs compacted history but no snapshot is held", to))
 		}

@@ -20,10 +20,10 @@ const snapshotFileName = "snapshot.snap"
 const tempSnapshotName = "snapshot.snap.tmp"
 
 // WriteSnapshot writes a full index snapshot to dir atomically. It serializes
-// the snapshot to a temp file, fsyncs the file and its directory, then renames
-// the temp file onto the canonical snapshot path. Because rename is atomic, a
-// reader always sees either the old complete snapshot or the new complete one,
-// never a half-written file.
+// the snapshot to a temp file, fsyncs it, renames it onto the canonical snapshot
+// path, and fsyncs the directory. Because rename is atomic, a reader always sees
+// either the old complete snapshot or the new complete one, never a half-written
+// file.
 //
 // The snapshot is self-contained: it holds the full graph and the metadata
 // needed to rebuild the index. The LSN watermark (how far the WAL is covered)

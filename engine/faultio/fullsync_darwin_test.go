@@ -22,8 +22,8 @@ import (
 //
 // On a device that supports neither barrier, both calls fail with the same
 // errno. They do not fail with the same Go error: os.File.Sync wraps its errno
-// in an *os.PathError with the file's name in it, and the fcntl path returns the
-// bare syscall.Errno. So an implementation that quietly became f.Sync() is
+// in an *os.PathError with the file's name in it, and the fcntl path wraps it in
+// an error of its own. So an implementation that quietly became f.Sync() is
 // visible here even though the operating system saw an equivalent failure.
 //
 // What this does not establish: that the command reached the drive. It
@@ -53,7 +53,7 @@ func TestFullSync_DoesNotRouteThroughFileSync(t *testing.T) {
 	}
 	var errno syscall.Errno
 	if !errors.As(ferr, &errno) {
-		t.Fatalf("the full barrier returned %T (%v), want a bare syscall.Errno from the fcntl", ferr, ferr)
+		t.Fatalf("the full barrier returned %T (%v), want one that wraps the syscall.Errno of the fcntl", ferr, ferr)
 	}
 }
 
@@ -61,7 +61,7 @@ func TestFullSync_DoesNotRouteThroughFileSync(t *testing.T) {
 // neighbouring fcntl constant tried against a regular file (50, 52, 37, 99)
 // comes back with an errno; F_FULLFSYNC comes back clean. So a typo in the
 // constant shows up here, which the type check above would miss because a wrong
-// command also returns a bare errno.
+// command also returns an errno.
 //
 // The pair is the whole guard, and the pair still stops short of the medium.
 func TestFullSync_UsesACommandARegularFileAccepts(t *testing.T) {

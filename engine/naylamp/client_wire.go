@@ -184,7 +184,7 @@ func DecodeClientRequest(env cluster.Envelope) (ClientRequest, error) {
 }
 
 // EncodeClientResponse frames a response into a cluster envelope under
-// ClientKind.
+// ClientRespKind.
 func EncodeClientResponse(from, to cluster.NodeID, r ClientResponse) ([]byte, error) {
 	body := make([]byte, 0, clientRespHeaderSize+neighborFixedSize*len(r.Neighbors))
 	var scratch [8]byte
