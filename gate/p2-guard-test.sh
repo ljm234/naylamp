@@ -69,98 +69,54 @@ SCRATCH="${TMPDIR:-/tmp}/naylamp-p2-guard-${RUN_ID}"
 # time, at the cost of a rehearsal each, and it would read as a defect of the
 # gate. So it is refused here.
 #
-# The marker holds the pid of the bench, and what counts is the process, not the
-# file. It is asked for with `kill -0` and with ps, because `kill -0` also fails
-# on a live process of another user. A marker whose process is gone stops
-# nothing: it is taken out, and a line says so.
+# The lock is the one that the system keeps on an open file. It goes away with
+# the process that has it, however that process ends, so there is no old lock to
+# judge and no moment in which two copies both go on. bash cannot take it by
+# itself and macOS has no command for it, so python3 takes it on descriptor 9,
+# which this shell keeps open. The file holds the pid, for the message.
 #
-# The name of the marker does not begin with naylamp-p2-guard-, which is how the
-# folders of this bench are found when they are counted and removed.
-MARCA_BANCO="${TMPDIR:-/tmp}/naylamp-p2-bench-EN-CURSO"
+# A bench that ends removes the file. A second one may have opened it just
+# before, and would then lock a file that has no name any more, while a third
+# makes a new file and locks that. So whoever takes the lock looks whether the
+# name still leads to its file, and begins again when it does not.
+CERROJO="${TMPDIR:-/tmp}/naylamp-p2-bench.lock"
 
-# otro_banco_vivo: when another bench is running, prints its pid and returns 0.
-#
-# A pid alone does not name a bench: the system gives an old pid to a new
-# process. The command line of the process has to be that of a
-# p2-guard-test.sh. That also leaves out a defunct process, which both `kill
-# -0` and ps report as alive.
-otro_banco_vivo() {
-	local pid args
-	[ -f "${MARCA_BANCO}" ] || return 1
-	local _l
-	pid=""
-	while _l=""; IFS= read -r _l || [ -n "${_l}" ]; do
-		case "${_l}" in
-			'pid: ' | 'pid: '*[!0123456789]*) ;;
-			'pid: '*) pid="${_l#pid: }"; break ;;
-		esac
-	done 2>/dev/null <"${MARCA_BANCO}" || false
-	[ -n "${pid}" ] || { echo "guard: the marker has no pid that can be read; removing it" >&2; rm -f -- "${MARCA_BANCO}"; return 1; }
-	args="$(ps -p "${pid}" -o args= 2>/dev/null || true)"
-	case "${args}" in
-		*p2-guard-test.sh*)
-			printf '%s' "${pid}"
-			return 0
-			;;
-		"")
-			echo "guard: the marker names pid ${pid}, which is gone; removing it" >&2
-			;;
-		*)
-			echo "guard: the marker names pid ${pid}, which is not a bench; removing it" >&2
-			;;
-	esac
-	rm -f -- "${MARCA_BANCO}"
-	return 1
+# toma_cerrojo: 0 when this bench has the lock, 4 when another one has it, and 3
+# when the file has lost its name.
+toma_cerrojo() {
+	/usr/bin/python3 - "${CERROJO}" <<'PY'
+import fcntl, os, sys
+try:
+    fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    sys.exit(4)
+try:
+    con_nombre = os.stat(sys.argv[1])
+except FileNotFoundError:
+    sys.exit(3)
+abierto = os.fstat(9)
+sys.exit(0 if (con_nombre.st_dev, con_nombre.st_ino) == (abierto.st_dev, abierto.st_ino) else 3)
+PY
 }
-
-# The lock is a folder made with mkdir, which either makes it or fails.
-# To look for the marker and then write it would leave a moment in which
-# two benches both go on.
-#
-# The marker is written to another name and then renamed. A plain redirection
-# empties the file before it writes, and whoever read it then would take it for
-# unreadable and delete it.
-CERROJO="${MARCA_BANCO}.lock"
-if ! mkdir "${CERROJO}" 2>/dev/null; then
-	# The copy that has the lock writes its marker a few milliseconds later. A
-	# second copy waits for it, up to three seconds, before it treats the lock
-	# as one that an old run left behind. While it waits, it asks for a live
-	# bench and for nothing else: a marker that appears between two questions
-	# belongs to the copy that is running. Rows 13g, 13h and 13i of
-	# gate/clean-guard-test.sh start two copies at once.
-	OTRO=""
-	i_cerrojo=0
-	while [ "${i_cerrojo}" -lt 30 ]; do
-		if OTRO="$(otro_banco_vivo)"; then break; fi
-		OTRO=""
-		sleep 0.1
-		i_cerrojo=$((i_cerrojo + 1))
-	done
-	if [ -z "${OTRO}" ]; then
-		# The wait ran out with no live bench behind the lock, so an old run
-		# left it.
-		echo "guard: no live bench holds the lock ${CERROJO}; removing it" >&2
-		rmdir "${CERROJO}" 2>/dev/null || true
-		mkdir "${CERROJO}" 2>/dev/null || { echo "guard: could not take the lock ${CERROJO}" >&2; exit 2; }
-	fi
-else
-	OTRO="$(otro_banco_vivo)" || OTRO=""
-fi
-if [ -n "${OTRO}" ]; then
-	echo "guard: refusing to run: another bench is already running, pid ${OTRO}" >&2
+while :; do
+	exec 9>>"${CERROJO}"
+	rc_cerrojo=0
+	toma_cerrojo || rc_cerrojo=$?
+	[ "${rc_cerrojo}" -eq 3 ] || break
+done
+if [ "${rc_cerrojo}" -eq 4 ]; then
+	OTRO="$(sed -n 's/^pid: //p' "${CERROJO}" 2>/dev/null || true)"
+	echo "guard: refusing to run: another bench is already running, pid ${OTRO:-not known}" >&2
 	echo "guard: the rows of two benches would use the same ports. Wait for it, or stop it by its pid." >&2
 	exit 2
+elif [ "${rc_cerrojo}" -ne 0 ]; then
+	echo "guard: the lock ${CERROJO} could not be taken" >&2
+	exit 2
 fi
-printf 'pid: %s\nrun: %s\nstarted: %s\n' "$$" "${RUN_ID}" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" > "${MARCA_BANCO}.tmp.$$"
-mv -f "${MARCA_BANCO}.tmp.$$" "${MARCA_BANCO}"
-retira_marca_banco() {
-	# Only the marker of this run, by its pid, so that a bench never takes away
-	# the marker of another.
-	if [ -f "${MARCA_BANCO}" ] && grep -q "^pid: $$\$" "${MARCA_BANCO}" 2>/dev/null; then
-		rm -f -- "${MARCA_BANCO}"
-		rmdir "${CERROJO}" 2>/dev/null || true
-	fi
-	rm -f -- "${MARCA_BANCO}.tmp.$$" 2>/dev/null || true
+printf 'pid: %s\nrun: %s\nstarted: %s\n' "$$" "${RUN_ID}" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" > "${CERROJO}"
+suelta_cerrojo() {
+	rm -f -- "${CERROJO}"
+	exec 9>&-
 }
 
 mkdir -p "${SCRATCH}"
@@ -171,10 +127,10 @@ COMPLETO=0
 limpia_y_cierra() {
 	if [ "${COMPLETO}" -ne 1 ]; then
 		echo "test: stopped before its total, so the rows above are not a result" >&2
-		retira_marca_banco
+		suelta_cerrojo
 		exit 1
 	fi
-	retira_marca_banco
+	suelta_cerrojo
 }
 trap limpia_y_cierra EXIT
 
@@ -318,7 +274,9 @@ fila() {
 	local salida rc v llego_final cierre
 	FILAS=$((FILAS + 1))
 	set +e
-	salida="$(NAYLAMP_P2_LOCAL=1 NAYLAMP_P2_REPO="${REPO_DIR}" "${copia}" "${sub}" 2>&1)"
+	# Without descriptor 9, so that a node which outlives its row does not keep the
+	# lock of this bench.
+	salida="$(NAYLAMP_P2_LOCAL=1 NAYLAMP_P2_REPO="${REPO_DIR}" "${copia}" "${sub}" 2>&1 9>&-)"
 	rc=$?
 	set -e
 	printf '%s\n' "${salida}" > "${SCRATCH}/${nombre}.log"

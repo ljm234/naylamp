@@ -36,7 +36,7 @@
 #   8    with a guard that looks at p1-* alone, a p2-<run id> goes
 #   11   without the refusal for RUNNING, the folder of a live run goes
 #
-# Rows 13 to 13i are about the lock of gate/p2-guard-test.sh.
+# Rows 13 to 13h are about the lock of gate/p2-guard-test.sh.
 #
 # Usage: ./gate/clean-guard-test.sh    (from any folder)
 # Exit:  0 if every row holds
@@ -426,13 +426,12 @@ fi
 kill "${pid_vivo2}" 2>/dev/null || true
 wait "${pid_vivo2}" 2>/dev/null || true
 
-# ---- 13 to 13i. two benches of gate/p2-guard-test.sh never run at once ----
+# ---- 13 to 13h. two benches of gate/p2-guard-test.sh never run at once ----
 #
-# Two copies at once would fight for the same ports, and each row lost
-# that way costs a whole rehearsal and reads as a defect of the gate. The
-# guard asks for the process and not for a file. The rows look at both
-# sides: it has to refuse while another bench is alive, and a marker left
-# by a dead one must not stop it.
+# Two copies at once would fight for the same ports, and each row lost that way
+# costs a whole rehearsal and reads as a defect of the gate. The rows look at
+# both sides: a bench has to refuse while another one is alive, and what a dead
+# one left must not stop it.
 BANCO="${AQUI}/p2-guard-test.sh"
 # Without the bench, every row of this block fails here under its own
 # name. A list that left one out would lose it with no failure and no
@@ -442,15 +441,14 @@ BANCO_OK=1
 if [ ! -x "${BANCO}" ]; then
 	BANCO_OK=0
 	anota_fila FAILING; mal "13 bench:   FAILING, cannot find ${BANCO}"
-	anota_fila FAILING; mal "13a marker: FAILING, there is no bench to measure"
-	anota_fila FAILING; mal "13b stale:  FAILING, there is no bench to measure"
+	anota_fila FAILING; mal "13a file:   FAILING, there is no bench to measure"
+	anota_fila FAILING; mal "13b killed: FAILING, there is no bench to measure"
 	anota_fila FAILING; mal "13c red:    FAILING, there is no bench to measure"
 	anota_fila FAILING; mal "13d leaves: FAILING, there is no bench to measure"
 	anota_fila FAILING; mal "13e red:    FAILING, there is no bench to measure"
-	anota_fila FAILING; mal "13f other:  FAILING, there is no bench to measure"
-	anota_fila FAILING; mal "13g both:   FAILING, there is no bench to measure"
-	anota_fila FAILING; mal "13h window: FAILING, there is no bench to measure"
-	anota_fila FAILING; mal "13i red:    FAILING, there is no bench to measure"
+	anota_fila FAILING; mal "13f eight:  FAILING, there is no bench to measure"
+	anota_fila FAILING; mal "13g window: FAILING, there is no bench to measure"
+	anota_fila FAILING; mal "13h red:    FAILING, there is no bench to measure"
 fi
 
 if [ "${BANCO_OK}" -eq 1 ]; then
@@ -458,9 +456,9 @@ if [ "${BANCO_OK}" -eq 1 ]; then
 		# espera_linea <file> <pattern> <seconds>: waits for the pattern to
 		# appear in the file. Returns 0 if it appeared in time and 1 if not.
 		espera_i=0
-		while [ "${espera_i}" -lt "$3" ]; do
+		while [ "${espera_i}" -lt "$(( $3 * 10 ))" ]; do
 			if [ -f "$1" ] && grep -q "$2" "$1" 2>/dev/null; then return 0; fi
-			sleep 1
+			sleep 0.1
 			espera_i=$((espera_i + 1))
 		done
 		return 1
@@ -469,201 +467,173 @@ if [ "${BANCO_OK}" -eq 1 ]; then
 	# ---- the start of the bench, without a rehearsal ----
 	#
 	# The rows below run the real start of gate/p2-guard-test.sh, cut where
-	# retira_marca_banco ends, with its marker in a file of this folder. That
-	# runs the real lock and starts no node, and it leaves alone the marker of a
-	# bench that is running somewhere else on this machine.
+	# suelta_cerrojo ends, with its lock in a file of this folder. That takes the
+	# real lock and starts no node, and it leaves alone a bench that is running
+	# somewhere else on this machine.
 	#
-	# The copies keep p2-guard-test.sh in their names because the guard reads
-	# the command line of the pid: a process with another name is not a bench
-	# to it. For the same reason the live process of row 13 is one of these
-	# copies and not a sleep.
-	ARNES="${CAJON}/corto-p2-guard-test.sh"
-	ARNES_LARGO="${CAJON}/cebo-p2-guard-test.sh"
-	MARCA_A="${CAJON}/marca-arnes"
-	fin_prologo=$(grep -n '^}' "${BANCO}" | awk -F: '$1 > '"$(grep -n '^retira_marca_banco() {' "${BANCO}" | cut -d: -f1)"' {print $1; exit}')
+	# Each copy says when it got past the start, stays there while the file
+	# named in QUEDA exists, and lets the lock go. Its sleep runs without
+	# descriptor 9, or it would keep the lock of a copy that was killed. The
+	# copies are:
+	#
+	#   entero      as it is
+	#   singuarda   without the refusal
+	#   sinsoltar   without the step that lets the lock go
+	#   ventana     stops between opening the file and taking the lock, while
+	#               the file named in ESPERA exists
+	#   sinmirar    the same, and does not look at the name of the file
+	CERR="${CAJON}/cerrojo"
+	fin_prologo=$(grep -n '^}' "${BANCO}" | awk -F: '$1 > '"$(grep -n '^suelta_cerrojo() {' "${BANCO}" | cut -d: -f1)"' {print $1; exit}')
 	# GATE_DIR is set by hand, since the copy is not next to gate/p2.sh.
-	sed -n "1,${fin_prologo}p" "${BANCO}" \
-		| sed "s|\${TMPDIR:-/tmp}/naylamp-p2-bench-EN-CURSO|${MARCA_A}|" \
-		| sed "s|^GATE_DIR=.*|GATE_DIR=\"${AQUI}\"|" > "${ARNES}"
-	printf '\necho "COPY: got past the start, pid $$"\nretira_marca_banco\necho "COPY: marker removed"\n' >> "${ARNES}"
-	chmod +x "${ARNES}"
-	# The same, which stays alive: it is the live bench of row 13.
-	sed "s|^retira_marca_banco\$|echo \"COPY: got past the start, pid \$\$\"; sleep 90|" "${ARNES}" > "${ARNES_LARGO}"
-	chmod +x "${ARNES_LARGO}"
-	# A third one, which waits a moment before it removes its marker.
-	# Without the wait, the two of row 13g could run one after the other
-	# and both pass, rightly.
-	ARNES_SOLAPA="${CAJON}/solapa-p2-guard-test.sh"
-	sed "s|^retira_marca_banco\$|sleep 2; retira_marca_banco|" "${ARNES}" > "${ARNES_SOLAPA}"
-	chmod +x "${ARNES_SOLAPA}"
-
-	limpia_arnes() { rm -f "${MARCA_A}" "${MARCA_A}".tmp.* 2>/dev/null || true; rmdir "${MARCA_A}.lock" 2>/dev/null || true; }
+	{
+		sed -n "1,${fin_prologo}p" "${BANCO}" \
+			| sed "s|\${TMPDIR:-/tmp}/naylamp-p2-bench.lock|${CERR}|" \
+			| sed "s|^GATE_DIR=.*|GATE_DIR=\"${AQUI}\"|"
+		printf '%s\n' 'echo "COPY: got past the start, pid $$"' \
+			'while [ -e "${QUEDA:-/nonexistent}" ]; do sleep 0.1 9>&-; done' \
+			'suelta_cerrojo' 'echo "COPY: lock released"'
+	} > "${CAJON}/entero.sh"
+	sed 's|^if \[ "${rc_cerrojo}" -eq 4 \]; then$|if false; then|; s|^elif \[ "${rc_cerrojo}" -ne 0 \]; then$|elif false; then|' "${CAJON}/entero.sh" > "${CAJON}/singuarda.sh"
+	sed 's|^suelta_cerrojo$|: # taken out on purpose|' "${CAJON}/entero.sh" > "${CAJON}/sinsoltar.sh"
+	awk '{ print } /^\texec 9>>/ { print "\techo \"COPY: opened the file\"; while [ -e \"${ESPERA:-/nonexistent}\" ]; do sleep 0.1 9>&-; done" }' "${CAJON}/entero.sh" > "${CAJON}/ventana.sh"
+	sed 's|^sys.exit(0 if (con_nombre.*|sys.exit(0)|; s|^    sys.exit(3)$|    sys.exit(0)|' "${CAJON}/ventana.sh" > "${CAJON}/sinmirar.sh"
+	copias_mal=""
+	for c in singuarda sinsoltar ventana; do
+		cmp -s "${CAJON}/entero.sh" "${CAJON}/${c}.sh" && copias_mal="${copias_mal} ${c}"
+	done
+	cmp -s "${CAJON}/ventana.sh" "${CAJON}/sinmirar.sh" && copias_mal="${copias_mal} sinmirar"
+	if [ -n "${copias_mal}" ]; then
+		echo "test: these copies of the bench came out without their change:${copias_mal}" >&2
+		exit 1
+	fi
+	pasaron() { cat "$@" 2>/dev/null | grep -c "got past the start" || true; }
 
 	# 13: with another bench alive, it refuses and makes no folder
-	limpia_arnes
-	bash "${ARNES_LARGO}" > "${CAJON}/a13-cebo.txt" 2>&1 &
+	: > "${CAJON}/queda"
+	QUEDA="${CAJON}/queda" bash "${CAJON}/entero.sh" > "${CAJON}/a13-cebo.txt" 2>&1 &
 	pid_cebo=$!
 	espera_linea "${CAJON}/a13-cebo.txt" "got past the start" 15 || true
 	antes_dirs=$(ls -d "${TMPDIR:-/tmp}"/naylamp-p2-guard-2* 2>/dev/null | wc -l | tr -d ' ')
 	rc=0
-	salida_b="$(bash "${ARNES}" 2>&1)" || rc=$?
+	salida_b="$(bash "${CAJON}/entero.sh" 2>&1)" || rc=$?
 	despues_dirs=$(ls -d "${TMPDIR:-/tmp}"/naylamp-p2-guard-2* 2>/dev/null | wc -l | tr -d ' ')
 	if [ "${rc}" -eq 2 ] && [ "${antes_dirs}" = "${despues_dirs}" ] \
-	   && echo "${salida_b}" | grep -q "another bench is already running" \
+	   && echo "${salida_b}" | grep -q "another bench is already running, pid ${pid_cebo}\$" \
 	   && ! echo "${salida_b}" | grep -q "got past the start"; then
-		anota_fila OK; echo "13 bench:   OK, with another bench alive it exits 2, stops at the start and makes no folder"
+		anota_fila OK; echo "13 bench:   OK, with another bench alive it exits 2, names its pid and makes no folder"
 	else
 		anota_fila FAILING; mal "13 bench:   FAILING, status ${rc}, folders ${antes_dirs} before and ${despues_dirs} after"
 	fi
-	# 13a: and the marker of the live bench is still there
-	if grep -q "^pid: ${pid_cebo}\$" "${MARCA_A}" 2>/dev/null; then
-		anota_fila OK; echo "13a marker: OK, and the marker of the live one is still there"
+	# 13a: and the file of the live bench is as it was
+	if grep -q "^pid: ${pid_cebo}\$" "${CERR}" 2>/dev/null; then
+		anota_fila OK; echo "13a file:   OK, and the file of the live one is as it was"
 	else
-		anota_fila FAILING; mal "13a marker: FAILING, the marker of the live one, pid ${pid_cebo}, is gone"
+		anota_fila FAILING; mal "13a file:   FAILING, the file of the live one, pid ${pid_cebo}, has changed or is gone"
 	fi
+
+	# 13b: a bench that was killed leaves its file, and the next one goes on
 	kill -9 "${pid_cebo}" 2>/dev/null || true
 	wait "${pid_cebo}" 2>/dev/null || true
-	limpia_arnes
-
-	# 13b: with a dead pid in the marker, it takes the marker out, goes
-	# on, and writes its own
-	printf 'pid: 999999\nrun: test\nstarted: test\n' > "${MARCA_A}"
-	mkdir -p "${MARCA_A}.lock"
-	salida_b="$(bash "${ARNES}" 2>&1)" || true
-	if ! echo "${salida_b}" | grep -q "which is gone; removing it"; then
-		anota_fila FAILING; mal "13b stale:  FAILING, a marker with a dead pid was not removed"
-	elif ! echo "${salida_b}" | grep -q "got past the start"; then
-		anota_fila FAILING; mal "13b stale:  FAILING, it removed the marker and did not go on"
-	elif echo "${salida_b}" | grep -q "another bench is already running"; then
-		anota_fila FAILING; mal "13b stale:  FAILING, it refused over a marker with a dead pid"
-	elif ! echo "${salida_b}" | grep -q "COPY: marker removed"; then
-		anota_fila FAILING; mal "13b stale:  FAILING, it did not get to remove its own marker"
+	quedo="$(hay "${CERR}")"
+	salida_b="$(bash "${CAJON}/entero.sh" 2>&1)" || true
+	if [ "${quedo}" = yes ] && echo "${salida_b}" | grep -q "got past the start"; then
+		anota_fila OK; echo "13b killed: OK, the file of a bench that was killed does not stop the next one"
 	else
-		anota_fila OK; echo "13b stale:  OK, it removes a marker with a dead pid, goes on, and removes its own at the end"
-	fi
-	limpia_arnes
-
-	# 13c, red: without the refusal, the second bench goes on
-	# with the first one alive
-	ARNES_SIN_GUARDA="${CAJON}/singuarda-p2-guard-test.sh"
-	sed 's|^if \[ -n "${OTRO}" \]; then|if false; then|' "${ARNES}" > "${ARNES_SIN_GUARDA}"
-	chmod +x "${ARNES_SIN_GUARDA}"
-	if cmp -s "${ARNES}" "${ARNES_SIN_GUARDA}"; then
-		anota_fila FAILING; mal "13c red:    FAILING, the edit changed nothing"
-	else
-		limpia_arnes
-		bash "${ARNES_LARGO}" > "${CAJON}/a13c-cebo.txt" 2>&1 &
-		pid_cebo3=$!
-		espera_linea "${CAJON}/a13c-cebo.txt" "got past the start" 15 || true
-		salida_c="$(bash "${ARNES_SIN_GUARDA}" 2>&1)" || true
-		if echo "${salida_c}" | grep -q "got past the start"; then
-			anota_fila OK; echo "13c red:    OK, without the refusal the second bench goes on with the first one alive"
-		else
-			anota_fila FAILING; mal "13c red:    FAILING, it stops without the refusal, so row 13 shows nothing"
-		fi
-		kill -9 "${pid_cebo3}" 2>/dev/null || true
-		wait "${pid_cebo3}" 2>/dev/null || true
-		limpia_arnes
+		anota_fila FAILING; mal "13b killed: FAILING, file left by the one that was killed: ${quedo}; the next one said [${salida_b}]"
 	fi
 
-	# 13d: a bench that ends well takes its marker away
-	limpia_arnes
-	salida_d="$(bash "${ARNES}" 2>&1)" || true
-	if echo "${salida_d}" | grep -q "COPY: marker removed" && [ ! -e "${MARCA_A}" ] && [ ! -d "${MARCA_A}.lock" ]; then
-		anota_fila OK; echo "13d leaves: OK, a bench that ends well leaves neither marker nor lock"
+	# 13c, red: without the refusal, the second bench goes on with the first one
+	# alive
+	: > "${CAJON}/queda"
+	QUEDA="${CAJON}/queda" bash "${CAJON}/entero.sh" > "${CAJON}/a13c-cebo.txt" 2>&1 &
+	pid_cebo=$!
+	espera_linea "${CAJON}/a13c-cebo.txt" "got past the start" 15 || true
+	salida_c="$(bash "${CAJON}/singuarda.sh" 2>&1)" || true
+	if echo "${salida_c}" | grep -q "got past the start"; then
+		anota_fila OK; echo "13c red:    OK, without the refusal the second bench goes on with the first one alive"
 	else
-		anota_fila FAILING; mal "13d leaves: FAILING, marker there: $(hay "${MARCA_A}"), lock there: $(hay "${MARCA_A}.lock")"
+		anota_fila FAILING; mal "13c red:    FAILING, it stops without the refusal, so row 13 shows nothing"
+	fi
+	rm -f "${CAJON}/queda"
+	wait "${pid_cebo}" 2>/dev/null || true
+
+	# 13d: a bench that ends leaves no file
+	rm -f "${CERR}"
+	salida_d="$(bash "${CAJON}/entero.sh" 2>&1)" || true
+	if echo "${salida_d}" | grep -q "COPY: lock released" && [ ! -e "${CERR}" ]; then
+		anota_fila OK; echo "13d leaves: OK, a bench that ends leaves no file"
+	else
+		anota_fila FAILING; mal "13d leaves: FAILING, file there: $(hay "${CERR}")"
 	fi
 
-	# 13e, red: without that step, the marker outlives the bench
-	ARNES_SIN_RET="${CAJON}/sinretirada-p2-guard-test.sh"
-	sed 's|^retira_marca_banco$|: # taken out on purpose|' "${ARNES}" > "${ARNES_SIN_RET}"
-	chmod +x "${ARNES_SIN_RET}"
-	limpia_arnes
-	bash "${ARNES_SIN_RET}" > "${CAJON}/a13e.txt" 2>&1 || true
-	if [ -e "${MARCA_A}" ]; then
-		anota_fila OK; echo "13e red:    OK, without that step the marker outlives the bench"
+	# 13e, red: without that step, the file outlives the bench
+	bash "${CAJON}/sinsoltar.sh" > "${CAJON}/a13e.txt" 2>&1 || true
+	if [ -e "${CERR}" ]; then
+		anota_fila OK; echo "13e red:    OK, without that step the file outlives the bench"
 	else
-		anota_fila FAILING; mal "13e red:    FAILING, the marker goes without that step, so row 13d shows nothing"
+		anota_fila FAILING; mal "13e red:    FAILING, the file goes without that step, so row 13d shows nothing"
 	fi
-	limpia_arnes
 
-	# 13f: a bench does not take away the marker of another. The function is taken
-	# from the bench, and the row fails if it is not there.
-	printf 'pid: 999998\nrun: another\nstarted: test\n' > "${MARCA_A}"
-	mkdir -p "${MARCA_A}.lock"
-	RETIRA="${CAJON}/retira-p2-guard-test.sh"
-	{
-		printf 'MARCA_BANCO="%s"\nCERROJO="%s.lock"\n' "${MARCA_A}" "${MARCA_A}"
-		sed -n '/^retira_marca_banco() {/,/^}/p' "${BANCO}"
-		echo retira_marca_banco
-	} > "${RETIRA}"
-	bash "${RETIRA}" 2>/dev/null || true
-	if grep -q 'rm -f -- "${MARCA_BANCO}"$' "${RETIRA}" \
-		&& [ -e "${MARCA_A}" ] && grep -q "^pid: 999998\$" "${MARCA_A}"; then
-		anota_fila OK; echo "13f other:  OK, a bench leaves alone the marker of another"
+	# 13f: eight that start at the same moment, over a file that a dead one left.
+	# The first one stays until the eight have ended or refused.
+	printf 'pid: 999999\nrun: test\nstarted: test\n' > "${CERR}"
+	: > "${CAJON}/queda"
+	pids_ocho=""
+	for i in 1 2 3 4 5 6 7 8; do
+		QUEDA="${CAJON}/queda" bash "${CAJON}/entero.sh" > "${CAJON}/a13f-${i}.txt" 2>&1 &
+		pids_ocho="${pids_ocho} $!"
+	done
+	espera_i=0
+	while [ "$(cat "${CAJON}"/a13f-[1-8].txt | grep -c "refusing to run" || true)" -lt 7 ] && [ "${espera_i}" -lt 150 ]; do
+		sleep 0.1; espera_i=$((espera_i + 1))
+	done
+	rm -f "${CAJON}/queda"
+	# shellcheck disable=SC2086
+	wait ${pids_ocho} 2>/dev/null || true
+	llegaron=$(pasaron "${CAJON}"/a13f-[1-8].txt)
+	if [ "${llegaron}" -eq 1 ]; then
+		anota_fila OK; echo "13f eight:  OK, of eight that start at once over an old file, one gets past"
 	else
-		anota_fila FAILING; mal "13f other:  FAILING, it removed the marker of another"
+		anota_fila FAILING; mal "13f eight:  FAILING, of eight that start at once over an old file, ${llegaron} got past"
 	fi
-	limpia_arnes
 
-	# 13g: two benches that start at the same moment. One of them has to refuse.
-	limpia_arnes
-	bash "${ARNES_SOLAPA}" > "${CAJON}/a13g-1.txt" 2>&1 &
-	pa=$!
-	bash "${ARNES_SOLAPA}" > "${CAJON}/a13g-2.txt" 2>&1 &
-	pb=$!
-	wait "${pa}" 2>/dev/null || true
-	wait "${pb}" 2>/dev/null || true
-	llegaron=$(cat "${CAJON}/a13g-1.txt" "${CAJON}/a13g-2.txt" 2>/dev/null | grep -c "got past the start")
-	if [ "${llegaron}" -le 1 ]; then
-		anota_fila OK; echo "13g both:   OK, of two that start at once ${llegaron} got past"
-	else
-		anota_fila FAILING; mal "13g both:   FAILING, of two that start at once ${llegaron} got past"
-	fi
-	limpia_arnes
-
-	# 13h: two at once again, with the window between them held open. The one
-	# that has the lock waits before it writes its marker, and the other waits
-	# after it asks for a live bench, so the marker shows up in between. Only
-	# one may get past. 13i, red: the same with the wait as it was, which also
-	# ended when it saw a marker. Both get past.
-	ARNES_VENTANA="${CAJON}/ventana-p2-guard-test.sh"
-	ARNES_VIEJO="${CAJON}/viejo-p2-guard-test.sh"
-	awk '/^printf .pid: / { print "sleep 0.5" } { print } $0 == "\t\tOTRO=\"\"" { print "\t\tsleep 1" }' "${ARNES_SOLAPA}" > "${ARNES_VENTANA}"
-	awk '{ print } $0 == "\t\tsleep 1" { print "\t\t[ -f \"${MARCA_BANCO}\" ] && break" }' "${ARNES_VENTANA}" > "${ARNES_VIEJO}"
-	a_la_vez() {
-		# a_la_vez <script> <files>: starts it twice at once and prints how many
-		# of the two got past the start.
-		limpia_arnes
-		bash "$1" > "$2-1.txt" 2>&1 &
-		pa=$!
-		bash "$1" > "$2-2.txt" 2>&1 &
-		pb=$!
-		wait "${pa}" 2>/dev/null || true
-		wait "${pb}" 2>/dev/null || true
-		limpia_arnes
-		cat "$2-1.txt" "$2-2.txt" | grep -c "got past the start" || true
+	# 13g: a bench opens the file of another one, which then ends and removes it. A
+	# third makes a new file and takes the lock. The first one now locks a file
+	# with no name, and has to find that out. 13h, red: without looking at the
+	# name, two of them are running.
+	por_la_ventana() {
+		# por_la_ventana <copy>: prints how many of the last two are running.
+		rm -f "${CERR}"
+		: > "${CAJON}/queda1"; : > "${CAJON}/queda3"; : > "${CAJON}/espera"
+		QUEDA="${CAJON}/queda1" bash "${CAJON}/entero.sh" > "$1-1.txt" 2>&1 &
+		p1=$!
+		espera_linea "$1-1.txt" "got past the start" 15 || true
+		QUEDA="${CAJON}/queda3" ESPERA="${CAJON}/espera" bash "$1" > "$1-2.txt" 2>&1 &
+		p2=$!
+		espera_linea "$1-2.txt" "opened the file" 15 || true
+		rm -f "${CAJON}/queda1"
+		wait "${p1}" 2>/dev/null || true
+		QUEDA="${CAJON}/queda3" bash "${CAJON}/entero.sh" > "$1-3.txt" 2>&1 &
+		p3=$!
+		espera_linea "$1-3.txt" "got past the start" 15 || true
+		rm -f "${CAJON}/espera"
+		espera_linea "$1-2.txt" "got past the start\|refusing to run" 15 || true
+		rm -f "${CAJON}/queda3"
+		wait "${p2}" "${p3}" 2>/dev/null || true
+		pasaron "$1-2.txt" "$1-3.txt"
 	}
-	largo() { wc -l < "$1"; }
-	if [ $(($(largo "${ARNES_VENTANA}") - $(largo "${ARNES_SOLAPA}"))) -ne 2 ] || [ $(($(largo "${ARNES_VIEJO}") - $(largo "${ARNES_VENTANA}"))) -ne 1 ]; then
-		anota_fila FAILING; mal "13h window: FAILING, the copies do not hold the window open"
-		anota_fila FAILING; mal "13i red:    FAILING, the copies do not hold the window open"
+	llegaron=$(por_la_ventana "${CAJON}/ventana.sh")
+	if [ "${llegaron}" -eq 1 ]; then
+		anota_fila OK; echo "13g window: OK, a bench that locked a file with no name begins again, and refuses"
 	else
-		llegaron=$(a_la_vez "${ARNES_VENTANA}" "${CAJON}/a13h")
-		if [ "${llegaron}" -eq 1 ]; then
-			anota_fila OK; echo "13h window: OK, with the window held open only one got past"
-		else
-			anota_fila FAILING; mal "13h window: FAILING, with the window held open ${llegaron} got past"
-		fi
-		llegaron=$(a_la_vez "${ARNES_VIEJO}" "${CAJON}/a13i")
-		if [ "${llegaron}" -eq 2 ]; then
-			anota_fila OK; echo "13i red:    OK, with a wait that ends at any marker both got past"
-		else
-			anota_fila FAILING; mal "13i red:    FAILING, with a wait that ends at any marker ${llegaron} got past, so row 13h shows nothing"
-		fi
+		anota_fila FAILING; mal "13g window: FAILING, ${llegaron} of the two got past"
 	fi
-	rm -f "${ARNES}" "${ARNES_LARGO}" "${ARNES_SOLAPA}" "${ARNES_SIN_GUARDA}" "${ARNES_SIN_RET}" "${ARNES_VENTANA}" "${ARNES_VIEJO}"
+	llegaron=$(por_la_ventana "${CAJON}/sinmirar.sh")
+	if [ "${llegaron}" -eq 2 ]; then
+		anota_fila OK; echo "13h red:    OK, without looking at the name both got past"
+	else
+		anota_fila FAILING; mal "13h red:    FAILING, without looking at the name ${llegaron} got past, so row 13g shows nothing"
+	fi
 fi
 
 n_filas=$(grep -c . "${ROW_LOG}" || true)
