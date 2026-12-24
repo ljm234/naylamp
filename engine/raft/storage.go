@@ -94,10 +94,14 @@ var (
 	ErrStorageClosed = errors.New("raft: storage is closed")
 	// ErrEntryTooLarge rejects an entry above the on-disk bound.
 	ErrEntryTooLarge = errors.New("raft: entry data exceeds limit")
+
+	// errTornTail is why readEntries stopped when what follows is cut short or
+	// damaged, as a crash in the middle of an append leaves it.
+	errTornTail = errors.New("raft: torn tail")
 )
 
 // OpenStorage opens (or initializes) a node's durable state under dir and
-// replays it: the snapshot, the hard state, then every log segment in order
+// replays it: the hard state, the snapshot, then every log segment in order
 // with supersession, truncating a torn tail on the final segment as the WAL of
 // engine/persist does. Entries the snapshot already covers are discarded during
 // replay (a crash between saving a snapshot and compacting leaves them behind;
@@ -208,10 +212,10 @@ func applyReplayed(entries []Entry, e Entry) ([]Entry, error) {
 	}
 }
 
-// replaySegment reads one segment. Any unreadable block on the final segment
-// is a torn tail: the file is truncated to the last good offset and the scan
-// stops cleanly. The same damage on an earlier segment cannot be a torn
-// write and is corruption.
+// replaySegment reads one segment. A torn tail on the final segment is what a
+// crash leaves: the file is truncated to the last good offset and the replay
+// goes on. The same damage on an earlier segment cannot be a torn write and is
+// corruption. A read that fails is neither, and the file is left as it is.
 func (s *Storage) replaySegment(num uint64, final bool) ([]Entry, error) {
 	path := s.segmentPath(num)
 	f, err := os.OpenFile(path, os.O_RDWR, 0o600) //nolint:gosec // path is built from a caller-provided data dir, not untrusted input
@@ -220,43 +224,62 @@ func (s *Storage) replaySegment(num uint64, final bool) ([]Entry, error) {
 	}
 	defer func() { _ = f.Close() }()
 
-	var entries []Entry
+	entries, good, err := readEntries(f)
+	if err == nil {
+		return entries, nil
+	}
+	if !errors.Is(err, errTornTail) {
+		return nil, fmt.Errorf("raft: read segment %d after offset %d: %w", num, good, err)
+	}
+	if !final {
+		return nil, fmt.Errorf("%w: segment %d at offset %d: %v", ErrCorruptLog, num, good, err)
+	}
+	if terr := f.Truncate(good); terr != nil {
+		return nil, fmt.Errorf("raft: truncate torn tail: %w", terr)
+	}
+	if serr := f.Sync(); serr != nil {
+		return nil, fmt.Errorf("raft: sync after truncate: %w", serr)
+	}
+	return entries, nil
+}
+
+// readEntries reads the entries of a segment, and returns them with the offset
+// past the last one. The error is nil when the segment ends there. It wraps
+// errTornTail when the next block is cut short, damaged or not an entry, and
+// otherwise it is the one of the read that failed.
+func readEntries(r io.Reader) (entries []Entry, good int64, err error) {
+	c := &countingReader{r: r}
 	for {
-		offset, err := f.Seek(0, io.SeekCurrent)
-		if err != nil {
-			return nil, fmt.Errorf("raft: segment offset: %w", err)
-		}
-		typ, payload, rerr := persist.ReadBlock(f)
-		if rerr == io.EOF {
-			return entries, nil
-		}
-		if rerr != nil || typ != persist.BlockRaftEntry {
-			if !final {
-				return nil, fmt.Errorf("%w: segment %d at offset %d", ErrCorruptLog, num, offset)
-			}
-			if terr := f.Truncate(offset); terr != nil {
-				return nil, fmt.Errorf("raft: truncate torn tail: %w", terr)
-			}
-			if serr := f.Sync(); serr != nil {
-				return nil, fmt.Errorf("raft: sync after truncate: %w", serr)
-			}
-			return entries, nil
+		typ, payload, rerr := persist.ReadBlock(c)
+		switch {
+		case errors.Is(rerr, io.EOF):
+			return entries, good, nil
+		case persist.IsTorn(rerr):
+			return entries, good, fmt.Errorf("%w: %v", errTornTail, rerr)
+		case rerr != nil:
+			return entries, good, rerr
+		case typ != persist.BlockRaftEntry:
+			return entries, good, fmt.Errorf("%w: block type %d", errTornTail, typ)
 		}
 		e, derr := decodeEntryPayload(payload)
 		if derr != nil {
-			if !final {
-				return nil, fmt.Errorf("%w: segment %d at offset %d: %v", ErrCorruptLog, num, offset, derr)
-			}
-			if terr := f.Truncate(offset); terr != nil {
-				return nil, fmt.Errorf("raft: truncate torn tail: %w", terr)
-			}
-			if serr := f.Sync(); serr != nil {
-				return nil, fmt.Errorf("raft: sync after truncate: %w", serr)
-			}
-			return entries, nil
+			return entries, good, fmt.Errorf("%w: %v", errTornTail, derr)
 		}
 		entries = append(entries, e)
+		good = c.n
 	}
+}
+
+// countingReader counts the bytes that were read through it.
+type countingReader struct {
+	r io.Reader
+	n int64
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+	return n, err
 }
 
 // AppendEntries writes a contiguous batch and fsyncs once. The first index

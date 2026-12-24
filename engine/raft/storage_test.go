@@ -1,10 +1,13 @@
 package raft
 
 import (
+	"bytes"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
+	"testing/iotest"
 
 	"naylamp/engine/cluster"
 	"naylamp/engine/persist"
@@ -162,6 +165,39 @@ func TestStorage_TornTailTruncatedAndAppendContinues(t *testing.T) {
 	_, _, _, got2 := func() (*Storage, HardState, *Snapshot, []Entry) { return openForTest(t, dir) }()
 	if len(got2) != 3 || string(got2[2].Data) != "after-tear" {
 		t.Fatalf("post-tear append lost: %+v", got2)
+	}
+}
+
+// TestReadEntries_AFailedReadIsNotATornTail reads the same bytes twice: whole
+// entries, alone or with a part of another one. When the segment ends there, the
+// part is a torn tail and replaySegment truncates it. When the disk fails there,
+// the rest may be entries that this node acknowledged, so the error has to be
+// the one of the read, and nothing may be truncated.
+func TestReadEntries_AFailedReadIsNotATornTail(t *testing.T) {
+	var segment bytes.Buffer
+	for i := uint64(1); i <= 3; i++ {
+		if _, err := persist.WriteBlock(&segment, persist.BlockRaftEntry, encodeEntryPayload(dataEnt(i, 1, "data"))); err != nil {
+			t.Fatalf("write entry %d: %v", i, err)
+		}
+	}
+	two := int64(segment.Len() / 3 * 2)
+	errDisk := errors.New("input/output error")
+	for _, c := range []struct {
+		name string
+		cut  int64
+		want error
+	}{
+		{"between entries", two, nil},
+		{"inside an entry", two + 20, errTornTail},
+	} {
+		entries, good, err := readEntries(bytes.NewReader(segment.Bytes()[:c.cut]))
+		if len(entries) != 2 || good != two || !errors.Is(err, c.want) {
+			t.Errorf("%s, the segment ends: got %d entries, offset %d, err %v, want 2, %d and %v", c.name, len(entries), good, err, two, c.want)
+		}
+		failing := io.MultiReader(bytes.NewReader(segment.Bytes()[:c.cut]), iotest.ErrReader(errDisk))
+		if _, _, err := readEntries(failing); !errors.Is(err, errDisk) || errors.Is(err, errTornTail) {
+			t.Errorf("%s, the read fails: got err %v, want the error of the read", c.name, err)
+		}
 	}
 }
 

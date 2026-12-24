@@ -1,6 +1,9 @@
 package persist
 
-import "io"
+import (
+	"errors"
+	"io"
+)
 
 // This file exposes the block framing to sibling packages. The framing itself
 // (magic, version, type, CRC32C) lives in format.go and is used internally by
@@ -37,4 +40,13 @@ func WriteBlock(w io.Writer, typ BlockType, payload []byte) (int, error) {
 // ErrUnknownVersion or ErrChecksum otherwise.
 func ReadBlock(r io.Reader) (BlockType, []byte, error) {
 	return readBlock(r)
+}
+
+// IsTorn reports whether an error of ReadBlock says that the block is cut short
+// or damaged, which is what a crash in the middle of an append leaves at the end
+// of a log. Apart from io.EOF, any other error is a read that failed. It says
+// nothing of what the file holds, so it must neither end a log nor truncate it.
+func IsTorn(err error) bool {
+	return errors.Is(err, ErrShortBlock) || errors.Is(err, ErrChecksum) ||
+		errors.Is(err, ErrBadMagic) || errors.Is(err, ErrUnknownVersion)
 }

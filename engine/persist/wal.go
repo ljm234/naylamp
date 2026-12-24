@@ -2,7 +2,9 @@ package persist
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"sync"
 
@@ -231,9 +233,7 @@ func (wal *WAL) Close() error {
 }
 
 // scanSegment reads a WAL segment and returns the highest LSN it contains and
-// the byte offset just past the last valid record. A torn or corrupt tail (from
-// a crash mid-append) ends the scan; validEnd marks where clean data stops, so
-// callers can truncate the torn bytes. A missing file returns zero.
+// the byte offset just past the last valid record. A missing file returns zero.
 func scanSegment(path string) (lastLSN uint64, validEnd int64, err error) {
 	f, oerr := os.Open(path) //nolint:gosec // path is built from a caller-provided data dir, not untrusted input
 	if oerr != nil {
@@ -243,13 +243,21 @@ func scanSegment(path string) (lastLSN uint64, validEnd int64, err error) {
 		return 0, 0, fmt.Errorf("persist: open segment for scan: %w", oerr)
 	}
 	defer func() { _ = f.Close() }()
+	return scanRecords(bufio.NewReader(f))
+}
 
-	r := bufio.NewReader(f)
+// scanRecords is scanSegment over an open segment. A torn or corrupt tail (from
+// a crash mid-append) ends the scan; validEnd marks where clean data stops, so
+// callers can truncate the torn bytes. A read that fails is an error and not an
+// end: the records after it were not seen, and truncating there would lose them.
+func scanRecords(r io.Reader) (lastLSN uint64, validEnd int64, err error) {
 	for {
 		typ, payload, rerr := readBlock(r)
-		if rerr != nil {
-			// EOF or torn/corrupt tail: stop; validEnd is the last good offset.
+		if errors.Is(rerr, io.EOF) || IsTorn(rerr) {
 			return lastLSN, validEnd, nil
+		}
+		if rerr != nil {
+			return lastLSN, validEnd, fmt.Errorf("persist: read wal segment for scan: %w", rerr)
 		}
 		if typ != BlockWALRecord {
 			return lastLSN, validEnd, fmt.Errorf("persist: unexpected block type %d in wal segment", typ)

@@ -1,8 +1,12 @@
 package persist
 
 import (
+	"bytes"
+	"errors"
+	"io"
 	"os"
 	"testing"
+	"testing/iotest"
 
 	"naylamp/engine/vector"
 )
@@ -291,3 +295,30 @@ func TestWAL_RotationSurvivesReopen(t *testing.T) {
 		t.Fatalf("record count: got %d want %d", len(records), first+1)
 	}
 }
+
+// TestScanRecords_AFailedReadIsNotATornTail reads the same bytes twice: whole
+// records and a part of another one. When the file ends there, the scan ends at
+// the last whole record, and its caller truncates what follows. When the disk
+// fails there, the scan has to say so, because the rest may be good records.
+func TestScanRecords_AFailedReadIsNotATornTail(t *testing.T) {
+	var segment bytes.Buffer
+	for lsn := uint64(1); lsn <= 3; lsn++ {
+		rec := WALRecord{LSN: lsn, Op: OpUpsert, Vector: makeVec(lsn, 4)}
+		if _, err := writeBlock(&segment, BlockWALRecord, encodeWALRecord(rec)); err != nil {
+			t.Fatalf("write record %d: %v", lsn, err)
+		}
+	}
+	two := segment.Len() / 3 * 2
+	for name, cut := range map[string]int{"between records": two, "inside a record": two + headerSize + 5} {
+		lsn, end, err := scanRecords(bytes.NewReader(segment.Bytes()[:cut]))
+		if err != nil || lsn != 2 || end != int64(two) {
+			t.Errorf("%s, the file ends: got lsn %d, end %d, err %v, want 2, %d and no error", name, lsn, end, err, two)
+		}
+		failing := io.MultiReader(bytes.NewReader(segment.Bytes()[:cut]), iotest.ErrReader(errDisk))
+		if _, _, err := scanRecords(failing); !errors.Is(err, errDisk) {
+			t.Errorf("%s, the read fails: got err %v, want the error of the read", name, err)
+		}
+	}
+}
+
+var errDisk = errors.New("input/output error")

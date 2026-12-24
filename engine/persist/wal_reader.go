@@ -65,10 +65,7 @@ func readSegmentInto(records *[]WALRecord, path string) (done bool, err error) {
 			// Any unreadable block on the tail (truncated, bad checksum, or
 			// unrecognizable magic) is the mark of a crash mid-append. Stop
 			// cleanly: everything before it is durable, everything after is not.
-			if errors.Is(rerr, ErrShortBlock) ||
-				errors.Is(rerr, ErrChecksum) ||
-				errors.Is(rerr, ErrBadMagic) ||
-				errors.Is(rerr, ErrUnknownVersion) {
+			if IsTorn(rerr) {
 				return true, nil
 			}
 			return false, fmt.Errorf("persist: read wal segment: %w", rerr)
