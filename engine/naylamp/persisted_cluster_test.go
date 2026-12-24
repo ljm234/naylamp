@@ -102,11 +102,11 @@ func TestPersisted_ClusterReachesPersistedPastCommitted(t *testing.T) {
 		return false
 	}
 
-	// If the construction failed to open the gap, this row must say so rather
+	// If the construction failed to open the gap, this test has to fail rather
 	// than pass: two readings that agree prove nothing about a difference.
 	if holds(committed) {
-		t.Skipf("replica %d learned the commit before the cut, so this seed did not reach the gap; "+
-			"committed=%d persisted=%d", laggard, len(committed), len(persisted))
+		t.Fatalf("replica %d learned the commit before the cut, so this seed did not reach the gap: committed=%d persisted=%d",
+			laggard, len(committed), len(persisted))
 	}
 	if !holds(persisted) {
 		t.Fatalf("replica %d does not hold the acknowledged entry on disk at all, so the cut took more than the commit index: committed=%d persisted=%d",

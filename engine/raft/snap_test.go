@@ -58,10 +58,12 @@ func makeSnapLeader(t *testing.T, seed uint64, entries int, compactTo uint64, im
 	return r
 }
 
-// pump moves messages between the leader and one follower until quiet,
-// dropping node 3 traffic on the floor. The filter may swallow or duplicate
-// specific deliveries to exercise loss and reordering; it receives each
-// message and returns how many times to deliver it.
+// pump delivers up to budget messages between the leader and one follower,
+// dropping node 3 traffic on the floor. When there is none left it ticks the
+// leader until it sends one, because what recovers a lost message is the next
+// heartbeat and not every tick has one. The filter may swallow or duplicate
+// specific deliveries to exercise loss and reordering; it receives each message
+// and returns how many times to deliver it.
 func pump(t *testing.T, leader, follower *Raft, budget int, filter func(Message) int) []*Snapshot {
 	t.Helper()
 	var installed []*Snapshot
@@ -72,13 +74,12 @@ func pump(t *testing.T, leader, follower *Raft, budget int, filter func(Message)
 		}
 		queue = append(queue, rd.Msgs...)
 	}
-	drain(leader.Tick())
 	for i := 0; i < budget; i++ {
-		if len(queue) == 0 {
+		for ticks := 0; len(queue) == 0 && ticks < leader.opts.HeartbeatTicks; ticks++ {
 			drain(leader.Tick())
-			if len(queue) == 0 {
-				break
-			}
+		}
+		if len(queue) == 0 {
+			t.Fatalf("the leader sent nothing in %d ticks", leader.opts.HeartbeatTicks)
 		}
 		m := queue[0]
 		queue = queue[1:]
@@ -154,17 +155,24 @@ func TestSnap_LossAndDuplicationResyncViaOffset(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new follower: %v", err)
 	}
-	firstSnapSeen := false
+	// Only the chunks of this follower count. The leader sends one to the third
+	// member of the group too, which is not here, and to drop that one would drop
+	// nothing.
+	dropped, doubled := 0, 0
 	installed := pump(t, leader, follower, 400, func(m Message) int {
-		if m.Kind == MsgSnap && m.Offset == 0 && !firstSnapSeen {
-			firstSnapSeen = true
+		if m.Kind != MsgSnap || m.Offset != 0 || m.To != follower.ID() {
+			return 1
+		}
+		if dropped == 0 {
+			dropped++
 			return 0 // dropped: only the tick-driven retransmission recovers
 		}
-		if m.Kind == MsgSnap && m.Offset == 0 {
-			return 2 // duplicated: the second copy must be refused and resync
-		}
-		return 1
+		doubled++
+		return 2 // duplicated: the second copy must be refused and resync
 	})
+	if dropped != 1 || doubled == 0 {
+		t.Fatalf("the first chunk was dropped %d times and doubled %d times, want 1 and at least 1", dropped, doubled)
+	}
 	if len(installed) != 1 || installed[0].Index != 5 {
 		t.Fatalf("install under loss and duplication failed: %+v", installed)
 	}

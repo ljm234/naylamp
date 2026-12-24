@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"math"
@@ -161,6 +162,10 @@ func TestFaultlogDup(t *testing.T) {
 	last := got[len(got)-1]
 	if id := binary.LittleEndian.Uint64(last.Data[1:9]); id != 5 {
 		t.Fatalf("duplicate id=%d, want 5 (the last committed upsert)", id)
+	}
+	// The workload ends with that upsert, so it is the entry right before.
+	if original := got[len(got)-2]; !bytes.Equal(last.Data, original.Data) {
+		t.Fatalf("the duplicate is % x and the original % x", last.Data, original.Data)
 	}
 	if gotHS.Commit != last.Index {
 		t.Fatalf("commit=%d does not cover the duplicate at %d", gotHS.Commit, last.Index)

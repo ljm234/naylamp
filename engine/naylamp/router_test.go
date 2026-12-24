@@ -227,11 +227,13 @@ func TestRouter_RedirectFollowsTheHint(t *testing.T) {
 		t.Fatalf("cluster did not converge")
 	}
 
-	// One shard whose group is rotated so its first target is a follower: the
-	// first attempt must be redirected to the leader by the hint.
+	// One shard whose group is rotated so its first target is a follower and the
+	// leader is the last of the three: the hint of the first answer has to take
+	// the second attempt to the leader. A router that went to the next member
+	// instead would get there too, one attempt later.
 	rotated := rotateSoLeaderNotFirst(cfg.Nodes, lead)
-	if rotated[0].ID == lead {
-		t.Fatalf("rotation left the leader first")
+	if rotated[2].ID != lead {
+		t.Fatalf("rotation did not leave the leader last: %+v, leader %v", rotated, lead)
 	}
 	sm := cluster.ShardMap{Groups: []cluster.Config{{Nodes: rotated}}}
 	router, err := NewRouter(routerID, sm)
@@ -246,6 +248,9 @@ func TestRouter_RedirectFollowsTheHint(t *testing.T) {
 	pumpWithRouter(t, nodes, router, frames, 4000)
 	if res, ok := router.Result(op); !ok || res.Status != StatusOK || res.Index == 0 || res.Exhausted {
 		t.Fatalf("redirected upsert did not complete OK: %+v ok=%v", res, ok)
+	}
+	if router.reqSeq != 2 {
+		t.Fatalf("the upsert took %d attempts, want 2: the hint of the first answer names the leader", router.reqSeq)
 	}
 }
 

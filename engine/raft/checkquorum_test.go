@@ -258,8 +258,10 @@ func TestRaft_CheckQuorum_FreshLeaderGrace(t *testing.T) {
 	if h.nodes[leadID].Role() == RoleLeader {
 		t.Fatalf("isolated leader never demoted within budget")
 	}
-	if survived < et {
-		t.Fatalf("isolated leader demoted after only %d ticks, less than one grace window (%d): the becomeLeader seed did not protect the first window", survived, et)
+	// Without the seed the first window fails already, and the leader is gone
+	// after the windows of the hysteresis alone.
+	if hysteresis := lead.checkQuorumWindows * et; survived <= hysteresis {
+		t.Fatalf("isolated leader demoted after %d ticks, want more than the %d of the hysteresis: the becomeLeader seed did not protect the first window", survived, hysteresis)
 	}
 	if h.nodes[leadID].Term() != termBefore {
 		t.Fatalf("term inflated on demotion: %d -> %d", termBefore, h.nodes[leadID].Term())

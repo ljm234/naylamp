@@ -139,7 +139,7 @@ func compareLogs(replicas []replicaDir, cfg cluster.Config, dim int) (bool, []st
 	for i := 1; i < len(logs); i++ {
 		for k := 0; k < shared; k++ {
 			a, b := logs[0][k], logs[i][k]
-			if a.Op == b.Op && a.ID == b.ID && vecEqual(a.Vec, b.Vec) {
+			if sameCommand(a, b) {
 				continue
 			}
 			mismatches++
@@ -165,7 +165,7 @@ func compareLogs(replicas []replicaDir, cfg cluster.Config, dim int) (bool, []st
 }
 
 // readCommittedCopy opens one cold copy and returns its committed commands. The
-// refusals mirror verify-log exactly, because the two read the same durable
+// refusals are the ones of state-hash, because the two read the same durable
 // state under the same constraints.
 func readCommittedCopy(r replicaDir, cfg cluster.Config, dim int) ([]naylamp.CommittedCommand, string, bool) {
 	// The directory must already exist, because opening a node creates one. A
@@ -192,6 +192,12 @@ func readCommittedCopy(r replicaDir, cfg cluster.Config, dim int) ([]naylamp.Com
 		return nil, fmt.Sprintf("compare-logs: FAILED dir=%s replica=%d reason=decode: %v", r.dir, r.id, cerr), false
 	}
 	return cmds, "", true
+}
+
+// sameCommand reports whether two committed commands do the same thing to the
+// same id with the same vector.
+func sameCommand(a, b naylamp.CommittedCommand) bool {
+	return a.Op == b.Op && a.ID == b.ID && vecEqual(a.Vec, b.Vec)
 }
 
 // describeCommand renders one committed command for an evidence line.

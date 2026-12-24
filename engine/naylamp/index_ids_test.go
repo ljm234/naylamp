@@ -49,14 +49,17 @@ func TestCollection_IndexIDsReadsTheIndexNotTheStore(t *testing.T) {
 		t.Fatalf("Len after dropping id 3 from the store = %d, want 4", col.Len())
 	}
 
-	// Direction two: drop id 4 from the index only. The store keeps its vector,
-	// so its count does not move and the index's set does.
+	// Direction two: drop ids 4 and 5 from the index only. The store keeps their
+	// vectors, so its count does not move and the index's set does. Two are
+	// dropped because with one the index and the store would hold four ids each,
+	// and Len would be right whichever of them it read.
 	col.index.Delete(4)
-	if got, want := col.IndexIDs(), []uint64{1, 2, 3, 5}; !sameIDs(got, want) {
-		t.Fatalf("IndexIDs after dropping id 4 from the index = %v, want %v", got, want)
+	col.index.Delete(5)
+	if got, want := col.IndexIDs(), []uint64{1, 2, 3}; !sameIDs(got, want) {
+		t.Fatalf("IndexIDs after dropping ids 4 and 5 from the index = %v, want %v", got, want)
 	}
 	if col.Len() != 4 {
-		t.Fatalf("Len after dropping id 4 from the index = %d, want 4: the count is following the index", col.Len())
+		t.Fatalf("Len after dropping ids 4 and 5 from the index = %d, want 4: the count is following the index", col.Len())
 	}
 }
 

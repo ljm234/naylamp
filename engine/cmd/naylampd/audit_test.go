@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"naylamp/engine/cluster"
+	"naylamp/engine/naylamp"
 )
 
 // This file holds the red arms of the three audit checks and the green controls
@@ -407,8 +408,31 @@ func TestCompareLogs_RedWhenTheSameIDCarriesADifferentValue(t *testing.T) {
 	}
 }
 
-// TestCompareLogs_RedWhenAPutAndADeleteCollide holds the opcode comparison, the
-// third field the equality test reads, so no part of it is left unpinned.
+// TestSameCommand_EachFieldDecides changes one field at a time. In a log a put
+// always has a vector and a delete never does, so there the vector gives the
+// operation away, and only this test sees a comparison that forgot it.
+func TestSameCommand_EachFieldDecides(t *testing.T) {
+	base := naylamp.CommittedCommand{Op: 1, ID: 4, Vec: []float32{1, 0, 0}}
+	for name, c := range map[string]struct {
+		cmd  naylamp.CommittedCommand
+		same bool
+	}{
+		"equal":                    {naylamp.CommittedCommand{Op: 1, ID: 4, Vec: []float32{1, 0, 0}}, true},
+		"another operation":        {naylamp.CommittedCommand{Op: 2, ID: 4, Vec: []float32{1, 0, 0}}, false},
+		"another id":               {naylamp.CommittedCommand{Op: 1, ID: 5, Vec: []float32{1, 0, 0}}, false},
+		"another vector":           {naylamp.CommittedCommand{Op: 1, ID: 4, Vec: []float32{1, 0, 1}}, false},
+		"a shorter vector":         {naylamp.CommittedCommand{Op: 1, ID: 4, Vec: []float32{1, 0}}, false},
+		"no vector, as if deleted": {naylamp.CommittedCommand{Op: 1, ID: 4}, false},
+	} {
+		if got := sameCommand(base, c.cmd); got != c.same {
+			t.Errorf("%s: sameCommand = %v, want %v", name, got, c.same)
+		}
+	}
+}
+
+// TestCompareLogs_RedWhenAPutAndADeleteCollide checks that a put on one replica
+// and a delete of the same id on another, at the same position, are a
+// divergence.
 func TestCompareLogs_RedWhenAPutAndADeleteCollide(t *testing.T) {
 	cfg, err := configForReplicas([]cluster.NodeID{1, 2}, "")
 	if err != nil {
@@ -419,8 +443,9 @@ func TestCompareLogs_RedWhenAPutAndADeleteCollide(t *testing.T) {
 	writeCommittedLog(t, dirB, [][]byte{deletePayload(4)}) // same id, opposite operation
 
 	ok, lines := compareLogs([]replicaDir{{1, dirA}, {2, dirB}}, cfg, 3)
-	if ok {
-		t.Fatalf("a put on one replica and a delete on another at the same position must be red:\n%s", strings.Join(lines, "\n"))
+	out := strings.Join(lines, "\n")
+	if ok || !strings.Contains(out, "disagree at command 1") {
+		t.Fatalf("a put on one replica and a delete on another at the same position must be red, and name it:\n%s", out)
 	}
 }
 

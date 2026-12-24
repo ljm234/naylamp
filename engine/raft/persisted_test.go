@@ -3,6 +3,8 @@ package raft
 import (
 	"math/rand/v2"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"naylamp/engine/cluster"
@@ -49,10 +51,20 @@ func restoredRaft(t *testing.T, dir string) (*Raft, []Entry, error) {
 // TestPersisted_WithoutFsyncNothingIsPersisted is R1: entries written
 // through a barrier that does nothing, and then a power cut, cannot
 // come back as persisted.
+//
+// Only the log has the barrier that does nothing. The hard state keeps a real
+// one: without it the cut would take that file too, the directory would not
+// open, and the accessor would not be asked anything.
 func TestPersisted_WithoutFsyncNothingIsPersisted(t *testing.T) {
 	dir := t.TempDir()
 	disk := faultio.NewDisk(faultio.SyncFsync)
-	s, _, _, _, err := OpenStorageWith(dir, 256, faultio.DeafBarrier(disk.Opener()))
+	honest, deaf := disk.Opener(), faultio.DeafBarrier(disk.Opener())
+	s, _, _, _, err := OpenStorageWith(dir, 256, func(path string, flag int, perm os.FileMode) (faultio.File, error) {
+		if strings.HasPrefix(filepath.Base(path), hardStateFile) {
+			return honest(path, flag, perm)
+		}
+		return deaf(path, flag, perm)
+	})
 	if err != nil {
 		t.Fatalf("open with a deaf barrier: %v", err)
 	}
@@ -71,23 +83,13 @@ func TestPersisted_WithoutFsyncNothingIsPersisted(t *testing.T) {
 
 	r, recovered, oerr := restoredRaft(t, dir)
 	if oerr != nil {
-		// Nothing survived well enough to open: the strongest form of "not
-		// persisted", and the row is satisfied.
-		return
+		t.Fatalf("the directory did not open, so the accessor was not asked: %v", oerr)
 	}
-	got := r.PersistedEntries()
-	if len(got) != len(recovered) {
-		t.Fatalf("PersistedEntries reported %d entries and the disk gave up %d", len(got), len(recovered))
+	if len(recovered) != 0 {
+		t.Fatalf("%d of the %d acknowledged entries survived a barrier that does nothing, so this test proves nothing", len(recovered), len(acked))
 	}
-	// The point is not that the number matches the recovery; it is that an
-	// acknowledged entry whose barrier did nothing is not called persisted.
-	for _, e := range got {
-		if e.Index > uint64(len(recovered)) {
-			t.Fatalf("entry %d is reported persisted and did not come off the disk", e.Index)
-		}
-	}
-	if len(got) >= len(acked) {
-		t.Fatalf("every one of the %d acknowledged entries survived a deaf barrier, so this row proved nothing: %d reported", len(acked), len(got))
+	if got := r.PersistedEntries(); len(got) != 0 {
+		t.Fatalf("PersistedEntries reported %d entries and the disk gave up none", len(got))
 	}
 }
 
@@ -111,18 +113,20 @@ func TestPersisted_TornTailIsNotPersisted(t *testing.T) {
 		}
 		// The term is persisted before the entries that carry it, which is the order
 		// a real node uses: it saves the term when it votes and appends at that term
-		// afterwards. It goes in both passes so the write counts stay aligned, and
-		// it goes before the crash is armed because after it the disk may be gone.
+		// afterwards. It goes before the crash is armed, because after it the disk
+		// may be gone. An armed crash counts the writes from there on, so the ones
+		// of the hard state are left out of the counts.
 		if herr := countS.SaveHardState(HardState{Term: 7, Commit: 0}); herr != nil {
 			t.Fatalf("seed %d: counting hard state: %v", seed, herr)
 		}
+		before := counting.Writes()
 		firstAck := 0
 		appendBatches(countS, seed, func() {
 			if firstAck == 0 {
-				firstAck = counting.Writes()
+				firstAck = counting.Writes() - before
 			}
 		})
-		total := counting.Writes()
+		total := counting.Writes() - before
 		if closeErr := countS.Close(); closeErr != nil {
 			t.Fatalf("seed %d: close counting: %v", seed, closeErr)
 		}
@@ -147,9 +151,7 @@ func TestPersisted_TornTailIsNotPersisted(t *testing.T) {
 		}
 		appendBatches(s, seed, nil)
 		if !disk.Crashed() {
-			if crashErr := disk.Crash(faultio.LoseSuffixAt(faultRNG)); crashErr != nil {
-				t.Fatalf("seed %d: cut the power: %v", seed, crashErr)
-			}
+			t.Fatalf("seed %d: the sequence ended before write %d of %d, where the cut was armed", seed, cutAt, total)
 		}
 
 		r, recovered, rerr := restoredRaft(t, dir)
@@ -201,13 +203,9 @@ func TestPersisted_FlippedChecksumIsNotPersisted(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read segment: %v", err)
 	}
-	before := len(raw)
 	raw[len(raw)-3] ^= 0xFF
 	if werr := os.WriteFile(path, raw, 0o600); werr != nil { //nolint:gosec // a path this test just created
 		t.Fatalf("write segment: %v", werr)
-	}
-	if len(raw) != before {
-		t.Fatalf("the sabotage changed the file length, so this row tests truncation and not the checksum")
 	}
 
 	r, _, oerr := restoredRaft(t, dir)

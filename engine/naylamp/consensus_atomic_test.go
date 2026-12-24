@@ -4,6 +4,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"time"
 
 	"naylamp/engine/cluster"
 	"naylamp/engine/raft"
@@ -95,14 +96,19 @@ func TestHost_ConsensusIsOneAcquisition(t *testing.T) {
 	// is what makes every mixed observation attributable to the read itself.
 	victim := hosts[lead]
 
-	const swaps = 200000
+	// The writer goes on until the sampler ends. With a fixed number of swaps, on
+	// a busy machine it could make them all before the sampler ran.
 	var wg sync.WaitGroup
-	done := make(chan struct{})
+	stop := make(chan struct{})
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		defer close(done)
-		for i := 0; i < swaps; i++ {
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
 			victim.mu.Lock()
 			if i%2 == 0 {
 				victim.node = fresh
@@ -111,38 +117,37 @@ func TestHost_ConsensusIsOneAcquisition(t *testing.T) {
 			}
 			victim.mu.Unlock()
 		}
+	}()
+	defer func() {
+		close(stop)
+		wg.Wait()
 		// Leave the host holding the node it started with, so the deferred
 		// Close releases what this test opened and nothing else.
-		victim.mu.Lock()
 		victim.node = elected
-		victim.mu.Unlock()
+		_ = fresh.Close()
 	}()
 
-	samples, sawElected, sawFresh := 0, 0, 0
-	for {
-		select {
-		case <-done:
-			wg.Wait()
-			if sawElected == 0 || sawFresh == 0 {
-				t.Fatalf("vacuous run: the sampler saw elected=%d fresh=%d; it must observe both states for a mixture to have been possible", sawElected, sawFresh)
-			}
-			t.Logf("single-acquisition pin: samples=%d elected=%d fresh=%d", samples, sawElected, sawFresh)
-			_ = fresh.Close()
-			return
-		default:
-		}
+	// A mixture is only possible when a swap lands inside a sample, so the samples
+	// have to be among the swaps. The count of the times that two samples in a row
+	// saw different states shows that they are. With a single processor a swap
+	// hardly ever lands there, and this test sees little.
+	const enough, turns = 200000, 100
+	samples, changes, last := 0, 0, electedState
+	for limit := time.Now().Add(time.Minute); samples < enough || changes < turns; samples++ {
 		st := victim.Consensus()
-		samples++
-		switch st {
-		case electedState:
-			sawElected++
-		case freshState:
-			sawFresh++
-		default:
+		if st != electedState && st != freshState {
 			t.Fatalf("torn read: observed role=%v leader=%v term=%d, which is neither the elected state %+v nor the fresh state %+v; the three fields came from different acquisitions",
 				st.Role, st.Leader, st.Term, electedState, freshState)
 		}
+		if st != last {
+			changes++
+			last = st
+		}
+		if samples%1000 == 0 && time.Now().After(limit) {
+			t.Fatalf("vacuous run: in a minute, %d samples and %d changes of state between them; want %d and %d", samples, changes, enough, turns)
+		}
 	}
+	t.Logf("single-acquisition pin: samples=%d changes=%d", samples, changes)
 }
 
 // TestHost_ConsensusReadIsAtomic samples the atomic accessor while a separate
@@ -184,14 +189,15 @@ func TestHost_ConsensusReadIsAtomic(t *testing.T) {
 
 	// The driver churns leadership as hard as the cluster allows: it ticks every
 	// host so elections run, isolates whoever holds office the moment one
-	// appears, and heals shortly after so the next election can resolve. Density
-	// is the whole point. A tear is only observable when a transition lands
-	// between two of the sampler's reads, so a run with a handful of transitions
-	// proves nothing however many times it samples.
+	// appears, and heals as soon as that node has stepped down, so that every
+	// isolation ends in a change of role. Density is the whole point. A tear is
+	// only observable when a transition lands between two of the sampler's reads,
+	// so a run with a handful of transitions proves nothing however many times it
+	// samples.
 	const rounds = 20000
 	var wg sync.WaitGroup
 	done := make(chan struct{})
-	transitions := 0
+	deposings := 0
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -203,8 +209,11 @@ func TestHost_ConsensusReadIsAtomic(t *testing.T) {
 			}
 			net.Tick()
 			if isolated != cluster.None {
-				net.HealAll()
-				isolated = cluster.None
+				if hosts[isolated].Role() != raft.RoleLeader {
+					deposings++
+					net.HealAll()
+					isolated = cluster.None
+				}
 				continue
 			}
 			for _, id := range ids {
@@ -218,7 +227,6 @@ func TestHost_ConsensusReadIsAtomic(t *testing.T) {
 					}
 				}
 				isolated = id
-				transitions++
 				break
 			}
 		}
@@ -237,13 +245,13 @@ func TestHost_ConsensusReadIsAtomic(t *testing.T) {
 			if samples == 0 || leaderSamples == 0 {
 				t.Fatalf("vacuous run: %d samples, %d of them leaders; the churn never produced an observable leader", samples, leaderSamples)
 			}
-			// The transition count is the coverage floor that makes the sample
-			// count mean anything: without deposings there is no window for a
-			// torn read to fall into, and a green run would say nothing.
-			if transitions < 50 {
-				t.Fatalf("insufficient coverage: only %d leader deposings in %d rounds; a torn read has almost no window to appear in", transitions, rounds)
+			// The count of deposings is the coverage floor that makes the sample
+			// count mean anything: without them there is no window for a torn read
+			// to fall into, and a green run would say nothing.
+			if deposings < 50 {
+				t.Fatalf("insufficient coverage: only %d leader deposings in %d rounds; a torn read has almost no window to appear in", deposings, rounds)
 			}
-			t.Logf("consensus atomicity: samples=%d leaderSamples=%d deposings=%d", samples, leaderSamples, transitions)
+			t.Logf("consensus atomicity: samples=%d leaderSamples=%d deposings=%d", samples, leaderSamples, deposings)
 			return
 		default:
 		}

@@ -110,10 +110,15 @@ func TestCrashInject_TruncatedMidRecord(t *testing.T) {
 	}
 	active := segmentPath(dir, nums[len(nums)-1])
 	fullSize := fileSize(t, active)
+	// Every record is an upsert of the same dimension, so they all have one size.
+	recordSize := fullSize / n
+	if len(nums) != 1 || fullSize%n != 0 {
+		t.Fatalf("want %d records of one size in one segment, got %d bytes in %d segments", n, fullSize, len(nums))
+	}
 
 	// Try truncating at every byte offset from full size down to 1. At each, the
-	// recovered record count must be between 0 and n, monotic-ish, and recovery
-	// must never fail or panic.
+	// records that are whole must come back and no other, and recovery must never
+	// fail or panic.
 	for cut := fullSize; cut >= 1; cut-- {
 		if err := os.Truncate(active, cut); err != nil {
 			t.Fatalf("truncate to %d: %v", cut, err)
@@ -122,8 +127,8 @@ func TestCrashInject_TruncatedMidRecord(t *testing.T) {
 		if rerr != nil {
 			t.Fatalf("cut %d: recovery failed: %v", cut, rerr)
 		}
-		if len(records) > n {
-			t.Fatalf("cut %d: got %d records, more than the %d ever written", cut, len(records), n)
+		if want := cut / recordSize; int64(len(records)) != want {
+			t.Fatalf("cut %d: got %d records, want the %d that are whole", cut, len(records), want)
 		}
 		// Whatever records survived must have contiguous LSNs from 1.
 		for i, rec := range records {

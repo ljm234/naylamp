@@ -146,7 +146,10 @@ func runSweepForFactor(t *testing.T, factor float64, dim, base, batches, perBatc
 func manifestWatermark(t *testing.T, dir string) uint64 {
 	t.Helper()
 	m, ok, err := ReadManifest(dir)
-	if err != nil || !ok {
+	if err != nil {
+		t.Fatalf("read the manifest: %v", err)
+	}
+	if !ok {
 		return 0
 	}
 	return m.SnapshotLSN

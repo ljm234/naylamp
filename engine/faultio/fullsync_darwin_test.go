@@ -37,11 +37,11 @@ func TestFullSync_DoesNotRouteThroughFileSync(t *testing.T) {
 
 	// The premise the discrimination rests on: this device refuses both
 	// barriers. If some future platform starts accepting them, the check below
-	// would pass for the wrong reason, so the premise is asserted rather than
-	// assumed.
+	// can no longer tell the two apart, and this test fails until it has another
+	// device to ask.
 	var pathErr *os.PathError
 	if serr := f.Sync(); !errors.As(serr, &pathErr) {
-		t.Skipf("%s accepted fsync(2) (%v), so it can no longer tell the two paths apart", os.DevNull, serr)
+		t.Fatalf("%s accepted fsync(2) (%v), so it can no longer tell the two paths apart", os.DevNull, serr)
 	}
 
 	ferr := FullSync(f)

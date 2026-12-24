@@ -168,9 +168,12 @@ func TestVerifyLog_RefusesSnapshot(t *testing.T) {
 		t.Fatalf("write snapshot marker: %v", werr)
 	}
 
-	ok, _ := verifyLog(dir, 1, cfg, 3, man, auditCommitted)
-	if ok {
-		t.Fatal("the audit ran against a compacted log instead of refusing")
+	// The reason counts. The marker is not a snapshot that can be read, so without
+	// the refusal the open would fail over it, and the audit would be red for
+	// another cause.
+	ok, reasons := verifyLog(dir, 1, cfg, 3, man, auditCommitted)
+	if out := strings.Join(reasons, "\n"); ok || !strings.Contains(out, "snapshot-present") {
+		t.Fatalf("the audit has to refuse a compacted log and say so, got ok=%v:\n%s", ok, out)
 	}
 }
 
