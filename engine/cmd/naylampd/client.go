@@ -36,8 +36,12 @@ func (g *groupFlag) Set(v string) error {
 }
 
 // runClient runs a single routing operation over mutual TLS and exits: status 0
-// when the result is StatusOK, status 1 on any failure (the deadline elapsed, a
-// poisoned router, or a terminal non-OK status), and status 2 on a usage error.
+// when the result is StatusOK, status 1 when the operation failed (the deadline
+// elapsed, a poisoned router, or a terminal non-OK status), and status 2 when it
+// was never sent: a usage error, bad TLS material, or a listen address that this
+// process cannot take. A script can then tell a cluster that did not serve an
+// operation from one that was not asked.
+//
 // It is not interactive: the operation is chosen by -op and its arguments, the
 // result is printed to stdout in a parseable form, and there is no REPL and no
 // stdin. Within the deadline the operation is re-emitted on a rotated view every
@@ -81,7 +85,11 @@ func runClient(args []string) {
 	// drives, so refuse it here rather than silently running one operation and
 	// ignoring the flag. Validated before the network so a usage error costs
 	// nothing on the wire and exits 2, not 1.
-	if count != 1 && !serviceHealth {
+	if count < 1 {
+		fmt.Fprintln(os.Stderr, "client: -count must be at least 1")
+		os.Exit(2)
+	}
+	if count > 1 && !serviceHealth {
 		fmt.Fprintln(os.Stderr, "client: -count above 1 requires -service-health; continuous load is part of that feature")
 		os.Exit(2)
 	}
@@ -131,7 +139,7 @@ func runClient(args []string) {
 	tr, err := cluster.NewTCPTransport(clientID, listen, swap.deliver, mat)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "client: tcp listen %s: %v\n", listen, err)
-		os.Exit(1)
+		os.Exit(2)
 	}
 	defer func() { _ = tr.Close() }()
 	for _, g := range parsed {
@@ -249,9 +257,6 @@ func printTiming(on bool, op, status string, started time.Time, gen int) {
 // the same run also sustains the healthy-load control, where every operation is
 // served and the leader must never step down.
 func runClientReach(groups [][]nodeAddr, emit func(*naylamp.RouterHost) (uint64, error), describe func(naylamp.RouteResult) string, swap *handlerSwap, tr cluster.Transport, count int, tick, deadline, poll time.Duration) {
-	if count < 1 {
-		count = 1
-	}
 	// One rotating router host for the whole run. Generation 0 is the identity view,
 	// because the router's own timeout rotation, not a rebuilt view, moves the target
 	// here; the view is rebuilt only in the single-operation client above.

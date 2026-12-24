@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -20,9 +21,10 @@ import (
 
 // TestNaylampd_QuorumOverLoopback starts three naylampd node processes on
 // loopback. They authenticate each other with mutual TLS, elect a leader, and
-// commit a write that a fourth invocation reads back. It uses several processes
-// on purpose: it checks that the real binary loads its TLS material from the
-// environment, dials peers by certificate identity, and forms a quorum.
+// commit a write that one client process sends and another reads back. It uses
+// several processes on purpose: it checks that the real binary loads its TLS
+// material from the environment, dials peers by certificate identity, and forms
+// a quorum.
 //
 // The child binary is built without -race. The detector would instrument this
 // process and not the children, and the logic of the cluster runs under it in
@@ -32,10 +34,7 @@ func TestNaylampd_QuorumOverLoopback(t *testing.T) {
 		t.Skip("multi-process integration test: builds and spawns naylampd, skipped under -short")
 	}
 
-	bin := filepath.Join(t.TempDir(), "naylampd")
-	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil { //nolint:gosec // building the package under test with the go toolchain, a fixed command
-		t.Fatalf("build naylampd: %v\n%s", err, out)
-	}
+	bin := buildNaylampd(t)
 
 	// One CA issues certificates for the three nodes and the client, each with
 	// its node id as the common name, written to disk exactly as a deployment
@@ -138,6 +137,62 @@ func TestNaylampd_QuorumOverLoopback(t *testing.T) {
 	if !strings.Contains(searchOut, "id="+vecID) {
 		t.Fatalf("client search stdout was %q, want it to contain id=%s (read-your-writes)", searchOut, vecID)
 	}
+}
+
+// TestNaylampdClient_ExitStatus checks that the client tells an operation that
+// the cluster did not serve from one that was never sent. The gate scripts read
+// status 1 as the first, and one of their checks passes on it, so a client that
+// could not take its own address must not end with 1. The last case is the
+// control: a client that starts, and that nobody answers.
+func TestNaylampdClient_ExitStatus(t *testing.T) {
+	bin := buildNaylampd(t)
+	ca, err := tlstest.NewCA()
+	if err != nil {
+		t.Fatalf("new ca: %v", err)
+	}
+	dir := t.TempDir()
+	if werr := ca.WritePEM(dir, uint64(clientID)); werr != nil {
+		t.Fatalf("write certs: %v", werr)
+	}
+	env := append(os.Environ(),
+		"NAYLAMP_TLS_CERT="+filepath.Join(dir, fmt.Sprintf("node-%d.pem", clientID)),
+		"NAYLAMP_TLS_KEY="+filepath.Join(dir, fmt.Sprintf("node-%d-key.pem", clientID)),
+		"NAYLAMP_TLS_CA="+filepath.Join(dir, "ca.pem"))
+	taken, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("take a port: %v", err)
+	}
+	defer func() { _ = taken.Close() }()
+
+	for _, c := range []struct {
+		name   string
+		args   []string
+		status int
+		says   string
+	}{
+		{"address taken", []string{"-listen", taken.Addr().String()}, 2, "client: tcp listen"},
+		{"count 0", []string{"-listen", freePort(t), "-count", "0"}, 2, "-count must be at least 1"},
+		{"count 0 with service-health", []string{"-listen", freePort(t), "-count", "0", "-service-health"}, 2, "-count must be at least 1"},
+		{"count 2", []string{"-listen", freePort(t), "-count", "2"}, 2, "-count above 1 requires -service-health"},
+		{"no node answers", []string{"-listen", freePort(t)}, 1, "no result within"},
+	} {
+		args := append(c.args, "-group", "1="+freePort(t), "-op", "search", "-vec", "1,0,0", "-deadline", "100ms")
+		_, stderr, rerr := runNaylampdClient(t, bin, env, args...)
+		var exit *exec.ExitError
+		if !errors.As(rerr, &exit) || exit.ExitCode() != c.status || !strings.Contains(stderr, c.says) {
+			t.Errorf("%s: got %v and %q, want status %d and %q", c.name, rerr, stderr, c.status, c.says)
+		}
+	}
+}
+
+// buildNaylampd builds the daemon and returns the path of the binary.
+func buildNaylampd(t *testing.T) string {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), "naylampd")
+	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil { //nolint:gosec // building the package under test with the go toolchain, a fixed command
+		t.Fatalf("build naylampd: %v\n%s", err, out)
+	}
+	return bin
 }
 
 // runNaylampdClient runs one client invocation to completion and returns its

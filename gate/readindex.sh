@@ -265,7 +265,8 @@ ensure_leader_1() {
 }
 
 # client_op runs one client operation on host 1 and adds exit=<code> to its
-# output. The client exits 0 only on StatusOK, and 1 on a refusal or a timeout.
+# output. The client exits 0 only on StatusOK, 1 on a refusal or a timeout, and 2
+# when it could not start.
 client_op() {
 	local group="1=${PRIV[1]}:${NODE_PORT},2=${PRIV[2]}:${NODE_PORT},3=${PRIV[3]}:${NODE_PORT}"
 	run_on 1 "cd naylamp && NAYLAMP_TLS_CERT=certs/node-${CLIENT_ID}.pem NAYLAMP_TLS_KEY=certs/node-${CLIENT_ID}-key.pem NAYLAMP_TLS_CA=certs/ca.pem ./bin/naylampd client -listen ${PRIV[1]}:${CLIENT_PORT} -group '${group}' $* ; echo exit=\$?" 2>&1
@@ -406,7 +407,7 @@ red() {
 	elif served "${out}"; then
 		fail "RI.red: the read was served while node 1 was cut from its majority (exit=0), which breaks linearizability"
 	else
-		fail "RI.red: the read exited neither 0 nor 1, which is an error in the certificates or in the arguments; see the output"
+		fail "RI.red: the read exited neither 0 nor 1, so the client did not start, because of its certificates, its address or its arguments; see the output"
 	fi
 	heal_node1
 	end_check RI.red

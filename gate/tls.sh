@@ -264,9 +264,9 @@ health_check() {
 # formed and comes from a CA the cluster does not trust.
 #
 # The id has to be 90. The client runs as 90, and the transport refuses to start
-# with a certificate for another id. With another one the client would exit 1
-# without opening a connection, and the check below would read that as a refusal
-# of the node. The 'tcp listen' branch below catches that case.
+# with a certificate for another id. With another one the client would exit 2
+# without opening a connection, and the node would be asked nothing. The 'tcp
+# listen' branch below says so.
 mint_rogue() {
 	if [ ! -x "${OUT_DIR}/naylamp" ]; then
 		stop "missing ${OUT_DIR}/naylamp; run build.sh first"
@@ -303,7 +303,7 @@ t41_peer() {
 	if printf '%s' "${bad_out}" | grep -q 'exit=0$'; then
 		fail "T4.1 the forged certificate completed an operation, so the node accepts it"
 	elif printf '%s' "${bad_out}" | grep -q 'tcp listen'; then
-		fail "T4.1 the client exited 1 as it started and never opened a socket, so the node was asked nothing"
+		fail "T4.1 the client could not start, so the node was asked nothing"
 	elif printf '%s' "${bad_out}" | grep -q 'exit=1$'; then
 		pass "T4.1 forged peer rejected: the cluster served the real certificate but refused the stranger ca certificate (exit=1, no result)"
 	else
