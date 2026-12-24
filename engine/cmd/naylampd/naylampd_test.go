@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -12,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -183,6 +185,125 @@ func TestNaylampdClient_ExitStatus(t *testing.T) {
 			t.Errorf("%s: got %v and %q, want status %d and %q", c.name, rerr, stderr, c.status, c.says)
 		}
 	}
+}
+
+// TestNaylampdClient_LateAnswer runs two clients one after the other at the same
+// address, as a script does. The node cannot reach the first one, which ends
+// without an answer. The second one sends its write to an address where nobody
+// reads, so no node ever sees it, and then the answers to the first arrive. It
+// must not say that its write was done.
+func TestNaylampdClient_LateAnswer(t *testing.T) {
+	clientAddr := freePort(t)
+	open := make(chan struct{})
+	link, back := relay(t, clientAddr, open)
+	bin, env, nodeAddr := startOneNode(t, link)
+	put := func(group, id, deadline string) (string, string, error) {
+		return runNaylampdClient(t, bin, env, "-listen", clientAddr, "-group", "1="+group, "-op", "put", "-id", id, "-vec", "1,0,0", "-deadline", deadline)
+	}
+
+	stdout, stderr, err := put(nodeAddr, "101", "1s")
+	if err == nil || !strings.Contains(stderr, "no result within") {
+		t.Fatalf("the first client was answered (%q), so there is no late answer: %q", stdout, stderr)
+	}
+	nobody, lerr := net.Listen("tcp", "127.0.0.1:0")
+	if lerr != nil {
+		t.Fatalf("listen where nobody reads: %v", lerr)
+	}
+	defer func() { _ = nobody.Close() }()
+	close(open)
+	stdout, stderr, err = put(nobody.Addr().String(), "102", "3s")
+	if err == nil {
+		t.Fatalf("the client says %q of a write that no node received", stdout)
+	}
+	if !strings.Contains(stderr, "no result within") {
+		t.Fatalf("the second client ended with %v and %q, want no result", err, stderr)
+	}
+	if back.Load() == 0 {
+		t.Fatalf("the node did not reach the second client, so no late answer came")
+	}
+}
+
+// startOneNode builds the daemon and starts a node that leads a group of its
+// own, with its data and the certificates in a temporary folder. It returns the
+// binary, the environment of a client, and the address of the node. client is
+// where the node sends its answers.
+func startOneNode(t *testing.T, client string) (string, []string, string) {
+	t.Helper()
+	bin := buildNaylampd(t)
+	ca, err := tlstest.NewCA()
+	if err != nil {
+		t.Fatalf("new ca: %v", err)
+	}
+	dir := t.TempDir()
+	if werr := ca.WritePEM(dir, 1, uint64(clientID)); werr != nil {
+		t.Fatalf("write certs: %v", werr)
+	}
+	env := func(id uint64) []string {
+		return append(os.Environ(),
+			"NAYLAMP_TLS_CERT="+filepath.Join(dir, fmt.Sprintf("node-%d.pem", id)),
+			"NAYLAMP_TLS_KEY="+filepath.Join(dir, fmt.Sprintf("node-%d-key.pem", id)),
+			"NAYLAMP_TLS_CA="+filepath.Join(dir, "ca.pem"))
+	}
+	addr, buf := freePort(t), &safeBuf{}
+	node := exec.Command(bin, "node", "-id", "1", "-listen", addr, //nolint:gosec // bin is the binary under test built into a temp dir; every arg is test-controlled
+		"-client", fmt.Sprintf("%d=%s", clientID, client), "-dir", filepath.Join(dir, "data"))
+	node.Env = env(1)
+	node.Stderr = buf
+	if serr := node.Start(); serr != nil {
+		t.Fatalf("start the node: %v", serr)
+	}
+	t.Cleanup(func() { stopAll([]*exec.Cmd{node}) })
+	if !waitForLeader([]*safeBuf{buf}, 15*time.Second) {
+		t.Fatalf("the node does not lead its group of one:\n%s", buf.String())
+	}
+	return bin, env(uint64(clientID)), addr
+}
+
+// byteCount is a writer that only counts.
+type byteCount struct{ atomic.Int64 }
+
+func (c *byteCount) Write(p []byte) (int, error) {
+	c.Add(int64(len(p)))
+	return len(p), nil
+}
+
+// relay listens on a loopback port and carries what comes in to addr and back,
+// once open is closed. Until then it takes the connections and carries nothing.
+// It returns its own address, and a count of the bytes that addr sent back.
+func relay(t *testing.T, addr string, open <-chan struct{}) (string, *byteCount) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen for a relay: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	back := &byteCount{}
+	serve := func(in net.Conn) {
+		<-open
+		// Whoever is at the other end may still be starting.
+		for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+			if out, derr := net.Dial("tcp", addr); derr == nil {
+				go func() {
+					_, _ = io.Copy(out, in)
+					_ = out.Close()
+				}()
+				_, _ = io.Copy(io.MultiWriter(in, back), out)
+				_ = in.Close()
+				return
+			}
+		}
+		_ = in.Close()
+	}
+	go func() {
+		for {
+			in, aerr := ln.Accept()
+			if aerr != nil {
+				return
+			}
+			go serve(in)
+		}
+	}()
+	return ln.Addr().String(), back
 }
 
 // buildNaylampd builds the daemon and returns the path of the binary.

@@ -943,11 +943,10 @@ func TestRouter_TickWithoutPendingIsNoop(t *testing.T) {
 }
 
 // TestRouter_TwoViewsReqIDCollisionDropsStale checks the origin of a reply
-// with two real rotated views. A client that rotates its view, which the demo
-// does when a target has gone quiet, builds a new Router, and a new Router
-// starts reqSeq at zero, so the first operation of every view goes out with
-// request id 1. A late reply to the old view then meets the same id in the
-// new one. The check env.From != held.target drops it: its origin is the
+// with two real rotated views. A client that rotates its view builds a new
+// Router. When both number their requests from one, the first operation of each
+// goes out with request id 1, and a late reply to the old view meets the same id
+// in the new one. The check env.From != held.target drops it: its origin is the
 // target of the old view, which the rotation makes a different node from the
 // target of the new one.
 //
@@ -1096,5 +1095,64 @@ func TestRouter_TwoViewsReqIDCollisionDropsStale(t *testing.T) {
 	res, ok := routerB.Result(opB)
 	if !ok || res.Status != StatusOK || res.Index == 0 || res.Exhausted {
 		t.Fatalf("view B's op did not resolve OK through its own target: %+v ok=%v", res, ok)
+	}
+}
+
+// TestRouter_LateAnswerToAnEarlierRouter is about two routers with the same id,
+// one after the other, as in a client that is started again. The first one ended
+// without its answer, and the answer comes when the second waits for another
+// operation on the same node. When both number their requests from one, the
+// second takes it and reports a write that no node has. The first case shows
+// that, and is why RouterOptions.FirstRequest is there. With numbers of its own
+// the second drops it, and its operation goes on waiting.
+func TestRouter_LateAnswerToAnEarlierRouter(t *testing.T) {
+	sm := cluster.ShardMap{Groups: []cluster.Config{{Nodes: []cluster.NodeAddr{{ID: 1}}}}}
+	for _, c := range []struct {
+		name  string
+		opts  RouterOptions
+		first uint64
+		taken bool
+	}{
+		{"numbered from one", RouterOptions{}, 1, true},
+		{"numbers of its own", RouterOptions{FirstRequest: 1 << 40}, 1 << 40, false},
+	} {
+		earlier, err := NewRouter(routerID, sm)
+		if err != nil {
+			t.Fatalf("new router: %v", err)
+		}
+		_, frames, err := earlier.Upsert(101, []float32{1, 0, 0})
+		if err != nil {
+			t.Fatalf("upsert of the earlier router: %v", err)
+		}
+		target, reqID := decodeReq(t, frames[0])
+		late := mustEncodeRespFrom(t, target, ClientResponse{ReqID: reqID, Status: StatusOK, Index: 5})
+
+		router, err := NewRouterWithOptions(routerID, sm, c.opts)
+		if err != nil {
+			t.Fatalf("%s: new router: %v", c.name, err)
+		}
+		op, frames, err := router.Upsert(102, []float32{0, 1, 0})
+		if err != nil {
+			t.Fatalf("%s: upsert: %v", c.name, err)
+		}
+		again, own := decodeReq(t, frames[0])
+		if again != target || own != c.first {
+			t.Fatalf("%s: the attempt went to node %d as request %d, want node %d and request %d", c.name, again, own, target, c.first)
+		}
+		if out, herr := router.HandleMessage(late); herr != nil || out != nil {
+			t.Fatalf("%s: the late answer gave %d frames and %v", c.name, len(out), herr)
+		}
+		if res, ok := router.Result(op); ok != c.taken {
+			t.Errorf("%s: after the late answer the operation has the result %+v (%v), want one: %v", c.name, res, ok, c.taken)
+		}
+		if c.taken {
+			continue
+		}
+		if _, herr := router.HandleMessage(mustEncodeRespFrom(t, target, ClientResponse{ReqID: own, Status: StatusOK, Index: 6})); herr != nil {
+			t.Fatalf("%s: its own answer: %v", c.name, herr)
+		}
+		if res, ok := router.Result(op); !ok || res.Status != StatusOK || res.Index != 6 {
+			t.Errorf("%s: its own answer gave %+v (%v), want the index 6", c.name, res, ok)
+		}
 	}
 }

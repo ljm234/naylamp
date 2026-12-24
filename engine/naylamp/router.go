@@ -139,6 +139,17 @@ type RouteResult struct {
 // mute-leader hint bounce and the signal without rotating deadlocks the recovery.
 // The tuning fields fall back to their defaults when left zero.
 type RouterOptions struct {
+	// FirstRequest is the request id of the first attempt, and each later one
+	// counts up from it. Zero begins at one.
+	//
+	// A response names the request it answers by that id alone. So a router that
+	// takes the place of another one with the same node id, as in a client that
+	// is started again, must not reuse its request ids: a late response to the
+	// other would pass for an answer to an operation of this one, and a write
+	// that never ran would be reported as committed. A real client begins at a
+	// random number. A simulation, where one router lives through the whole run,
+	// can leave it at zero.
+	FirstRequest    uint64
 	RotateOnTimeout bool
 	// RotateAfterTimeouts is how many consecutive timeouts against one target the
 	// coordinator tolerates before abandoning it; below it a retransmit re-aims at
@@ -170,8 +181,9 @@ const (
 	defaultProbeTicks          cluster.Tick = 10
 )
 
-// NewRouter builds a write coordinator over a shard map with the default options,
-// without timeout rotation.
+// NewRouter builds a write coordinator over a shard map with the default options:
+// without timeout rotation, and with request ids that begin at one, which is only
+// right for a node id that no other router had before.
 func NewRouter(id cluster.NodeID, m cluster.ShardMap) (*Router, error) {
 	return NewRouterWithOptions(id, m, RouterOptions{})
 }
@@ -204,6 +216,9 @@ func NewRouterWithOptions(id cluster.NodeID, m cluster.ShardMap, opts RouterOpti
 		rotateAfterTimeouts: defaultRotateAfterTimeouts,
 		retransmitTicks:     retransmitTimeout,
 		probeTicks:          defaultProbeTicks,
+	}
+	if opts.FirstRequest > 0 {
+		r.reqSeq = opts.FirstRequest - 1
 	}
 	if opts.RotateAfterTimeouts > 0 {
 		r.rotateAfterTimeouts = opts.RotateAfterTimeouts
@@ -585,7 +600,9 @@ func (r *Router) HandleEnvelope(env cluster.Envelope) ([][]byte, error) {
 	// A response resolves an operation only when it comes from the node the
 	// live attempt was aimed at. A frame with our reqID from any other node is
 	// the late answer of a replica the operation has moved on from. It is
-	// dropped, and the attempt stays live for its real target.
+	// dropped, and the attempt stays live for its real target. A late answer to
+	// an earlier router can come from the right node, so only the reqID tells
+	// it apart: see RouterOptions.FirstRequest.
 	if held, ok := r.pending[resp.ReqID]; ok && env.From != held.target {
 		return nil, nil
 	}

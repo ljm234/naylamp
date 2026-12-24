@@ -22,7 +22,9 @@
 // A Node is sans-io, so a Host wires it to a transport, and a Router with its
 // RouterHost fans a client operation out across shards and gathers a search into
 // a global top-k. Client operations and their replies travel as ClientRequest
-// and ClientResponse frames.
+// and ClientResponse frames. A reply names its request by a number alone, so a
+// program that builds a Router again under the same id has to begin its numbers
+// somewhere else: see RouterOptions.FirstRequest.
 //
 // There is no network server in this package: a Node speaks over the transport
 // it is bound to, the simulated fabric of the seeded tests or TCP in the

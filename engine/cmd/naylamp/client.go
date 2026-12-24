@@ -2,6 +2,8 @@ package main
 
 import (
 	"bufio"
+	"crypto/rand"
+	"encoding/binary"
 	"errors"
 	"flag"
 	"fmt"
@@ -159,7 +161,10 @@ func runClient(args []string) {
 // makeRouterHost builds the view for one generation: each group rotated gen
 // positions (copied, never mutating the parsed flags), a router over the
 // resulting shard map, and a RouterHost whose bind points the trampoline at it
-// and returns the shared transport.
+// and returns the shared transport. The request ids of each router begin at a
+// random number, so that a late reply to an operation of another view, or of a
+// client that ran before, is not taken for the reply to one of this view. The
+// number is below half of the range, so there is room to count up from it.
 func makeRouterHost(groups [][]nodeAddr, gen int, swap *handlerSwap, tr cluster.Transport) *naylamp.RouterHost {
 	shardGroups := make([]cluster.Config, len(groups))
 	for i, g := range groups {
@@ -171,7 +176,11 @@ func makeRouterHost(groups [][]nodeAddr, gen int, swap *handlerSwap, tr cluster.
 		}
 		shardGroups[i] = cluster.Config{Nodes: nodes}
 	}
-	router, err := naylamp.NewRouter(clientID, cluster.ShardMap{Groups: shardGroups})
+	var b [8]byte
+	_, _ = rand.Read(b[:]) // it always fills b
+	router, err := naylamp.NewRouterWithOptions(clientID, cluster.ShardMap{Groups: shardGroups}, naylamp.RouterOptions{
+		FirstRequest: binary.LittleEndian.Uint64(b[:]) >> 1,
+	})
 	if err != nil {
 		log.Fatalf("build router: %v", err)
 	}
@@ -327,8 +336,8 @@ func (c *client) execute(emit func(*naylamp.RouterHost) (uint64, error), describ
 		c.gen++
 		// A replaced RouterHost is abandoned without Close, which would close
 		// the shared transport. It stops receiving because the trampoline now
-		// points at the new one, and any late reply to its operations lands on
-		// the new router's stale path and is dropped deterministically.
+		// points at the new one, which drops any late reply to its operations,
+		// because it does not use their request ids.
 		c.view = makeRouterHost(c.groups, c.gen, c.swap, c.tr)
 	}
 }

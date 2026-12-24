@@ -6,6 +6,9 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"naylamp/engine/cluster"
+	"naylamp/engine/naylamp"
 )
 
 // newStdin swaps os.Stdin for a file holding exactly the given bytes, and puts it
@@ -61,5 +64,43 @@ func TestClientReplAcceptsEndOfInput(t *testing.T) {
 
 	if err := (&client{}).repl(); err != nil {
 		t.Fatalf("an empty stream is end of input, not a failure, and it came back as %v", err)
+	}
+}
+
+// framesSent is a transport that keeps what a view sends.
+type framesSent [][]byte
+
+func (f *framesSent) Send(_ cluster.NodeID, data []byte) error {
+	*f = append(*f, data)
+	return nil
+}
+
+func (f *framesSent) Close() error { return nil }
+
+// TestMakeRouterHostNumbersEachViewApart checks that no view uses the request id
+// of another. The session goes on from one operation to the next through several
+// views, and with ids that repeat, a late reply to an operation that was given
+// up would pass for the reply to the one that is waiting.
+func TestMakeRouterHostNumbersEachViewApart(t *testing.T) {
+	groups := [][]nodeAddr{{{id: 1}, {id: 2}, {id: 3}}}
+	seen := map[uint64]int{}
+	for gen := range 9 {
+		var sent framesSent
+		rh := makeRouterHost(groups, gen, &handlerSwap{}, &sent)
+		if _, err := rh.Upsert(7, []float32{1, 0, 0}); err != nil || len(sent) != 1 {
+			t.Fatalf("view %d: %d frames and %v, want one frame", gen, len(sent), err)
+		}
+		env, err := cluster.DecodeMessage(sent[0])
+		if err != nil {
+			t.Fatalf("view %d: %v", gen, err)
+		}
+		req, err := naylamp.DecodeClientRequest(env)
+		if err != nil {
+			t.Fatalf("view %d: %v", gen, err)
+		}
+		if before, ok := seen[req.ReqID]; ok {
+			t.Errorf("views %d and %d both use the request id %d", before, gen, req.ReqID)
+		}
+		seen[req.ReqID] = gen
 	}
 }

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/rand"
+	"encoding/binary"
 	"errors"
 	"flag"
 	"fmt"
@@ -148,11 +150,13 @@ func runClient(args []string) {
 		}
 	}
 
+	first := firstRequest()
+
 	// Under -service-health the client runs a different recovery: one long-lived
 	// router with timeout rotation on, ticked so the rotation and peer probe wake,
 	// carrying a continuous load. It never returns.
 	if serviceHealth {
-		runClientReach(parsed, emit, describe, swap, tr, count, tick, deadline, poll)
+		runClientReach(parsed, emit, describe, swap, tr, first, count, tick, deadline, poll)
 	}
 
 	// Emit, poll for a result, and re-emit on a rotated view every
@@ -173,7 +177,7 @@ func runClient(args []string) {
 		if gen > 0 && !time.Now().Before(end) {
 			break
 		}
-		rh, verr := makeView(parsed, gen, swap, tr, false)
+		rh, verr := makeView(parsed, gen, swap, tr, first, false)
 		if verr != nil {
 			fmt.Fprintf(os.Stderr, "client: %v\n", verr)
 			os.Exit(1)
@@ -214,8 +218,9 @@ func runClient(args []string) {
 		// No result yet, a retryable status, or the router exhausted its own
 		// per-view retries: rotate the view and re-emit while the deadline allows.
 		// The old router host is abandoned without Close, which would close the
-		// shared transport; a late reply to its op lands on the new view's stale
-		// path and is dropped deterministically.
+		// shared transport. Every view numbers its requests from the same one, so
+		// a late reply to an old view is either dropped or taken by this one.
+		// Both are right, because all of them carry the same operation.
 	}
 	fmt.Fprintf(os.Stderr, "client: no result within %s; the cluster may be unreachable or without a leader\n", deadline)
 	printTiming(timing, op, "timeout", started, 0)
@@ -256,11 +261,11 @@ func printTiming(on bool, op, status string, started time.Time, gen int) {
 // deadline elapsed with none served. It does not stop at the first success, so
 // the same run also sustains the healthy-load control, where every operation is
 // served and the leader must never step down.
-func runClientReach(groups [][]nodeAddr, emit func(*naylamp.RouterHost) (uint64, error), describe func(naylamp.RouteResult) string, swap *handlerSwap, tr cluster.Transport, count int, tick, deadline, poll time.Duration) {
+func runClientReach(groups [][]nodeAddr, emit func(*naylamp.RouterHost) (uint64, error), describe func(naylamp.RouteResult) string, swap *handlerSwap, tr cluster.Transport, first uint64, count int, tick, deadline, poll time.Duration) {
 	// One rotating router host for the whole run. Generation 0 is the identity view,
 	// because the router's own timeout rotation, not a rebuilt view, moves the target
 	// here; the view is rebuilt only in the single-operation client above.
-	rh, verr := makeView(groups, 0, swap, tr, true)
+	rh, verr := makeView(groups, 0, swap, tr, first, true)
 	if verr != nil {
 		fmt.Fprintf(os.Stderr, "client: %v\n", verr)
 		os.Exit(1)
@@ -370,14 +375,25 @@ func (s *handlerSwap) deliver(from cluster.NodeID, data []byte) {
 	}
 }
 
+// firstRequest returns the request id that this process begins at. The clients
+// that run one after another have the same id and the same address, so a late
+// response to the one before can reach this one, and it must not carry the id of
+// a request of this one. It is below half of the range, so there is room to
+// count up from it.
+func firstRequest() uint64 {
+	var b [8]byte
+	_, _ = rand.Read(b[:]) // it always fills b
+	return binary.LittleEndian.Uint64(b[:]) >> 1
+}
+
 // makeView builds the router host for one re-emission generation: each shard's
 // nodes rotated gen positions, so a fresh emission tries a different member
 // first, over the shared transport, with the trampoline pointed at the new
 // handler. When rotate is false the router has no timeout rotation, as in the
 // single-operation client. When it is true, the router rotates its target on a
 // timeout and suppresses hints, with the default tunings, so a ticked host
-// recovers from a mute leader.
-func makeView(groups [][]nodeAddr, gen int, swap *handlerSwap, tr cluster.Transport, rotate bool) (*naylamp.RouterHost, error) {
+// recovers from a mute leader. first is the request id that the router begins at.
+func makeView(groups [][]nodeAddr, gen int, swap *handlerSwap, tr cluster.Transport, first uint64, rotate bool) (*naylamp.RouterHost, error) {
 	shardGroups := make([]cluster.Config, len(groups))
 	for i, g := range groups {
 		rotated := rotateNodes(g, gen)
@@ -388,13 +404,7 @@ func makeView(groups [][]nodeAddr, gen int, swap *handlerSwap, tr cluster.Transp
 		}
 		shardGroups[i] = cluster.Config{Nodes: nodes}
 	}
-	var router *naylamp.Router
-	var err error
-	if rotate {
-		router, err = naylamp.NewRouterWithOptions(clientID, cluster.ShardMap{Groups: shardGroups}, naylamp.RouterOptions{RotateOnTimeout: true})
-	} else {
-		router, err = naylamp.NewRouter(clientID, cluster.ShardMap{Groups: shardGroups})
-	}
+	router, err := naylamp.NewRouterWithOptions(clientID, cluster.ShardMap{Groups: shardGroups}, naylamp.RouterOptions{FirstRequest: first, RotateOnTimeout: rotate})
 	if err != nil {
 		return nil, fmt.Errorf("build router: %w", err)
 	}
