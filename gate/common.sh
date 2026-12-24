@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
 # common.sh: the configuration and the helpers that the gate scripts share.
-# Every script that touches the hosts sources it: deploy, cluster, partition,
-# checkquorum, faithlog, omnibus, readindex, servicehealth, tls and p1. build.sh
-# does not, because it works without hosts. It checks the environment variables
-# the gate needs, names the one that is missing, and builds the tables of hosts
-# that the other scripts index by node id.
+# Every script that reaches the hosts loads it. build.sh does not, and neither
+# does a rehearsal of p2.sh, because they work without hosts. It checks the
+# environment variables the gate needs, names the one that is missing, and builds
+# the tables of hosts that the other scripts index by node id.
 #
 # A question to a host goes through ask_on, read_on or alive_on, and never
 # through run_on. A host that cannot answer is then recorded as unreadable, and
@@ -78,14 +77,20 @@ for _i in 0 1 2; do
 done
 
 # ssh and scp with a non-interactive host key policy: a fresh instance is trusted
-# on first contact and its key recorded, so the scripts never block on a prompt.
-SSH_OPTS=(-o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 -i "${NAYLAMP_GATE_KEY}")
+# on first contact and its key recorded, and BatchMode refuses any other prompt,
+# so the scripts never block on one. ConnectTimeout limits only the connection.
+# The two ServerAlive options end a session whose host has not answered for a
+# minute: nothing closes the connection of a host that lost power, and ssh would
+# wait on it for hours.
+SSH_OPTS=(-o StrictHostKeyChecking=accept-new -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=6 -i "${NAYLAMP_GATE_KEY}")
 
-# run_on <node id> <command string>: run a command on that host over ssh.
+# run_on <node id> <command string>: run a command on that host over ssh. With
+# -n, ssh does not read the input of the caller. Without it, a loop that reads a
+# file and calls run_on would lose the rest of the file and end after one turn.
 run_on() {
 	local n="$1"
 	shift
-	ssh "${SSH_OPTS[@]}" "${NAYLAMP_GATE_USER}@${HOSTS[$n]}" "$@"
+	ssh -n "${SSH_OPTS[@]}" "${NAYLAMP_GATE_USER}@${HOSTS[$n]}" "$@"
 }
 
 # ask_on <node id> <probe>: asks a yes or no question on that host and gives one

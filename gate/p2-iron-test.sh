@@ -110,7 +110,7 @@ destino=""
 while [ $# -gt 0 ]; do
 	case "$1" in
 		-o|-i) shift 2 ;;
-		-q|-r) shift ;;
+		-n|-q|-r) shift ;;
 		*) destino="$1"; shift; break ;;
 	esac
 done

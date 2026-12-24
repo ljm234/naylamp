@@ -72,10 +72,10 @@ export PATH="${RED}/bin:${PATH}"
 
 # ---- the stub of ssh ----
 #
-# It skips the options, maps user@host to a node, and runs the command with
-# bash inside the home folder of that node, with the folder of the stubs first
-# in PATH so that sudo is the one below. state/<n>.mode puts a node in one of
-# three states:
+# It maps user@host to a node and runs the command with bash inside the home
+# folder of that node, with the folder of the stubs first in PATH so that sudo is
+# the one below. It skips the options but one: without -n it reads its input to
+# the end, as ssh does. state/<n>.mode puts a node in one of three states:
 #
 #   down   everything fails with 255 except a bare `true`, which is what
 #          require_hosts_reachable sends. It is a connection that dies in the
@@ -90,15 +90,18 @@ cat > "${RED}/bin/ssh" <<'STUB'
 set -u
 RED="${NAYLAMP_RED_DIR:?stub needs NAYLAMP_RED_DIR}"
 host=""
+reads=yes
 while [ $# -gt 0 ]; do
 	case "$1" in
 		-o|-i|-l|-p|-F) shift 2 ;;
+		-n) reads=no; shift ;;
 		-*) shift ;;
 		*@*) host="${1##*@}"; shift ;;
 		*) break ;;
 	esac
 done
 cmd="$*"
+[ "${reads}" = no ] || cat > /dev/null
 if [ "${NAYLAMP_RED_ARM:-}" != 1 ]; then
 	echo "common_red ssh stub: this is not the real ssh, and it does not answer without NAYLAMP_RED_ARM=1" >&2
 	exit 255
@@ -198,14 +201,14 @@ chmod +x "${RED}/bin/sudo"
 
 # ---- 0: the stubs themselves ----
 
-out="$("${RED}/bin/ssh" -o BatchMode=yes root@203.0.113.9 true 2>&1)" && rc=0 || rc=$?
+out="$("${RED}/bin/ssh" -n -o BatchMode=yes root@203.0.113.9 true 2>&1)" && rc=0 || rc=$?
 row "0a" "255" "${rc}" "the stub refuses a host that is not one of the made-up ones"
 case "${out}" in
 	*not\ the\ real\ ssh*) row "0b" "named" "named" "and says what it is" ;;
 	*) row "0b" "named" "silent" "and says what it is" ;;
 esac
 
-out="$(env -u NAYLAMP_RED_ARM "${RED}/bin/ssh" ubuntu@203.0.113.11 true 2>&1)" && rc=0 || rc=$?
+out="$(env -u NAYLAMP_RED_ARM "${RED}/bin/ssh" -n ubuntu@203.0.113.11 true 2>&1)" && rc=0 || rc=$?
 row "0c" "255" "${rc}" "the stub refuses to answer without NAYLAMP_RED_ARM=1"
 
 out="$(env -u NAYLAMP_RED_ARM bash -c "source '${GATE_DIR}/common.sh'" 2>&1)" && rc=0 || rc=$?
@@ -240,14 +243,14 @@ row "0k" "1" "${rc}" "stub of sudo: deleting it again answers 1, which is what e
 unset NAYLAMP_RED_NODE
 
 printf 'down' > "${RED}/state/2.mode"
-"${RED}/bin/ssh" ubuntu@203.0.113.12 true >/dev/null 2>&1 && rc=0 || rc=$?
+"${RED}/bin/ssh" -n ubuntu@203.0.113.12 true >/dev/null 2>&1 && rc=0 || rc=$?
 row "0l" "0" "${rc}" "a host marked down still answers a plain true"
-"${RED}/bin/ssh" ubuntu@203.0.113.12 uptime >/dev/null 2>&1 && rc=0 || rc=$?
+"${RED}/bin/ssh" -n ubuntu@203.0.113.12 uptime >/dev/null 2>&1 && rc=0 || rc=$?
 row "0m" "255" "${rc}" "and fails the next call, as when the connection is lost in the middle of a run"
 printf '' > "${RED}/state/2.mode"
 
 printf 'cut' > "${RED}/state/1.mode"
-out="$("${RED}/bin/ssh" ubuntu@203.0.113.11 'cat naylamp/logs/node.log; echo __TERMINATOR__' 2>/dev/null)" && rc=0 || rc=$?
+out="$("${RED}/bin/ssh" -n ubuntu@203.0.113.11 'cat naylamp/logs/node.log; echo __TERMINATOR__' 2>/dev/null)" && rc=0 || rc=$?
 case "${out}" in
 	*__TERMINATOR__*) got="terminator" ;;
 	*) got="no-terminator" ;;
@@ -258,9 +261,9 @@ printf '' > "${RED}/state/1.mode"
 # nolog has rows of its own, as the other two states do. The bare probe still
 # answers, so the host is alive, and only the read of the log fails.
 printf 'nolog' > "${RED}/state/2.mode"
-"${RED}/bin/ssh" ubuntu@203.0.113.12 true >/dev/null 2>&1 && rc=0 || rc=$?
+"${RED}/bin/ssh" -n ubuntu@203.0.113.12 true >/dev/null 2>&1 && rc=0 || rc=$?
 row "0o" "0" "${rc}" "a host marked nolog answers a plain true"
-out="$("${RED}/bin/ssh" ubuntu@203.0.113.12 'grep -E "role=" naylamp/logs/node.log | tail -1' 2>/dev/null)" && rc=0 || rc=$?
+out="$("${RED}/bin/ssh" -n ubuntu@203.0.113.12 'grep -E "role=" naylamp/logs/node.log | tail -1' 2>/dev/null)" && rc=0 || rc=$?
 row "0p" "255/" "${rc}/${out}" "and only the read of its log fails"
 printf '' > "${RED}/state/2.mode"
 
@@ -284,6 +287,12 @@ if run_on 2 "test -e naylamp/never-there"; then old=present; else old=absent; fi
 ask_on 2 "test -e naylamp/never-there" && rc=0 || rc=$?
 row "A5" "absent/2" "${old}/${rc}" "a plain ssh takes a host that is down for a no, and ask_on does not"
 printf '' > "${RED}/state/2.mode"
+
+asked=0
+while read -r x; do
+	ask_on 1 "test ${x} = ${x}" && asked=$((asked + 1))
+done <<< "$(printf 'a\nb\nc\n')"
+row "A6" "3" "${asked}" "ask_on: a loop that reads a list asks about every line of it"
 
 # ---- B: read_on ---------------------------------------------------------------
 
