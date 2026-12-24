@@ -2,10 +2,10 @@
 # redrow-guard-test.sh: tests finished_cleanly of gate/p1.sh, the check that a
 # run ended before anything is concluded from it.
 #
-# red_row says that a mutation survived when the red text it expects is
-# not in the output. That is only true of a run that ended. If the
-# machine that launched it went to sleep half way, the output is cut and
-# has no red text either.
+# A red row says that its mutation survived when the text it expects is not in
+# the output. That is only true of a run that ended. If the machine that
+# launched it went to sleep half way, the output is cut and does not have the
+# text either.
 #
 # The function is taken from gate/p1.sh each time, and it is tested on the saved
 # outputs of two runs on real machines:
@@ -16,7 +16,10 @@
 #   green   every whole output says ENDED
 #   red     the one that was cut, red-relleno.txt, says CUT. A whole one that is
 #           cut here says CUT too, and the two answers have to differ
-#   call    red_row calls the function before both of its conclusions
+#   call    red_checks of gate/p1.sh gives its conclusion on four short outputs
+#           written here. For the two that are cut it has to say NOT RUN, with
+#           the expected text in them and without it. For the two that are whole
+#           it has to say that the row is red, or that the mutation survived
 #
 # Usage: ./gate/redrow-guard-test.sh    (from any folder)
 # Exit:  0 if every row holds
@@ -142,35 +145,63 @@ else
 	fi
 fi
 
-# ---- call: where red_row calls the function ----
-# The rows above test the function. This one tests the call: without it, or with
-# it after the branch of SURVIVED, a run that was cut would again be read as a
-# mutation that survived.
-sed -n '/^red_row() {/,/^}/p' "${GUION}" > "${CAJON}/red_row.sh"
-n_llam=$(grep -c 'finished_cleanly "${out}"' "${CAJON}/red_row.sh" || true)
-l_llam=$(grep -n 'if ! finished_cleanly "${out}"; then' "${CAJON}/red_row.sh" | head -n1 | cut -d: -f1)
-l_surv=$(grep -n 'SURVIVED\.' "${CAJON}/red_row.sh" | head -n1 | cut -d: -f1)
-l_pass=$(grep -n 'pass "${id}: red as written' "${CAJON}/red_row.sh" | head -n1 | cut -d: -f1)
-if [ ! -s "${CAJON}/red_row.sh" ] || [ -z "${l_surv}" ] || [ -z "${l_pass}" ]; then
-	anota_fila FAILING
-	di "call:  FAILING, red_row or its two conclusions were not found in gate/p1.sh" >&2
-	fallos=$((fallos + 1))
-elif [ "${n_llam}" != 1 ] || [ -z "${l_llam}" ]; then
-	anota_fila FAILING
-	# Two things lead here: the call does not appear exactly once, or the line
-	# of the `if` is not found. The message says which.
-	di "call:  FAILING, red_row has to call finished_cleanly once and calls it ${n_llam} times" >&2
-	if [ -z "${l_llam}" ]; then
-		di "call:  the line 'if ! finished_cleanly \"\${out}\"; then' was not found" >&2
-	fi
-	fallos=$((fallos + 1))
-elif [ "${l_llam}" -lt "${l_surv}" ] && [ "${l_llam}" -lt "${l_pass}" ]; then
-	anota_fila OK; di "call:  OK, red_row calls it before both conclusions"
-else
-	anota_fila FAILING
-	di "call:  FAILING, red_row calls it on line ${l_llam}, and its conclusions are on ${l_surv} and ${l_pass}" >&2
-	fallos=$((fallos + 1))
+# ---- call: what a red row concludes ----
+# The rows above test the function. These run red_checks, which has to ask it
+# before it concludes anything. What builds the mutant and what reaches a host
+# are left out, and the output of the run is the file that is given.
+sed -n '/^red_checks() {/,/^}/p' "${GUION}" > "${CAJON}/checks.sh"
+if ! grep -q '^red_checks() {' "${CAJON}/checks.sh"; then
+	echo "test: red_checks is not in gate/p1.sh, so its conclusions cannot be tested" >&2
+	exit 1
 fi
+
+# concluye <output>: what red_checks says of it, in two words at most.
+concluye() {
+	(
+		. "${CAJON}/checks.sh"
+		OUT_LOCAL="${CAJON}"
+		RED_NODE=1
+		REMOTE_DIR=none
+		salida="$1"
+		build_mutant() { :; }
+		copy_to() { :; }
+		run_on() { :; }
+		run_test() { cat "${salida}"; }
+		refused_on_host() { return 1; }
+		note() { :; }
+		pass() { printf 'pass %s\n' "$*"; }
+		fail() { printf 'fail %s\n' "$*"; }
+		red_checks P1.red.test test none none 1s 'P1\.test: broken' none
+	) > "${CAJON}/dicho.txt" 2>&1 || true
+	# More than one line would be more than one conclusion.
+	if [ "$(grep -c . "${CAJON}/dicho.txt" || true)" != 1 ]; then echo "no single conclusion"
+	elif grep -q '^fail P1.red.test: NOT RUN\.' "${CAJON}/dicho.txt"; then echo "NOT RUN"
+	elif grep -q '^fail P1.red.test: SURVIVED\.' "${CAJON}/dicho.txt"; then echo SURVIVED
+	elif grep -q '^pass P1.red.test: red as written\.' "${CAJON}/dicho.txt"; then echo RED
+	else echo "another answer"
+	fi
+}
+
+printf '%s\n' '=== RUN   TestX' '    x_test.go:1: P1.test: broken' '--- FAIL: TestX (1.00s)' FAIL > "${CAJON}/whole-with"
+printf '%s\n' '=== RUN   TestX' '    x_test.go:1: another check failed' '--- FAIL: TestX (1.00s)' FAIL > "${CAJON}/whole-without"
+head -n 2 "${CAJON}/whole-with" > "${CAJON}/cut-with"
+head -n 2 "${CAJON}/whole-without" > "${CAJON}/cut-without"
+for caso in 'cut-without|NOT RUN|a cut output without the expected text' \
+	'cut-with|NOT RUN|a cut output with the expected text' \
+	'whole-with|RED|a whole output with the expected text' \
+	'whole-without|SURVIVED|a whole output without it'; do
+	archivo="${caso%%|*}"
+	resto="${caso#*|}"
+	pide="${resto%%|*}"
+	dice="$(concluye "${CAJON}/${archivo}")"
+	if [ "${dice}" = "${pide}" ]; then
+		anota_fila OK; di "call:  OK, red_checks says ${dice} for ${resto#*|}"
+	else
+		anota_fila FAILING
+		di "call:  FAILING, red_checks says ${dice} for ${resto#*|}, and it has to say ${pide}" >&2
+		fallos=$((fallos + 1))
+	fi
+done
 
 n_filas=$(grep -c . "${ROW_LOG}" || true)
 n_falla=$(grep -c '^FAILING$' "${ROW_LOG}" || true)
@@ -187,4 +218,4 @@ if [ "${n_falla}" -ne "${fallos}" ]; then
 	exit 1
 fi
 [ "${fallos}" -eq 0 ] || { di "test: ${fallos} failed" >&2; exit 1; }
-di "test: an output that was cut is told from a whole one before red_row concludes anything"
+di "test: an output that was cut is told from a whole one before a red row concludes anything"

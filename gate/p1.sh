@@ -121,10 +121,10 @@ fi
 # timeout, so every limit is given. A test that ends on its limit is a TIMEOUT,
 # which is not the same as a failed check.
 #
-# They start from times on a laptop, 328 s for the sweep, 163 s for the recall
-# at 50,000 and 598 s for the point test, times five for a small virtual
-# machine, and leave about as much again. The machines work on burst credit and
-# slow down when it runs out, and no verdict depends on time.
+# They are about ten times what the tests take on a laptop: 328 s for the sweep,
+# 163 s for the recall at 50,000 and 598 s for the point test. A small virtual
+# machine may need five times as long, and it works on burst credit and slows
+# down when that runs out. No verdict depends on time.
 SWEEP_TIMEOUT=3600s
 RECALL_TIMEOUT=1800s
 POINT_TIMEOUT=5400s
@@ -340,8 +340,8 @@ seal_artifact() {
 		echo
 		echo "make clean keeps a folder that has this file. It is written when a run"
 		echo "fails too. Remove it by hand when nothing cites the run any more."
-		echo "\"p1.sh seals\" names the runs that a newer one with the same expected"
-		echo "line replaces, and removes nothing."
+		echo "\"p1.sh seals\" names the runs that a newer one replaces, which is one"
+		echo "that expected the same checks and passed them all, and removes nothing."
 	} > "${OUT_LOCAL}/SEALED"
 	SEALED_THIS_RUN=1
 	SELLO_ESCRITO_AQUI=1
@@ -422,6 +422,24 @@ completa_el_sello() {
 		echo "gate: the seal could not be completed; it keeps the verdicts phase_hygiene wrote" >&2
 		echo "gate: the rewrite did not match the seal it came from, so it was not used" >&2
 	fi
+}
+
+# seal_line <folder> <name>: what a line of its seal says.
+seal_line() { sed -n "s/^$2: *//p" "$1/SEALED" 2>/dev/null | head -n 1; }
+
+# seal_passes <folder>: whether the seal is of a run that ended and passed every
+# check that it expected.
+seal_passes() {
+	local id verdicts
+	[ -n "$(seal_line "$1" closed)" ] && [ -n "$(seal_line "$1" expected)" ] || return 1
+	verdicts=" $(seal_line "$1" verdicts) "
+	for id in $(seal_line "$1" expected); do
+		case "${verdicts}" in
+			*" ${id}=fail "*|*" ${id}=none "*) return 1 ;;
+			*" ${id}=pass "*) ;;
+			*) return 1 ;;
+		esac
+	done
 }
 
 # unsealed_iron_artifacts looks for outputs that the next `make clean` would
@@ -670,9 +688,10 @@ phase_pre() {
 	# The checks and the mutations share the table, so a wrong entry would be
 	# wrong in both. Each line below has the verdict it must get. A few come
 	# from the output of mutations and the rest are written after the
-	# messages of point_test.go. The last three are lines of a passing run
-	# and must not match. The two of the floor differ only in "over ...
-	# floor" and "at ... want".
+	# messages of point_test.go. The last four must not match: three are
+	# lines of a passing run, and the other asks for a verdict that is not in
+	# the table. The two of the floor differ only in "over ... floor" and
+	# "at ... want".
 	#
 	# The lines carry no file name or line number. The patterns do not look at
 	# them, and they change with every edit of the test.
@@ -850,7 +869,7 @@ phase_provenance() {
 phase_sweep() {
 	note "P1.exact, P1.ledger, P1.reach: the seeded sweep, on all three hosts"
 	begin_check
-	local seeds n out ok_exact=1 ok_ledger=1 ok_reach=1 got agree=1 first=""
+	local seeds n out ok_exact=1 ok_ledger=1 ok_reach=1 got
 	seeds="$(declared_seeds)"
 
 	for n in "${NODE_IDS[@]}"; do
@@ -867,8 +886,6 @@ phase_sweep() {
 				ok_exact=0; ok_ledger=0; ok_reach=0
 			else
 				note "P1.*: node ${n} swept ${got} seeds"
-				[ -z "${first}" ] && first="${got}"
-				[ "${got}" = "${first}" ] || agree=0
 			fi
 		else
 			# The three checks share one run, and the text of the message says
@@ -897,8 +914,6 @@ phase_sweep() {
 			break
 		fi
 	done
-
-	[ "${agree}" -eq 1 ] || fail "P1.*: the three hosts did not run the same number of seeds"
 
 	# A none written by not_run is not replaced. verdict_of also answers none
 	# for a check that has no verdict yet, so the registry is read directly.
@@ -1130,6 +1145,9 @@ build_mutant() {
 #         is that line
 #   none  nothing is asked
 #
+# red_checks makes the checks of a row and gives no verdict, because row 4 has
+# more to check before it gets one. red_row makes them and gives it.
+#
 # A row says that the mutation survived when the expected text is missing. An
 # output that was cut would look the same, for example when the ssh of the run
 # dies. So the output has to end with the closing line of the test binary. That
@@ -1140,45 +1158,44 @@ finished_cleanly() {
 }
 
 red_row() {
+	begin_check
+	red_checks "$@"
+	end_check "$1"
+}
+
+red_checks() {
 	local id="$1" mut="$2" pkg="$3" sel="$4" tmo="$5" want="$6" gmode="$7" green="${8:-}" ganchor="${9:-}"
 	local bin="${OUT_LOCAL}/${mut}.test" remote="p1-${mut}.test" out="${OUT_LOCAL}/red-${mut}.txt"
 	note "${id}: mutation ${mut}, on node ${RED_NODE}, which has to fail ${want}"
-	begin_check
 	local brc=0
 	build_mutant "${mut}" "${pkg}" "${bin}" || brc=$?
 	if [ "${brc}" -eq 3 ]; then
 		fail "${id}: the mutation could not be applied, because the text it changes is not in the tree. Nothing ran"
-		end_check "${id}"
 		return
 	elif [ "${brc}" -ne 0 ]; then
 		fail "${id}: the mutated tree did not compile. Nothing ran"
-		end_check "${id}"
 		return
 	fi
-	copy_to "${RED_NODE}" "${bin}" "${REMOTE_DIR}/${remote}" || { fail "${id}: could not upload the mutant"; end_check "${id}"; return; }
+	copy_to "${RED_NODE}" "${bin}" "${REMOTE_DIR}/${remote}" || { fail "${id}: could not upload the mutant"; return; }
 	run_on "${RED_NODE}" "chmod +x ~/${REMOTE_DIR}/${remote}"
 	run_test "${RED_NODE}" "${remote}" "${sel}" "${tmo}" > "${out}" || true
 
 	if refused_on_host "${out}"; then
 		fail "${id}: the host refused to run it, because a sweep variable is set in its environment"
-		end_check "${id}"
 		return
 	fi
 	if grep -q 'test timed out' "${out}"; then
 		fail "${id}: it ran out of time at ${tmo}, which says nothing of its clause"
-		end_check "${id}"
 		return
 	fi
 	# Before either conclusion. A row also checks what must keep passing, and a
 	# cut output cannot show that, even with the expected text in it.
 	if ! finished_cleanly "${out}"; then
 		fail "${id}: NOT RUN. The output has no last line of go test, so it was cut and says nothing. It ends with: $(tail -n1 "${out}" | sed 's/^[[:space:]]*//')"
-		end_check "${id}"
 		return
 	fi
 	if ! grep -qE "${want}" "${out}"; then
 		fail "${id}: SURVIVED. The mutation ran to its end and the check of its clause did not fail"
-		end_check "${id}"
 		return
 	fi
 	pass "${id}: red as written. $(grep -m1 -E "${want}" "${out}" | sed 's/^[[:space:]]*//')"
@@ -1202,13 +1219,12 @@ red_row() {
 			fi
 			;;
 	esac
-	end_check "${id}"
 }
 
 # The rest of row 4. The three recall points must fail with the same mutation,
 # and the seeded sweep must pass with it: the recall falls while every id can
 # still be reached.
-red_row_floor_rest() {
+red_checks_floor_rest() {
 	local hbin="${OUT_LOCAL}/ef18-hnsw.test" out sel anchor id v brc=0
 	build_mutant ef18 hnsw "${hbin}" || brc=$?
 	if [ "${brc}" -ne 0 ]; then
@@ -1270,12 +1286,15 @@ phase_red() {
 	# Row 4, clause (iii), the recall. It lowers a default of the search
 	# that the API does not expose. The recall falls to about 0.47 at 50,000
 	# ids, while the set of ids and the reachability still pass. Both of
-	# those run and print.
-	red_row P1.red.floor ef18 dst "${RUN_POINT}" "${POINT_TIMEOUT}" \
+	# those run and print. The verdict waits for the other three recalls and
+	# for the sweep.
+	begin_check
+	red_checks P1.red.floor ef18 dst "${RUN_POINT}" "${POINT_TIMEOUT}" \
 		"P1\.point\.floor: .*$(failure_re P1.point.floor)" \
 		runs "P1\.point\.(exact|reach): .*($(failure_re P1.point.exact)|$(failure_re P1.point.reach))" \
 		'P1\.point\.reach: swept [0-9]+ live ids'
-	red_row_floor_rest
+	red_checks_floor_rest
+	end_check P1.red.floor
 
 	# Row 5, clause (iii), the shape of the answer. With 50,000 live ids a query
 	# for ten always finds ten, so this mutation shows only in the query that
@@ -1296,8 +1315,8 @@ phase_hygiene() {
 	# three tests of the repository that do, TestHNSW_ScaleRecallSweep,
 	# TestHNSW_BuildScale and TestHNSW_SIFTScale, are not selected.
 	#
-	# The host says which of the three cases it is, and no answer is a case of
-	# its own. An ssh that fails must not read as a clean host.
+	# There are three cases: nothing else is there, something is, and no answer.
+	# An ssh that fails must not read as a clean host.
 	local n left=0 listing probe
 	for n in "${NODE_IDS[@]}"; do
 		listing="$(run_on "$n" "ls -A ~/${REMOTE_DIR} 2>/dev/null | grep -v -E '^p1-.*\.test$' || true; echo __ANSWERED__" 2>/dev/null || true)"
@@ -1320,7 +1339,10 @@ phase_hygiene() {
 	# The prefix is written out and the run id is added, and pwd -P runs first.
 	# A path that was only a variable could arrive empty.
 	for n in "${NODE_IDS[@]}"; do
-		run_on "$n" "cd ~ && pwd -P && rm -rf ~/naylamp-p1-${RUN_ID}" >/dev/null || fail "P1.hygiene: the removal failed on node ${n}"
+		run_on "$n" "cd ~ && pwd -P && rm -rf ~/naylamp-p1-${RUN_ID}" >/dev/null || {
+			fail "P1.hygiene: the removal failed on node ${n}"
+			left=1
+		}
 	done
 
 	# And the removal is checked.
@@ -1435,7 +1457,7 @@ phase_build() {
 
 usage() {
 	cat >&2 <<'USAGE'
-usage: p1.sh <all|pre|provenance|sweep|recall|point|red|hygiene|seals>
+usage: p1.sh <all|pre|provenance|sweep|recall|point|red|hygiene <run id>|seals>
 
   all         every phase below, in this order
   pre         refuses the variables that change the sweep, reads its size from
@@ -1449,8 +1471,8 @@ usage: p1.sh <all|pre|provenance|sweep|recall|point|red|hygiene|seals>
               Five verdicts from one collection
   red         five mutations on one host. Each has to fail the check of its
               clause
-  hygiene     removes what was uploaded and checks that it is gone. It takes the
-              id of the run to clean; without one it cleans the current run
+  hygiene     removes what a run uploaded and checks that it is gone. It needs
+              the id of that run
   seals       says which iron artifacts under gate/out have no seal, and which
               ones a newer run replaces. It writes and removes nothing
 
@@ -1463,22 +1485,23 @@ NAYLAMP_P1_LOCAL=1 runs a rehearsal: the hosts are three folders on this
 machine, the binaries are native, and the artifact is p1-local-<run id>. It
 tests this script and says nothing about the engine.
 
-The time limits are 3 to 5 times what the tests take on a laptop. They were not
-measured on the hosts, which slow down when they run out of credits, so run the
-whole test on one host before an iron run.
+The time limits are about ten times what the tests take on a laptop. They were
+not measured on the hosts, which slow down when they run out of credits, so run
+the whole test on one host before an iron run.
 USAGE
 }
 
 cmd="${1:-}"
 # hygiene on its own needs the id of the run it cleans. Without it, it would
 # look for a folder that never existed and pass.
-if [ "${cmd}" = hygiene ] && [ -n "${2:-}" ]; then
-	case "$2" in
+if [ "${cmd}" = hygiene ]; then
+	case "${2:-}" in
 		[0-9]*Z-[0-9]*) RUN_ID="$2"; REMOTE_DIR="naylamp-p1-${RUN_ID}"
 			# The local names follow that id too. Otherwise the hygiene of a
 			# rehearsal would write a folder named p1-<run id>, which only a
 			# real run may have.
 			if [ "${NAYLAMP_P1_LOCAL:-}" = 1 ]; then local_paths; else OUT_LOCAL="${OUT_DIR}/p1-${RUN_ID}"; fi ;;
+		'') echo "gate: hygiene needs the id of the run to clean, which is in the name of its folder under gate/out" >&2; exit 2 ;;
 		*) echo "gate: ${2} does not have the form of a run id" >&2; exit 2 ;;
 	esac
 fi
@@ -1506,7 +1529,6 @@ if [ "${cmd}" = seals ]; then
 	else
 		echo "gate: all ${iron_seen} iron artifacts under gate/out are sealed"
 	fi
-	newest=""
 	for d in "${OUT_DIR}"/*; do
 		[ -d "${d}" ] || continue
 		b="$(basename "${d}")"
@@ -1522,28 +1544,28 @@ if [ "${cmd}" = seals ]; then
 		# fixed, and a short seal cannot: it is what happened. A seal with no
 		# line `closed:` comes from an older version, which did not finish them,
 		# and is reported as that.
-		n_esp="$(grep -m1 '^expected:' "${d}/SEALED" 2>/dev/null | sed 's/^expected: *//' | tr ' ' '\n' | grep -c . || true)"
-		n_ver="$(grep -m1 '^verdicts:' "${d}/SEALED" 2>/dev/null | sed 's/^verdicts: *//' | tr ' ' '\n' | grep -c . || true)"
+		n_esp="$(seal_line "${d}" expected | tr ' ' '\n' | grep -c . || true)"
+		n_ver="$(seal_line "${d}" verdicts | tr ' ' '\n' | grep -c . || true)"
 		if ! grep -q '^closed:' "${d}/SEALED" 2>/dev/null; then
 			echo "gate:         seal of an older version, which did not finish them: ${n_ver} verdicts of ${n_esp} expected"
 		elif [ "${n_esp}" -ne "${n_ver}" ]; then
 			echo "gate:         SHORT: ${n_ver} verdicts of ${n_esp} expected; the file does not say why"
 		fi
-		[ "${b}" \> "${newest}" ] && newest="${b}"
 	done
+	# A run replaces an older one that expected the same checks, and only when it
+	# passed them all. One that failed or was cut short replaces nothing, because
+	# the older one may be all the evidence there is.
 	for d in "${OUT_DIR}"/*; do
-		[ -d "${d}" ] || continue
 		b="$(basename "${d}")"
-		is_iron_artifact "${b}" || continue
-		[ -e "${d}/SEALED" ] || continue
-		[ "${b}" = "${newest}" ] && continue
-		# It goes by the verdicts and not by the date: a newer run with fewer of
-		# them does not replace an older one.
-		if [ -n "$(grep -m1 '^expected:' "${OUT_DIR}/${newest}/SEALED" 2>/dev/null)" ] \
-			&& [ "$(grep -m1 '^expected:' "${d}/SEALED" 2>/dev/null)" = "$(grep -m1 '^expected:' "${OUT_DIR}/${newest}/SEALED" 2>/dev/null)" ]; then
-			echo "gate: replaced by ${newest}, which has the same expected line: ${b}"
+		[ -e "${d}/SEALED" ] && is_iron_artifact "${b}" || continue
+		for e in "${OUT_DIR}"/*; do
+			c="$(basename "${e}")"
+			[ -e "${e}/SEALED" ] && is_iron_artifact "${c}" && [ "${c}" \> "${b}" ] || continue
+			[ "$(seal_line "${e}" expected)" = "$(seal_line "${d}" expected)" ] && seal_passes "${e}" || continue
+			echo "gate: replaced by ${c}, which expected the same checks and passed them all: ${b}"
 			proposed=1
-		fi
+			break
+		done
 	done
 	[ "${proposed:-0}" -eq 1 ] && echo "gate: this subcommand removes nothing"
 

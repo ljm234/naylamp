@@ -110,6 +110,7 @@ for the key.
 | Script | What it tests | In CI |
 |---|---|---|
 | `common_red.sh` | how the gates read a host that answers yes, answers no or does not answer | yes |
+| `p1-hosts-test.sh` | whole runs of `p1.sh` on three hosts that are folders of this machine, with the tests of the engine replaced by what they print | yes |
 | `p2-hosts-test.sh` | whole sessions of `p2.sh` on three hosts that are folders of this machine, and what it says when a script or a host has a mistake | yes |
 | `p2-iron-test.sh` | the functions of `p2.sh` that only a run on the hosts uses, one by one | yes |
 | `sello-test.sh` | how `p1.sh` finishes its seal | yes |

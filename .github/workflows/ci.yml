@@ -127,20 +127,22 @@ jobs:
         working-directory: .
         run: ./gate/entorno-test.sh
 
-  # The tests that run gate/p2.sh whole. Both start three real nodes many times
-  # and take some minutes, so they have a job of their own, beside the other one.
+  # The tests that run gate/p1.sh and gate/p2.sh whole. The two of p2.sh start
+  # three real nodes many times and take some minutes, so they have a job of
+  # their own, beside the other one.
   #
-  # p2-hosts-test.sh runs what needs three hosts. Its hosts are folders behind a
-  # stand-in for ssh, which can also cut their power and start them again.
-  # p2-guard-test.sh runs the rehearsal. In both, each row has one mistake, and
-  # the verdict that has to see it is the one that must fail.
+  # p1-hosts-test.sh and p2-hosts-test.sh run what needs three hosts. Their hosts
+  # are folders behind a stand-in for ssh, which can also cut their power and
+  # start them again. p2-guard-test.sh runs the rehearsal of p2.sh. In all of
+  # them, each row has one mistake, and the verdict that has to see it is the one
+  # that must fail.
   whole-gates:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        test: [p2-hosts-test, p2-guard-test]
+        test: [p1-hosts-test, p2-hosts-test, p2-guard-test]
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
