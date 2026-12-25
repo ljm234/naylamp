@@ -17,21 +17,41 @@ import (
 // crashOracle tracks the set of vectors that must survive a crash: every id that
 // was durably upserted and not later durably deleted. During replay after a
 // simulated crash, the recovered database must contain exactly these (it may
-// also contain a few extra from writes that were in flight, which is safe).
+// also contain a few extra from writes that were in flight, which is safe). An
+// id that was durably deleted is not one of those, so it is kept apart.
 type crashOracle struct {
 	live map[uint64]vector.Vector
+	gone map[uint64]bool
 }
 
 func newCrashOracle() *crashOracle {
-	return &crashOracle{live: make(map[uint64]vector.Vector)}
+	return &crashOracle{live: make(map[uint64]vector.Vector), gone: make(map[uint64]bool)}
 }
 
 func (o *crashOracle) upsert(v vector.Vector) {
 	o.live[v.ID] = v
+	delete(o.gone, v.ID)
 }
 
 func (o *crashOracle) delete(id uint64) {
 	delete(o.live, id)
+	o.gone[id] = true
+}
+
+// checkGone fails if an id whose delete was acknowledged came back, to the store
+// or to the index.
+func (o *crashOracle) checkGone(t *testing.T, seed uint64, state *RecoveredState) {
+	t.Helper()
+	for id := range o.gone {
+		if _, err := state.Store.Get(id); err == nil {
+			t.Fatalf("seed %d: id %d was deleted and is in the store again", seed, id)
+		}
+	}
+	for _, n := range state.Index.Export().Nodes {
+		if o.gone[n.ID] {
+			t.Fatalf("seed %d: id %d was deleted and is in the index again", seed, n.ID)
+		}
+	}
 }
 
 // TestCrash_AcknowledgedWritesSurvive runs many seeds. In each: open a
@@ -112,6 +132,8 @@ func runCrashSeed(t *testing.T, seed uint64, dim int) {
 			}
 		}
 	}
+
+	oracle.checkGone(t, seed, state)
 
 	// The index must also find these ids (live vector is searchable). Spot-check
 	// a few by searching for their own vector and expecting the id back.

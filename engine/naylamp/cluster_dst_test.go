@@ -635,6 +635,12 @@ func runClusterSeed(t *testing.T, seed uint64) clusterSeedOutcome {
 		if len(got) != want {
 			t.Fatalf("seed %d: shard %d holds %d records, oracle maps %d there", seed, sh, len(got), want)
 		}
+		// As many as expected, and none of them another one.
+		for _, nb := range got {
+			if _, live := oracle[nb.ID]; !live || sm.ShardFor(nb.ID) != sh {
+				t.Fatalf("seed %d: shard %d holds id %d, which the oracle does not map there", seed, sh, nb.ID)
+			}
+		}
 	}
 	for id := range oracle {
 		rep := shardIDs[sm.ShardFor(id)][0]

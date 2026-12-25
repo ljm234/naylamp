@@ -42,7 +42,7 @@ under delay, loss, duplication, partitions, crashes and restarts, and checks tha
 - once the cluster heals, a search finds every vector that was acknowledged and
   not deleted since;
 - the replicas of each shard hold identical state, compared by hash;
-- each shard holds as many records as an in-memory oracle expects;
+- each shard holds exactly the ids that an in-memory oracle expects;
 - while faults are active, every read that completes right after a write or a
   delete reflects it;
 - a search across both shards returns the oracle's nearest neighbors, in order;
@@ -59,9 +59,9 @@ again while it waits for answers, and the new one must not take them for its own
 The Raft sweep, `TestRaft_SafetyInvariants_Seeded`, checks four safety properties
 from the Raft paper (election safety, log matching, leader completeness and
 state machine safety) on groups of three and five. The single-engine sweep,
-`TestDST_ManySeeds`, drives one collection in memory and checks the store count,
-the set of indexed ids and the reachability of every vector through the graph
-against an oracle (`engine/dst/invariants.go`). In the power-loss test, a write
+`TestDST_ManySeeds`, drives one collection in memory and checks the ids in the
+store, the ids in the index and the reachability of every vector through the
+graph against an oracle (`engine/dst/invariants.go`). In the power-loss test, a write
 the group acknowledged is still there after the cut; the same scenario with
 fsync turned into a no-op brings the write back on none of the three replicas.
 

@@ -21,7 +21,8 @@ const idSample = 10
 // Run stops at the first violation, so the order decides which check names the
 // defect. The set of ids goes before reachability, because an id the index does
 // not hold is a failure of the set and not of the graph. The count goes before
-// the set by choice. Tests pin both orders.
+// the set by choice. Tests pin both orders. The ids of the store go last: only a
+// store that lost one id and kept another, with a sound index, gets that far.
 func checkInvariants(col *naylamp.Collection, orc *oracle) error {
 	if err := checkStoreCount(col, orc); err != nil {
 		return err
@@ -29,11 +30,14 @@ func checkInvariants(col *naylamp.Collection, orc *oracle) error {
 	if err := checkIndexSet(col, orc); err != nil {
 		return err
 	}
-	return checkReachability(col, orc)
+	if err := checkReachability(col, orc); err != nil {
+		return err
+	}
+	return checkStoreSet(col, orc)
 }
 
-// The three checks are functions of their own, so that a caller can run all of
-// them and report each one. The sweep stops at the first failure. The test in
+// The checks are functions of their own, so that a caller can run all of them
+// and report each one. The sweep stops at the first failure. The test in
 // point_test.go has one collection and needs a result for every clause.
 
 // checkStoreCount is invariant 1: the engine holds exactly as many vectors as
@@ -51,7 +55,7 @@ func checkStoreCount(col *naylamp.Collection, orc *oracle) error {
 // plus one that should have gone, because the total is the same, and it is
 // about the store and not about the index.
 func checkIndexSet(col *naylamp.Collection, orc *oracle) error {
-	return compareIDSets(col.IndexIDs(), orc.ids())
+	return compareIDSets("index", col.IndexIDs(), orc.ids())
 }
 
 // checkReachability is invariant 3: every id the oracle expects must be
@@ -78,24 +82,31 @@ func checkReachability(col *naylamp.Collection, orc *oracle) error {
 	return nil
 }
 
-// compareIDSets reports whether the index's live id set is exactly
-// the oracle's, in both directions, and its message names each side
-// with its own count. It takes plain slices and no engine handle, so
-// it can be tested on its own.
+// checkStoreSet is invariant 4: the store holds exactly the ids the oracle
+// expects, as a set and in both directions, as invariant 2 asks of the index. The
+// index keeps a copy of each vector, so a query finds an id that the store lost.
+func checkStoreSet(col *naylamp.Collection, orc *oracle) error {
+	return compareIDSets("store", col.StoreIDs(), orc.ids())
+}
+
+// compareIDSets reports whether the ids that one part of the engine holds, which
+// what names, are exactly the oracle's, in both directions, and its message names
+// each side with its own count. It takes plain slices and no engine handle, so it
+// can be tested on its own.
 //
 // The message depends only on the two sets, and not on the order or the
 // repetitions of the ids in an argument. Both sides go through a map before
 // anything is counted, and both lists of differences are sorted before they are
 // printed. TestDST_Reproducible compares the errors of two runs as strings, so
 // an unsorted message would make it fail on a healthy engine.
-func compareIDSets(index, oracle []uint64) error {
+func compareIDSets(what string, ids, oracle []uint64) error {
 	expected := make(map[uint64]struct{}, len(oracle))
 	for _, id := range oracle {
 		expected[id] = struct{}{}
 	}
 
-	held := make(map[uint64]struct{}, len(index))
-	for _, id := range index {
+	held := make(map[uint64]struct{}, len(ids))
+	for _, id := range ids {
 		held[id] = struct{}{}
 	}
 
@@ -119,8 +130,8 @@ func compareIDSets(index, oracle []uint64) error {
 
 	sortIDs(extra)
 	sortIDs(missing)
-	return fmt.Errorf("index set mismatch: the index holds %d ids the oracle does not expect (%s), the oracle expects %d ids the index does not hold (%s)",
-		len(extra), formatIDs(extra), len(missing), formatIDs(missing))
+	return fmt.Errorf("%[1]s set mismatch: the %[1]s holds %[2]d ids the oracle does not expect (%[3]s), the oracle expects %[4]d ids the %[1]s does not hold (%[5]s)",
+		what, len(extra), formatIDs(extra), len(missing), formatIDs(missing))
 }
 
 // formatIDs renders a list of ids for a failure message, capped at idSample and

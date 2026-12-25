@@ -16,9 +16,9 @@ import (
 // to both the store (ground-truth data) and the HNSW index (fast search).
 //
 // The mutex makes every operation that touches state atomic against the others:
-// Upsert and Delete take it for writing, and Query, Len and IndexIDs for
-// reading, so no caller sees half of another call. Name, Dim and the checks of
-// the arguments are outside it, because they read only what is fixed at
+// Upsert and Delete take it for writing, and Query, Len, IndexIDs and StoreIDs
+// for reading, so no caller sees half of another call. Name, Dim and the checks
+// of the arguments are outside it, because they read only what is fixed at
 // construction. The cost is that a running query delays any writer; see doc.go.
 type Collection struct {
 	name   string
@@ -66,6 +66,15 @@ func (c *Collection) IndexIDs() []uint64 {
 		ids = append(ids, n.ID)
 	}
 	return ids
+}
+
+// StoreIDs returns the ids the vector store currently holds, in ascending order.
+// It is for audits, like IndexIDs, which reads the index: a check that compares
+// both with what was written sees an id that only one of them has.
+func (c *Collection) StoreIDs() []uint64 {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.store.IDs()
 }
 
 // Engine is the top-level handle that owns all collections. Think of it as the

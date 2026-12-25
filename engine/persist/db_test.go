@@ -194,6 +194,12 @@ func TestDB_DeleteSurvivesRecovery(t *testing.T) {
 	if db2.Len() != 9 {
 		t.Fatalf("expected 9 vectors after deleting 1 of 10, got %d", db2.Len())
 	}
+	// The count is the same if one of the others was lost and id 5 came back.
+	for id := uint64(1); id <= 10; id++ {
+		if _, gerr := db2.store.Get(id); (gerr == nil) != (id != 5) {
+			t.Errorf("id %d after recovery: %v", id, gerr)
+		}
+	}
 }
 
 // TestDB_Idempotent checks that recovering twice yields the same state (no

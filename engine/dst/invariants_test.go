@@ -209,7 +209,7 @@ func TestCompareIDSets(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			err := compareIDSets(tc.index, tc.oracle)
+			err := compareIDSets("index", tc.index, tc.oracle)
 			if tc.want == "" {
 				if err != nil {
 					t.Fatalf("compareIDSets = %v, want nil", err)
@@ -232,8 +232,8 @@ func TestCompareIDSets_MessageDoesNotDependOnArgumentOrder(t *testing.T) {
 	// Both sides arrive scrambled, because both sorts have to be exercised: the
 	// index side reaches the real checker already ascending from Export, so a
 	// test that fed it sorted would leave that sort untested.
-	first := compareIDSets([]uint64{11, 2, 9, 5}, []uint64{9, 2, 40, 31})
-	second := compareIDSets([]uint64{5, 9, 11, 2}, []uint64{31, 40, 2, 9})
+	first := compareIDSets("index", []uint64{11, 2, 9, 5}, []uint64{9, 2, 40, 31})
+	second := compareIDSets("index", []uint64{5, 9, 11, 2}, []uint64{31, 40, 2, 9})
 
 	if first == nil || second == nil {
 		t.Fatalf("both orders must fail: first=%v second=%v", first, second)
@@ -255,7 +255,7 @@ func TestCompareIDSets_LongMismatchIsCappedButCounted(t *testing.T) {
 		index = append(index, id)
 	}
 
-	err := compareIDSets(index, nil)
+	err := compareIDSets("index", index, nil)
 	if err == nil {
 		t.Fatal("compareIDSets = nil, want a mismatch")
 	}

@@ -296,7 +296,8 @@ func applyOps(t *testing.T, db *DB, oracle *crashOracle, rng *rand.Rand, dim int
 }
 
 // assertOracleSurvived recovers from dir and fails if any acknowledged write is
-// missing, altered, or no longer findable through the index.
+// missing, altered, or no longer findable through the index, or if an id came
+// back after its delete was acknowledged.
 func assertOracleSurvived(t *testing.T, seed uint64, dir string, oracle *crashOracle, air inFlight) {
 	t.Helper()
 	state, err := Recover(dir, vector.CosineDistance, seed)
@@ -320,6 +321,7 @@ func assertOracleSurvived(t *testing.T, seed uint64, dir string, oracle *crashOr
 			}
 		}
 	}
+	oracle.checkGone(t, seed, state)
 	checked := 0
 	for id, want := range oracle.live {
 		if air.isDelete && id == air.deleted {

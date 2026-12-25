@@ -6,11 +6,11 @@ import (
 	"naylamp/engine/vector"
 )
 
-// These tests defend Collection.IndexIDs. A Collection writes every id to the
-// store and to the index together and deletes it from both together, so through
-// the public API the two hold the same set at all times. An IndexIDs that read
-// the store would give the right answer for every sequence a caller can
-// produce, and the deterministic simulation would pass all its seeds.
+// These tests defend Collection.IndexIDs and Collection.StoreIDs. A Collection
+// writes every id to the store and to the index together and deletes it from both
+// together, so through the public API the two hold the same set at all times. An
+// IndexIDs that read the store would give the right answer for every sequence a
+// caller can produce, and the deterministic simulation would pass all its seeds.
 //
 // So the two are driven apart here through the unexported fields, which a test
 // in this package can reach.
@@ -45,6 +45,9 @@ func TestCollection_IndexIDsReadsTheIndexNotTheStore(t *testing.T) {
 	if got, want := col.IndexIDs(), []uint64{1, 2, 3, 4, 5}; !sameIDs(got, want) {
 		t.Fatalf("IndexIDs after dropping id 3 from the store = %v, want %v: the accessor is following the store", got, want)
 	}
+	if got, want := col.StoreIDs(), []uint64{1, 2, 4, 5}; !sameIDs(got, want) {
+		t.Fatalf("StoreIDs after dropping id 3 from the store = %v, want %v", got, want)
+	}
 	if col.Len() != 4 {
 		t.Fatalf("Len after dropping id 3 from the store = %d, want 4", col.Len())
 	}
@@ -57,6 +60,9 @@ func TestCollection_IndexIDsReadsTheIndexNotTheStore(t *testing.T) {
 	col.index.Delete(5)
 	if got, want := col.IndexIDs(), []uint64{1, 2, 3}; !sameIDs(got, want) {
 		t.Fatalf("IndexIDs after dropping ids 4 and 5 from the index = %v, want %v", got, want)
+	}
+	if got, want := col.StoreIDs(), []uint64{1, 2, 4, 5}; !sameIDs(got, want) {
+		t.Fatalf("StoreIDs after dropping ids 4 and 5 from the index = %v, want %v: the accessor is following the index", got, want)
 	}
 	if col.Len() != 4 {
 		t.Fatalf("Len after dropping ids 4 and 5 from the index = %d, want 4: the count is following the index", col.Len())

@@ -5,8 +5,9 @@
 // Collections (New, CreateCollection, and Collection lookup); a Collection is a
 // self-contained group of vectors of one dimension that you Upsert into, Query
 // for nearest neighbors, and Delete from. It is safe for concurrent use and has
-// no consensus or durability of its own. It also carries one read-only audit
-// accessor, IndexIDs, which enumerates the ids its index holds.
+// no consensus or durability of its own. It also carries two read-only audit
+// accessors, IndexIDs and StoreIDs, which enumerate the ids its index and its
+// store hold.
 //
 // Every Collection operation that touches state is atomic against the others
 // through a sync.RWMutex, and a running Query holds the read lock for the whole
@@ -39,7 +40,6 @@ package naylamp
 // stable-in-progress version, so the surface may still evolve before it reaches
 // 1.0.
 //
-// It stays at 0.1.0 through the addition of Collection.IndexIDs: an added method
-// breaks no consumer, so moving the number would report a change that did not
-// happen.
+// An added method, as Collection.IndexIDs and StoreIDs were, breaks no consumer
+// and does not move it.
 const APIVersion = "0.1.0"

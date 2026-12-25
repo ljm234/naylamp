@@ -2,6 +2,8 @@ package vector
 
 import (
 	"errors"
+	"maps"
+	"slices"
 	"sort"
 	"sync"
 )
@@ -65,6 +67,13 @@ func (s *Store) Delete(id uint64) error {
 	}
 	delete(s.vectors, id)
 	return nil
+}
+
+// IDs returns the ids of the stored vectors in ascending order.
+func (s *Store) IDs() []uint64 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return slices.Sorted(maps.Keys(s.vectors))
 }
 
 // Neighbor is one search result: the id of a stored vector and how far it is
