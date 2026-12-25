@@ -3,6 +3,7 @@ package hnsw
 import (
 	"math"
 	"math/rand/v2"
+	"slices"
 
 	"naylamp/engine/vector"
 )
@@ -51,7 +52,7 @@ func (idx *Index) Export() IndexSnapshot {
 	for id := range idx.nodes {
 		ids = append(ids, id)
 	}
-	sortUint64(ids)
+	slices.Sort(ids)
 
 	nodes := make([]NodeSnapshot, 0, len(ids))
 	for _, id := range ids {
@@ -131,18 +132,4 @@ func RestoreIndex(snap IndexSnapshot, metric vector.MetricFunc, vectorData func(
 	}
 
 	return idx
-}
-
-// sortUint64 sorts a slice of uint64 ascending with a simple insertion sort.
-// Export is not on the hot path (it runs once per snapshot), so this is fine.
-func sortUint64(s []uint64) {
-	for i := 1; i < len(s); i++ {
-		key := s[i]
-		j := i - 1
-		for j >= 0 && s[j] > key {
-			s[j+1] = s[j]
-			j--
-		}
-		s[j+1] = key
-	}
 }

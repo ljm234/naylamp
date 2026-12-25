@@ -2,6 +2,7 @@ package persist
 
 import (
 	"math/rand/v2"
+	"slices"
 	"testing"
 
 	"naylamp/engine/vector"
@@ -141,7 +142,7 @@ func pickLiveID(rng *rand.Rand, o *crashOracle) uint64 {
 		ids = append(ids, id)
 	}
 	// Sort for determinism, then pick by index.
-	sortUint64Slice(ids)
+	slices.Sort(ids)
 	return ids[rng.IntN(len(ids))]
 }
 
@@ -152,17 +153,4 @@ func randData(rng *rand.Rand, dim int) []float32 {
 		data[i] = float32(rng.NormFloat64())
 	}
 	return data
-}
-
-// sortUint64Slice sorts ascending (small helper local to the crash tests).
-func sortUint64Slice(s []uint64) {
-	for i := 1; i < len(s); i++ {
-		key := s[i]
-		j := i - 1
-		for j >= 0 && s[j] > key {
-			s[j+1] = s[j]
-			j--
-		}
-		s[j+1] = key
-	}
 }

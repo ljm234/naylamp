@@ -55,9 +55,8 @@ func (c *Collection) Len() int {
 // fail. TestCollection_IndexIDsReadsTheIndexNotTheStore pins the difference.
 //
 // IndexIDs and Len are two calls, each with the lock on its own, so an Upsert
-// or a Delete can land between them. The cost of this one grows close to
-// quadratically with the number of ids, because Export sorts them with an
-// insertion sort: 3.82 ms at n=5000 and 311 ms at n=50000.
+// or a Delete can land between them. This one copies every vector, because
+// Export does.
 func (c *Collection) IndexIDs() []uint64 {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
