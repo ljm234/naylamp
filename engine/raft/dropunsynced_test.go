@@ -2,8 +2,10 @@ package raft
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"math/rand/v2"
+	"os"
 	"testing"
 
 	"naylamp/engine/faultio"
@@ -274,5 +276,101 @@ func TestDropUnsynced_WithoutFsyncTheHardStateIsLost(t *testing.T) {
 		t.Logf("without a real barrier the node refuses to start: %v", rerr)
 	} else {
 		t.Logf("without a real barrier the vote came back as %+v instead of %+v", got, want)
+	}
+}
+
+// A snapshot takes the place of the entries that it covers, which are deleted
+// after it, so a snapshot that did not reach the disk would lose all of them. It
+// is replaced in the same way as the hard state.
+
+// cutAtSync is a file of a disk that loses power when a sync is asked for and
+// before it does anything, once *left syncs have been asked for.
+type cutAtSync struct {
+	faultio.File
+	disk *faultio.Disk
+	left *int
+}
+
+func (f cutAtSync) Sync() error {
+	if *f.left--; *f.left == 0 {
+		return errors.Join(errors.New("the power went out"), f.disk.Crash(faultio.LoseAllUnsynced()))
+	}
+	return f.File.Sync()
+}
+
+// TestDropUnsynced_ASnapshotSurvivesPowerLoss replaces a snapshot and cuts the
+// power at every write of the new one, at every sync, and after the last. What
+// comes back has to be one of the two, whole, and the new one once SaveSnapshot
+// returned.
+func TestDropUnsynced_ASnapshotSurvivesPowerLoss(t *testing.T) {
+	first := Snapshot{Index: 5, Term: 1, Data: bytes.Repeat([]byte("first "), 100)}
+	second := Snapshot{Index: 9, Term: 2, Data: bytes.Repeat([]byte("second "), 100)}
+	same := func(a *Snapshot, b Snapshot) bool {
+		return a != nil && a.Index == b.Index && a.Term == b.Term && bytes.Equal(a.Data, b.Data)
+	}
+	for _, where := range []string{"write", "sync"} {
+		cuts := 0
+		for at, last := 1, false; !last; at++ {
+			dir := t.TempDir()
+			disk := faultio.NewDisk(faultio.SyncFsync)
+			left := 0
+			s, _, _, _, err := OpenStorageWith(dir, 256, func(path string, flag int, perm os.FileMode) (faultio.File, error) {
+				f, err := disk.Opener()(path, flag, perm)
+				return cutAtSync{f, disk, &left}, err
+			})
+			if err != nil {
+				t.Fatalf("open: %v", err)
+			}
+			if err := s.SaveSnapshot(first); err != nil {
+				t.Fatalf("save the first snapshot: %v", err)
+			}
+			if where == "sync" {
+				left = at
+			} else if err := disk.ArmCrashAfter(at, faultio.LoseAllUnsynced()); err != nil {
+				t.Fatalf("arm: %v", err)
+			}
+			saved := s.SaveSnapshot(second) == nil
+			if last = !disk.Crashed(); last {
+				if err := disk.Crash(faultio.LoseAllUnsynced()); err != nil {
+					t.Fatalf("crash: %v", err)
+				}
+			}
+			if disk.BytesCut() > 0 {
+				cuts++
+			}
+			_, _, got, _, err := OpenStorage(dir, 256)
+			if err != nil {
+				t.Fatalf("cut at %s %d: reopen: %v", where, at, err)
+			}
+			if !same(got, second) && (saved || !same(got, first)) {
+				t.Fatalf("cut at %s %d, saved %v: %+v came back", where, at, saved, got)
+			}
+			if last && !saved {
+				t.Fatalf("with no cut the snapshot was not saved")
+			}
+		}
+		if cuts == 0 {
+			t.Fatalf("no cut at a %s took anything, so surviving them means nothing", where)
+		}
+	}
+}
+
+// TestDropUnsynced_WithoutFsyncASnapshotIsLost is the red arm: with a barrier that
+// does nothing, a snapshot that was saved must not come back.
+func TestDropUnsynced_WithoutFsyncASnapshotIsLost(t *testing.T) {
+	dir := t.TempDir()
+	disk := faultio.NewDisk(faultio.SyncFsync)
+	s, _, _, _, err := OpenStorageWith(dir, 256, faultio.DeafBarrier(disk.Opener()))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	if err := s.SaveSnapshot(Snapshot{Index: 5, Term: 1, Data: []byte("state")}); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	if err := disk.Crash(faultio.LoseAllUnsynced()); err != nil {
+		t.Fatalf("crash: %v", err)
+	}
+	if _, _, got, _, err := OpenStorage(dir, 256); err == nil {
+		t.Fatalf("a storage whose fsync does nothing opened after a power cut, with %+v", got)
 	}
 }
