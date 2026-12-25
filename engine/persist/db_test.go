@@ -1,9 +1,10 @@
 package persist
 
 import (
-	"testing"
-
 	"math/rand/v2"
+	"reflect"
+	"slices"
+	"testing"
 
 	"naylamp/engine/vector"
 )
@@ -202,45 +203,68 @@ func TestDB_DeleteSurvivesRecovery(t *testing.T) {
 	}
 }
 
-// TestDB_Idempotent checks that recovering twice yields the same state (no
-// double-application of WAL records).
+// TestDB_Idempotent recovers the same database again and again, with everything in
+// the log and with a part of it in a snapshot. Each recovery has to give the same
+// vectors and the same graph as the first, with no record applied twice.
 func TestDB_Idempotent(t *testing.T) {
 	const (
-		dim  = 8
-		seed = 21
+		dim           = 8
+		seed          = 21
+		before, after = 100, 30 // the records before the checkpoint, and after it
 	)
-	dir := t.TempDir()
+	for _, checkpoint := range []bool{false, true} {
+		dir := t.TempDir()
+		db, err := Open(dir, vector.CosineDistance, FsyncAlways, seed)
+		if err != nil {
+			t.Fatalf("open: %v", err)
+		}
+		insertRandom(t, db, before, dim, seed)
+		replayed := before + after
+		if checkpoint {
+			replayed = after
+			if err := db.Checkpoint(); err != nil {
+				t.Fatalf("checkpoint: %v", err)
+			}
+		}
+		// Some ids are written again with another vector, and some are deleted.
+		for id := uint64(1); id <= after; id++ {
+			if id%3 == 0 {
+				err = db.Delete(id)
+			} else {
+				err = db.Upsert(makeVec(id, dim))
+			}
+			if err != nil {
+				t.Fatalf("id %d: %v", id, err)
+			}
+		}
+		want := db.store.IDs()
+		if err := db.Close(); err != nil {
+			t.Fatalf("close: %v", err)
+		}
 
-	db, err := Open(dir, vector.CosineDistance, FsyncAlways, seed)
-	if err != nil {
-		t.Fatalf("open: %v", err)
-	}
-	insertRandom(t, db, 100, dim, seed)
-	beforeLen := db.Len()
-	if err := db.Close(); err != nil {
-		t.Fatalf("close: %v", err)
-	}
-
-	// First recovery.
-	db2, err := Open(dir, vector.CosineDistance, FsyncAlways, seed)
-	if err != nil {
-		t.Fatalf("reopen 1: %v", err)
-	}
-	len1 := db2.Len()
-	if err := db2.Close(); err != nil {
-		t.Fatalf("close 2: %v", err)
-	}
-
-	// Second recovery: must match the first exactly.
-	db3, err := Open(dir, vector.CosineDistance, FsyncAlways, seed)
-	if err != nil {
-		t.Fatalf("reopen 2: %v", err)
-	}
-	defer func() { _ = db3.Close() }()
-
-	if len1 != beforeLen || db3.Len() != beforeLen {
-		t.Fatalf("idempotency broken: before %d, recovery1 %d, recovery2 %d",
-			beforeLen, len1, db3.Len())
+		first, err := Recover(dir, vector.CosineDistance, seed)
+		if err != nil {
+			t.Fatalf("recover: %v", err)
+		}
+		if got := first.Store.IDs(); !slices.Equal(got, want) {
+			t.Fatalf("checkpoint %v: ids %v came back, want %v", checkpoint, got, want)
+		}
+		if first.ReplayedRecords != replayed {
+			t.Fatalf("checkpoint %v: %d records were replayed, want %d", checkpoint, first.ReplayedRecords, replayed)
+		}
+		for again := 0; again < 3; again++ {
+			// Opening the database, and not only reading it, must change nothing.
+			db, err := Open(dir, vector.CosineDistance, FsyncAlways, seed)
+			if err != nil {
+				t.Fatalf("open again: %v", err)
+			}
+			if !reflect.DeepEqual(db.index.Export(), first.Index.Export()) || !slices.Equal(db.store.IDs(), want) {
+				t.Fatalf("checkpoint %v: recovery %d gave another state", checkpoint, again+2)
+			}
+			if err := db.Close(); err != nil {
+				t.Fatalf("close again: %v", err)
+			}
+		}
 	}
 }
 

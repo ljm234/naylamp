@@ -22,8 +22,6 @@ import (
 //
 //   - A missing fsync of the directory. The model takes renames and removes as
 //     durable at once, as in the rest of this package.
-//   - A truncation that reclaims something. The sweep runs with one live segment.
-//     TestCheckpoint_TruncatesCoveredSegments checks that the active one is kept.
 //   - That a search finds the records. This file compares every acknowledged id
 //     and vector with what was written. The TestDropUnsynced tests search.
 //
@@ -36,10 +34,18 @@ import (
 // write to come back. The assertion is on the store that Recover gives back,
 // and not on what the checkpoint returned.
 //
-// The sweep runs with a single live segment, so nothing is reclaimed and the
-// only window left is the one the order opens. The first checkpoint of a small
-// database is in this case.
+// The sweep runs twice. With a single live segment nothing is reclaimed, as in
+// the first checkpoint of a small database. With many segments the checkpoint
+// deletes all but the last, and the snapshot is the only place left for what they
+// held.
 func TestCrashInsideCheckpoint_AckedWritesSurvive(t *testing.T) {
+	for _, segmentBytes := range []int64{defaultSegmentBytes, 256} {
+		sweepCheckpointCuts(t, segmentBytes)
+	}
+}
+
+func sweepCheckpointCuts(t *testing.T, segmentBytes int64) {
+	t.Helper()
 	const acked = 150
 
 	// Pass one, with nothing armed: learn how many writes the checkpoint issues,
@@ -48,14 +54,14 @@ func TestCrashInsideCheckpoint_AckedWritesSurvive(t *testing.T) {
 	// pass while reporting success, and the count is not a constant: it follows
 	// the snapshot's size through the buffered writer, so it moves with acked
 	// and with the vector width.
-	writes := countCheckpointWrites(t, acked)
+	writes := countCheckpointWrites(t, segmentBytes, acked)
 	if writes < 2 {
 		t.Fatalf("the checkpoint issued %d writes the layer can see: there is no window to sweep and this arm proves nothing", writes)
 	}
 
 	positions, tookBytes := 0, 0
 	for k := 1; k <= writes; k++ {
-		fired, cut, recovered := runCheckpointCutSeed(t, k, acked)
+		fired, cut, recovered := runCheckpointCutSeed(t, k, segmentBytes, acked)
 		if fired {
 			positions++
 		}
@@ -79,7 +85,7 @@ func TestCrashInsideCheckpoint_AckedWritesSurvive(t *testing.T) {
 	if tookBytes != writes {
 		t.Fatalf("the cut removed bytes at only %d of the %d positions swept: the injector fired without taking anything and the green is empty", tookBytes, writes)
 	}
-	t.Logf("power cut inside the checkpoint at every one of its %d writes, bytes removed at all of them, and all %d acknowledged writes came back intact each time", writes, acked)
+	t.Logf("segments of %d bytes: power cut inside the checkpoint at every one of its %d writes, bytes removed at all of them, and all %d acknowledged writes came back intact each time", segmentBytes, writes, acked)
 }
 
 // runCheckpointCutSeed lays down a WAL with that many acknowledged records,
@@ -90,14 +96,14 @@ func TestCrashInsideCheckpoint_AckedWritesSurvive(t *testing.T) {
 // The WAL is closed before the checkpoint so the sweep counts only the writes
 // the checkpoint itself issues. Counted from the whole run, most positions
 // would be past the end and would cut nothing.
-func runCheckpointCutSeed(t *testing.T, k, acked int) (fired bool, cut int64, recovered int) {
+func runCheckpointCutSeed(t *testing.T, k int, segmentBytes int64, acked int) (fired bool, cut int64, recovered int) {
 	t.Helper()
 
 	dir := t.TempDir()
 	disk := faultio.NewDisk(faultio.SyncFsync)
 	open := disk.Opener()
 
-	lastLSN, snap := seedWALForCheckpoint(t, dir, acked, open)
+	lastLSN, snap := seedWALForCheckpoint(t, dir, segmentBytes, acked, open)
 
 	if err := disk.ArmCrashAfter(k, faultio.LoseAllUnsynced()); err != nil {
 		t.Fatalf("arming the crash for write %d: %v", k, err)
@@ -119,14 +125,14 @@ func runCheckpointCutSeed(t *testing.T, k, acked int) (fired bool, cut int64, re
 
 // countCheckpointWrites runs one checkpoint with nothing armed and reports how
 // many writes the injecting layer saw, which is the axis the sweep walks.
-func countCheckpointWrites(t *testing.T, acked int) int {
+func countCheckpointWrites(t *testing.T, segmentBytes int64, acked int) int {
 	t.Helper()
 
 	dir := t.TempDir()
 	disk := faultio.NewDisk(faultio.SyncFsync)
 	open := disk.Opener()
 
-	lastLSN, snap := seedWALForCheckpoint(t, dir, acked, open)
+	lastLSN, snap := seedWALForCheckpoint(t, dir, segmentBytes, acked, open)
 	before := disk.Writes()
 	if err := checkpointWith(dir, snap, lastLSN, open); err != nil {
 		t.Fatalf("the checkpoint failed on a tree with no crash armed: %v", err)
@@ -169,10 +175,10 @@ func countIntactRecords(t *testing.T, store *vector.Store, acked int) int {
 // seedWALForCheckpoint writes acked records through the real WAL under the
 // given opener, fsyncing before each acknowledgement, and returns the last LSN
 // and an index snapshot covering all of them.
-func seedWALForCheckpoint(t *testing.T, dir string, acked int, open faultio.Opener) (uint64, hnsw.IndexSnapshot) {
+func seedWALForCheckpoint(t *testing.T, dir string, segmentBytes int64, acked int, open faultio.Opener) (uint64, hnsw.IndexSnapshot) {
 	t.Helper()
 
-	wal, err := openWALWith(dir, FsyncAlways, defaultSegmentBytes, open)
+	wal, err := openWALWith(dir, FsyncAlways, segmentBytes, open)
 	if err != nil {
 		t.Fatalf("opening the wal: %v", err)
 	}

@@ -38,6 +38,16 @@ func TestShouldCompact_PureLogic(t *testing.T) {
 			t.Errorf("%s: shouldCompact(%d,%d)=%v want %v", c.name, c.replayed, c.snapshotted, got, c.want)
 		}
 	}
+
+	// The default compacts at a thousand records, or past half of the snapshot.
+	for _, c := range []struct {
+		replayed, snapshotted int
+		want                  bool
+	}{{999, 0, false}, {1000, 0, true}, {500, 1000, false}, {501, 1000, true}} {
+		if got := shouldCompact(c.replayed, c.snapshotted, DefaultCompactionPolicy); got != c.want {
+			t.Errorf("by default, shouldCompact(%d,%d)=%v want %v", c.replayed, c.snapshotted, got, c.want)
+		}
+	}
 }
 
 // TestCompaction_TriggeredAfterLargeReplay writes more than the compaction

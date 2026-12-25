@@ -38,8 +38,10 @@
 #   6  canary for engine/persist
 #   7  red C: checkpointWith writes the snapshot after the manifest and the
 #      truncation. The test of the checkpoint turns red
+#   8  red D: checkpointWith deletes the segments before it writes the manifest.
+#      The test of the checkpoint turns red
 #
-# Rows 3, 4 and 7 also look for the text of the error, because a shell script
+# Rows 3, 4, 7 and 8 also look for the text of the error, because a shell script
 # cannot ask for the identity of an error of Go. If a message is reworded, they
 # fail; they do not pass by mistake.
 #
@@ -220,6 +222,24 @@ cat > "${CAJON}/c-nuevo.txt" <<'FIN'
 	}
 FIN
 
+# Mutation D changes the order of the last two steps of the same function.
+cat > "${CAJON}/d-nuevo.txt" <<'FIN'
+	// Step 1: snapshot to disk, atomically.
+	if err := writeSnapshotWith(dir, snap, open); err != nil {
+		return fmt.Errorf("persist: checkpoint snapshot: %w", err)
+	}
+
+	// Step 3: reclaim space by deleting fully-covered WAL segments.
+	if err := truncateWALSegments(dir, snapshotLSN, open); err != nil {
+		return fmt.Errorf("persist: checkpoint wal truncation: %w", err)
+	}
+
+	// Step 2: point the manifest at the snapshot's watermark, atomically.
+	if err := writeManifestWith(dir, Manifest{SnapshotLSN: snapshotLSN}, open); err != nil {
+		return fmt.Errorf("persist: checkpoint manifest: %w", err)
+	}
+FIN
+
 # Mutant A, in two steps: the block is taken out and then put
 # before the other place.
 sustituye "${NODE_GO}" "${CAJON}/a-bloque.txt" "${CAJON}/vacio.txt" "${CAJON}/paso1.go"
@@ -231,6 +251,9 @@ sustituye "${STORAGE_GO}" "${CAJON}/b-viejo.txt" "${CAJON}/b-nuevo.txt" "${CAJON
 # Mutant C, in one step.
 sustituye "${CHECKPOINT_GO}" "${CAJON}/c-viejo.txt" "${CAJON}/c-nuevo.txt" "${CAJON}/checkpoint_c.go"
 
+# Mutant D, in one step, from the same text.
+sustituye "${CHECKPOINT_GO}" "${CAJON}/c-viejo.txt" "${CAJON}/d-nuevo.txt" "${CAJON}/checkpoint_d.go"
+
 # One canary for each file that is mutated, because an overlay is declared by
 # file.
 printf 'package naylamp\n\nthis is not Go\n' > "${CAJON}/node_canario.go"
@@ -241,11 +264,13 @@ printf 'package persist\n\nthis is not Go\n' > "${CAJON}/checkpoint_canario.go"
 cmp -s "${NODE_GO}" "${CAJON}/node_a.go" && { echo "test: mutant A came out the same as node.go" >&2; exit 1; }
 cmp -s "${STORAGE_GO}" "${CAJON}/storage_b.go" && { echo "test: mutant B came out the same as storage.go" >&2; exit 1; }
 cmp -s "${CHECKPOINT_GO}" "${CAJON}/checkpoint_c.go" && { echo "test: mutant C came out the same as checkpoint.go" >&2; exit 1; }
+cmp -s "${CHECKPOINT_GO}" "${CAJON}/checkpoint_d.go" && { echo "test: mutant D came out the same as checkpoint.go" >&2; exit 1; }
 
 overlay() { printf '{"Replace":{"%s":"%s"}}\n' "$1" "$2" > "$3"; }
 overlay "${NODE_GO}"       "${CAJON}/node_a.go"             "${CAJON}/ov_a.json"
 overlay "${STORAGE_GO}"    "${CAJON}/storage_b.go"          "${CAJON}/ov_b.json"
 overlay "${CHECKPOINT_GO}" "${CAJON}/checkpoint_c.go"       "${CAJON}/ov_c.json"
+overlay "${CHECKPOINT_GO}" "${CAJON}/checkpoint_d.go"       "${CAJON}/ov_d.json"
 overlay "${NODE_GO}"       "${CAJON}/node_canario.go"       "${CAJON}/ov_canario_a.json"
 overlay "${STORAGE_GO}"    "${CAJON}/storage_canario.go"    "${CAJON}/ov_canario_b.json"
 overlay "${CHECKPOINT_GO}" "${CAJON}/checkpoint_canario.go" "${CAJON}/ov_canario_c.json"
@@ -347,6 +372,18 @@ if [ "${rc}" -ne 0 ] && grep -q "^--- FAIL: ${SELECTOR_CP} " "${CAJON}/rojo_c.tx
 	anota_fila OK; echo "7 red(C): OK, with the manifest written before its snapshot, the test of the checkpoint fails"
 else
 	anota_fila FAILING; mal "7 red(C): FAILING, with the manifest written before its snapshot, the test of the checkpoint has to fail"
+fi
+
+# ---- 8. red D: the segments go before the manifest ----
+#
+# A crash then leaves a log that begins after the last manifest, and Recover does
+# not open the database.
+rc=$(corre_en "${CAJON}/ov_d.json" "${CAJON}/rojo_d.txt" "${PAQUETE_CP}" "${SELECTOR_CP}")
+if [ "${rc}" -ne 0 ] && grep -q "^--- FAIL: ${SELECTOR_CP} " "${CAJON}/rojo_d.txt" \
+	&& grep -q "recovery refused to open a directory the engine wrote" "${CAJON}/rojo_d.txt"; then
+	anota_fila OK; echo "8 red(D): OK, with the segments deleted before the manifest is written, the test of the checkpoint fails"
+else
+	anota_fila FAILING; mal "8 red(D): FAILING, with the segments deleted before the manifest is written, the test of the checkpoint has to fail"
 fi
 
 n_filas=$(grep -c . "${ROW_LOG}" || true)

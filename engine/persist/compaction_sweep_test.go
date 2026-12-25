@@ -17,13 +17,53 @@ import (
 // more often. A compaction is detected by the snapshot watermark advancing
 // across a reopen.
 //
-// Predicted outcome (falsifiable, from the ratio arithmetic with base=500,
-// perBatch=150, 60 batches): about 6 compactions at f=0.5, 3 at f=1.0 and 2 at
-// f=2.0. Equal counts across factors mean the experiment has no signal.
+// The number of compactions depends on the ratio alone, so each factor has to give
+// the count of scheduledCompactions: 6 at f=0.5, 3 at f=1.0 and 2 at f=2.0.
 //
 // Limits: a Go microbenchmark on one machine with a synthetic workload, so the
 // best Factor is the one for this case and not a universal one. FsyncNever
 // keeps the run short and slightly favors a low Factor.
+
+// The workload of the sweep: the vectors in the first snapshot, and the batches
+// written after it, with a recovery before each one.
+const (
+	sweepBase     = 500
+	sweepBatches  = 60
+	sweepPerBatch = 150
+)
+
+// sweepPolicy compacts by the ratio alone, with the floor out of reach.
+func sweepPolicy(factor float64) CompactionPolicy {
+	return CompactionPolicy{Factor: factor, MinFloor: 1 << 30}
+}
+
+// scheduledCompactions follows a policy through the workload of the sweep by
+// arithmetic, with no database, and returns how many compactions it asks for.
+func scheduledCompactions(policy CompactionPolicy) int {
+	snapshotted, replayed, count := sweepBase, 0, 0
+	for range sweepBatches {
+		if shouldCompact(replayed, snapshotted, policy) {
+			snapshotted += replayed
+			replayed = 0
+			count++
+		}
+		replayed += sweepPerBatch
+	}
+	return count
+}
+
+// TestCompaction_ALowerFactorCompactsMoreOften is the arithmetic of the sweep, which
+// takes no time and so runs with -short too.
+func TestCompaction_ALowerFactorCompactsMoreOften(t *testing.T) {
+	for _, c := range []struct {
+		factor float64
+		want   int
+	}{{0.5, 6}, {1.0, 3}, {2.0, 2}} {
+		if got := scheduledCompactions(sweepPolicy(c.factor)); got != c.want {
+			t.Errorf("a factor of %.1f asks for %d compactions, want %d", c.factor, got, c.want)
+		}
+	}
+}
 
 type sweepResult struct {
 	factor          float64
@@ -38,22 +78,19 @@ func TestCompactionSweep(t *testing.T) {
 	}
 
 	const (
-		dim      = 32
-		base     = 500 // seeded into an initial snapshot so the ratio can act
-		batches  = 60
-		perBatch = 150
-		seed     = 1234
+		dim  = 32
+		seed = 1234
 	)
 	factors := []float64{0.5, 1.0, 2.0}
 
 	results := make([]sweepResult, 0, len(factors))
 	for _, f := range factors {
-		results = append(results, runSweepForFactor(t, f, dim, base, batches, perBatch, seed))
+		results = append(results, runSweepForFactor(t, f, dim, seed))
 	}
 
 	t.Log("=== COMPACTION FACTOR SWEEP (ratio-driven, floor disabled) ===")
 	t.Logf("workload: base=%d + %d batches x %d = %d total, dim=%d, seed=%d",
-		base, batches, perBatch, base+batches*perBatch, dim, seed)
+		sweepBase, sweepBatches, sweepPerBatch, sweepBase+sweepBatches*sweepPerBatch, dim, seed)
 	t.Log("factor | compactions | total_recovery_ms | total_compact_ms | combined_ms")
 	for _, r := range results {
 		recMS := float64(r.totalRecoveryNS) / 1e6
@@ -62,23 +99,17 @@ func TestCompactionSweep(t *testing.T) {
 			r.factor, r.compactions, recMS, compMS, recMS+compMS)
 	}
 
-	allSame := true
-	for i := 1; i < len(results); i++ {
-		if results[i].compactions != results[0].compactions {
-			allSame = false
-			break
+	for _, r := range results {
+		if want := scheduledCompactions(sweepPolicy(r.factor)); r.compactions != want {
+			t.Errorf("with a factor of %.1f the database compacted %d times, and the policy asks for %d", r.factor, r.compactions, want)
 		}
-	}
-	if allSame {
-		t.Fatalf("sweep has no discriminating power: all factors triggered %d compactions", results[0].compactions)
 	}
 }
 
-func runSweepForFactor(t *testing.T, factor float64, dim, base, batches, perBatch int, seed uint64) sweepResult {
+func runSweepForFactor(t *testing.T, factor float64, dim int, seed uint64) sweepResult {
 	t.Helper()
 	dir := t.TempDir()
-	// Floor effectively disabled: the sweep measures the ratio in steady state.
-	policy := CompactionPolicy{Factor: factor, MinFloor: 1 << 30}
+	policy := sweepPolicy(factor)
 
 	rng := rand.New(rand.NewPCG(seed, 0)) //nolint:gosec // deterministic RNG for reproducible sweep, not security
 	res := sweepResult{factor: factor}
@@ -91,7 +122,7 @@ func runSweepForFactor(t *testing.T, factor float64, dim, base, batches, perBatc
 	if err != nil {
 		t.Fatalf("factor %.1f: seed open: %v", factor, err)
 	}
-	for i := 0; i < base; i++ {
+	for i := 0; i < sweepBase; i++ {
 		data := make([]float32, dim)
 		for j := range data {
 			data[j] = float32(rng.NormFloat64())
@@ -108,7 +139,7 @@ func runSweepForFactor(t *testing.T, factor float64, dim, base, batches, perBatc
 		t.Fatalf("factor %.1f: seed close: %v", factor, cerr)
 	}
 
-	for b := 0; b < batches; b++ {
+	for b := 0; b < sweepBatches; b++ {
 		wmBefore := manifestWatermark(t, dir)
 		start := time.Now()
 		db, err := OpenWithPolicy(dir, vector.CosineDistance, FsyncNever, seed, policy)
@@ -125,7 +156,7 @@ func runSweepForFactor(t *testing.T, factor float64, dim, base, batches, perBatc
 			res.totalRecoveryNS += elapsed
 		}
 
-		for i := 0; i < perBatch; i++ {
+		for i := 0; i < sweepPerBatch; i++ {
 			data := make([]float32, dim)
 			for j := range data {
 				data[j] = float32(rng.NormFloat64())
