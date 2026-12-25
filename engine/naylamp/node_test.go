@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"naylamp/engine/cluster"
+	"naylamp/engine/persist"
 	"naylamp/engine/raft"
 )
 
@@ -177,6 +178,21 @@ func TestNode_SingleNodeLifecycle(t *testing.T) {
 	}
 	if len(got) != 1 || got[0].ID == 1 {
 		t.Fatalf("deleted id still nearest: %+v", got)
+	}
+}
+
+// TestNode_RefusesADimensionThatCannotBeStored opens a node with each dimension
+// around the limits.
+func TestNode_RefusesADimensionThatCannotBeStored(t *testing.T) {
+	cfg := cluster.Config{Nodes: []cluster.NodeAddr{{ID: 1}}}
+	for dim, ok := range map[int]bool{-1: false, 0: false, 1: true, persist.MaxDims: true, persist.MaxDims + 1: false} {
+		n, err := OpenNode(t.TempDir(), 1, cfg, dim, testRNG(1), NodeOptions{})
+		if (err == nil) != ok {
+			t.Errorf("dimension %d: got %v", dim, err)
+		}
+		if err == nil {
+			_ = n.Close()
+		}
 	}
 }
 

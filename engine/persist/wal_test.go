@@ -408,3 +408,30 @@ func TestWAL_AnotherVersionIsNotATornTail(t *testing.T) {
 		}
 	}
 }
+
+// TestWAL_RefusesWhatItCouldNotRead appends the widest vector that can be read
+// back and one that is wider by one. The second is refused before it is written,
+// so the log goes on after it.
+func TestWAL_RefusesWhatItCouldNotRead(t *testing.T) {
+	dir := t.TempDir()
+	wal, err := OpenWAL(dir, FsyncAlways)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	if _, err := wal.Append(OpUpsert, makeVec(1, MaxDims)); err != nil {
+		t.Fatalf("the widest vector: %v", err)
+	}
+	if _, err := wal.Append(OpUpsert, makeVec(2, MaxDims+1)); !errors.Is(err, ErrTooManyDims) {
+		t.Fatalf("one component more: got %v, want ErrTooManyDims", err)
+	}
+	if _, err := wal.Append(OpUpsert, makeVec(3, 4)); err != nil {
+		t.Fatalf("the vector after it: %v", err)
+	}
+	if err := wal.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	records, err := ReadAllRecords(dir)
+	if err != nil || len(records) != 2 || records[0].Vector.ID != 1 || records[1].Vector.ID != 3 {
+		t.Fatalf("read %d records and %v, want those of vectors 1 and 3", len(records), err)
+	}
+}

@@ -191,6 +191,9 @@ func (wal *WAL) openActiveSegment(num uint64, size int64) error {
 // strictly ordered. After an error the log refuses every other record until it
 // is opened again.
 func (wal *WAL) Append(op OpType, v vector.Vector) (uint64, error) {
+	if len(v.Data) > MaxDims {
+		return 0, fmt.Errorf("%w: %d", ErrTooManyDims, len(v.Data))
+	}
 	wal.mu.Lock()
 	defer wal.mu.Unlock()
 	if wal.failed != nil {

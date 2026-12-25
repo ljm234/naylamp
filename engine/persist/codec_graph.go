@@ -50,7 +50,7 @@ func encodeNode(n hnsw.NodeSnapshot) []byte {
 		}
 	}
 
-	binary.LittleEndian.PutUint32(buf[off:], uint32(len(n.Data))) //nolint:gosec // dim is a slice length, bounded by maxDims on decode
+	binary.LittleEndian.PutUint32(buf[off:], uint32(len(n.Data))) //nolint:gosec // dim is the length of a vector, bounded by MaxDims
 	off += 4
 	for _, x := range n.Data {
 		binary.LittleEndian.PutUint32(buf[off:], float32bits(x))
@@ -106,7 +106,7 @@ func decodeNode(buf []byte) (hnsw.NodeSnapshot, error) {
 	}
 	dim := binary.LittleEndian.Uint32(buf[off:])
 	off += 4
-	if dim > maxDims {
+	if dim > MaxDims {
 		return n, fmt.Errorf("%w: %d dims", ErrTooManyDims, dim)
 	}
 	if len(buf) < off+int(dim)*4 {

@@ -181,8 +181,8 @@ func (n *Node) lookup(id uint64) ([]float32, bool) {
 // single election-timer increment, which cannot change any observable order
 // before the caller starts driving the node.
 func OpenNode(dir string, id cluster.NodeID, cfg cluster.Config, dim int, rng *rand.Rand, opts NodeOptions) (*Node, error) {
-	if dim <= 0 {
-		return nil, fmt.Errorf("naylamp: dim must be positive, got %d", dim)
+	if dim <= 0 || dim > persist.MaxDims {
+		return nil, fmt.Errorf("naylamp: dim must be between 1 and %d, got %d", persist.MaxDims, dim)
 	}
 	open := opts.Opener
 	if open == nil {

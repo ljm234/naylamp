@@ -13,14 +13,14 @@ var (
 	// ErrTruncatedPayload means a payload ended before all expected fields were
 	// read (a malformed or corrupted block that still passed the CRC, or a bug).
 	ErrTruncatedPayload = errors.New("persist: truncated payload")
-	// ErrTooManyDims guards against an absurd dimension count (likely corruption
-	// or a malicious file) that would try to allocate a huge slice.
+	// ErrTooManyDims reports a vector with more than MaxDims components, which
+	// is refused both when it is written and when it is read.
 	ErrTooManyDims = errors.New("persist: dimension count exceeds sane limit")
 )
 
-// maxDims is a sanity ceiling on vector dimensionality, to avoid allocating
-// gigabytes from a corrupted length field. Real embeddings are well under this.
-const maxDims = 1 << 20 // 1,048,576
+// MaxDims is the most components that a vector can have. It keeps a corrupted
+// length field from asking for gigabytes. Real embeddings are well under this.
+const MaxDims = 1 << 20 // 1,048,576
 
 // encodeVector serializes a vector to bytes. Layout, all little-endian:
 //
@@ -34,7 +34,7 @@ func encodeVector(v vector.Vector) []byte {
 	dim := len(v.Data)
 	buf := make([]byte, 8+4+dim*4)
 	binary.LittleEndian.PutUint64(buf[0:], v.ID)
-	binary.LittleEndian.PutUint32(buf[8:], uint32(dim)) //nolint:gosec // dim is a slice length, bounded by maxDims on decode
+	binary.LittleEndian.PutUint32(buf[8:], uint32(dim)) //nolint:gosec // WAL.Append bounds dim by MaxDims
 	off := 12
 	for _, x := range v.Data {
 		binary.LittleEndian.PutUint32(buf[off:], float32bits(x))
@@ -52,7 +52,7 @@ func decodeVector(buf []byte) (vector.Vector, error) {
 	}
 	id := binary.LittleEndian.Uint64(buf[0:])
 	dim := binary.LittleEndian.Uint32(buf[8:])
-	if dim > maxDims {
+	if dim > MaxDims {
 		return vector.Vector{}, fmt.Errorf("%w: %d", ErrTooManyDims, dim)
 	}
 
