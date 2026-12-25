@@ -67,7 +67,8 @@ type WAL struct {
 // OpenWAL opens (or creates) a segmented WAL in dir using the default segment
 // size. Existing segments are discovered; the highest-numbered one becomes the
 // active segment, a torn tail (from a crash mid-append) is truncated away, and
-// the LSN sequence continues from the highest LSN found.
+// the LSN sequence continues from the highest LSN found, or from the one of the
+// last checkpoint when that is higher.
 func OpenWAL(dir string, policy FsyncPolicy) (*WAL, error) {
 	return openWAL(dir, policy, defaultSegmentBytes)
 }
@@ -143,7 +144,14 @@ func openWALWith(dir string, policy FsyncPolicy, segmentBytes int64, open faulti
 		}
 	}
 
-	wal.lsn = maxLSN
+	// A checkpoint deletes every segment but the active one, and that one can be
+	// empty or lack its last records. A record numbered at or below the
+	// checkpoint would be taken for one that the snapshot holds.
+	manifest, _, err := ReadManifest(dir)
+	if err != nil {
+		return nil, err
+	}
+	wal.lsn = max(maxLSN, manifest.SnapshotLSN)
 	if err := wal.openActiveSegment(activeN, activeValidEnd); err != nil {
 		return nil, err
 	}

@@ -325,3 +325,49 @@ func TestRecover_SaysWhatIsMissing(t *testing.T) {
 		})
 	}
 }
+
+// TestCheckpoint_LaterRecordsAreNumberedAfterIt has a crash cut the first record of
+// a new segment. Opening the database takes a checkpoint, which deletes every
+// other segment, so no record is left to say where the numbers were. What is
+// written next still has to come back after a restart.
+func TestCheckpoint_LaterRecordsAreNumberedAfterIt(t *testing.T) {
+	dir := t.TempDir()
+	wal, err := openWAL(dir, FsyncAlways, 256)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	const before, after = 20, 10
+	for i := uint64(1); i <= before; i++ {
+		if _, err := wal.Append(OpUpsert, makeVec(i, 4)); err != nil {
+			t.Fatalf("append %d: %v", i, err)
+		}
+	}
+	if err := wal.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	if err := os.WriteFile(segmentPath(dir, wal.activeNum+1), []byte("NY"), 0o600); err != nil {
+		t.Fatalf("cut the next segment: %v", err)
+	}
+	db, err := OpenWithPolicy(dir, vector.CosineDistance, FsyncAlways, 1, CompactionPolicy{Factor: 0.5, MinFloor: 1})
+	if err != nil {
+		t.Fatalf("open the database: %v", err)
+	}
+	if segments, err := listSegments(dir); err != nil || len(segments) != 1 {
+		t.Fatalf("%d segments and %v after the checkpoint, want only the new one", len(segments), err)
+	}
+	for i := uint64(1); i <= after; i++ {
+		if err := db.Upsert(makeVec(before+i, 4)); err != nil {
+			t.Fatalf("upsert: %v", err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("close the database: %v", err)
+	}
+	state, err := Recover(dir, vector.CosineDistance, 1)
+	if err != nil {
+		t.Fatalf("recover: %v", err)
+	}
+	if got := state.Store.Len(); got != before+after {
+		t.Fatalf("%d vectors came back, want %d", got, before+after)
+	}
+}
