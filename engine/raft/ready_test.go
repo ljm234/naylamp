@@ -1,6 +1,7 @@
 package raft
 
 import (
+	"reflect"
 	"testing"
 
 	"naylamp/engine/cluster"
@@ -73,6 +74,43 @@ func TestReady_FollowerHandsAppendsAndRewindsOnConflict(t *testing.T) {
 	rd = r.Step(Message{Kind: MsgApp, From: 3, To: 1, Term: 2, LogIndex: 2, LogTerm: 2})
 	if len(rd.Entries) != 0 {
 		t.Fatalf("heartbeat handed entries: %+v", rd.Entries)
+	}
+}
+
+// TestReady_FollowerHandsOnlyNewEntries sends a follower entries it already has,
+// alone and with new ones after them, which is what a leader does while an
+// answer is on its way. Storage must get each entry once.
+func TestReady_FollowerHandsOnlyNewEntries(t *testing.T) {
+	cfg := cluster.Config{Nodes: []cluster.NodeAddr{{ID: 1}, {ID: 2}, {ID: 3}}}
+	r, err := New(1, cfg, testRNG(5), DefaultOptions())
+	if err != nil {
+		t.Fatalf("new: %v", err)
+	}
+	batch := func(prev, prevTerm uint64, entries ...Entry) Message {
+		return Message{Kind: MsgApp, From: 2, To: 1, Term: 2, LogIndex: prev, LogTerm: prevTerm, Entries: entries}
+	}
+	a, b, c, d := dataEnt(1, 1, "a"), dataEnt(2, 1, "b"), dataEnt(3, 1, "c"), dataEnt(4, 1, "d")
+	for _, step := range []struct {
+		name string
+		msg  Message
+		want []Entry
+	}{
+		{"the first batch", batch(0, 0, a, b), []Entry{a, b}},
+		{"the same batch again", batch(0, 0, a, b), nil},
+		{"the same batch with two more", batch(0, 0, a, b, c, d), []Entry{c, d}},
+		{"an old batch that arrives late", batch(1, 1, b), nil},
+		{"a batch that changes the third", batch(1, 1, b, dataEnt(3, 2, "C")), []Entry{dataEnt(3, 2, "C")}},
+	} {
+		rd := r.Step(step.msg)
+		if len(rd.Msgs) != 1 || !rd.Msgs[0].Granted {
+			t.Fatalf("%s: not accepted: %+v", step.name, rd.Msgs)
+		}
+		if !reflect.DeepEqual(rd.Entries, step.want) {
+			t.Fatalf("%s: storage got %+v, want %+v", step.name, rd.Entries, step.want)
+		}
+	}
+	if r.LastIndex() != 3 {
+		t.Fatalf("last index %d, want 3: the change at 3 drops what followed it", r.LastIndex())
 	}
 }
 

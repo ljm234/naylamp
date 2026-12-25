@@ -835,16 +835,16 @@ func (r *Raft) handleApp(m Message) Message {
 	// MsgAppResp, granted or not; it stays false unless the option is enabled.
 	reached := r.opts.ServiceHealth && r.clientReached
 	lastNew := m.LogIndex + uint64(len(m.Entries))
+	first := r.log.firstNew(m.Entries)
 	if _, ok := r.log.TryAppend(m.LogIndex, m.LogTerm, m.Entries); !ok {
 		return Message{Kind: MsgAppResp, From: r.id, To: m.From, Term: r.hs.Term, LastIndex: r.log.LastIndex(), ReadCtx: m.ReadCtx, Reached: reached}
 	}
-	if len(m.Entries) > 0 && m.LogIndex < r.stableTo {
-		// The batch may have overwritten indices already handed out as
-		// durable: hand the affected suffix again. Conservative on purpose;
-		// storage supersession makes replaying an identical suffix
-		// idempotent, and precision here is an optimization to measure once
-		// the runtime exists, not a correctness requirement.
-		r.stableTo = m.LogIndex
+	if first != 0 && first <= r.stableTo {
+		// The batch replaced entries that storage already has, so they are
+		// handed out again from the first that changed. The entries that this
+		// node had, which a leader sends again when an answer is late, are not:
+		// they are on the disk.
+		r.stableTo = first - 1
 	}
 	if m.Commit > r.hs.Commit {
 		r.hs.Commit = min(m.Commit, lastNew)

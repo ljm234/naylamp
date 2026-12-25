@@ -121,22 +121,31 @@ func (l *Log) TryAppend(prevIndex, prevTerm uint64, entries []Entry) (uint64, bo
 	if !l.matches(prevIndex, prevTerm) {
 		return l.LastIndex(), false
 	}
-	for k, e := range entries {
-		if e.Index <= l.baseIndex {
-			continue // compacted, therefore committed and identical
-		}
-		term, ok := l.Term(e.Index)
-		if ok && term == e.Term {
-			continue // already present
-		}
-		if ok {
-			// Conflict: keep the agreed prefix, drop the divergent suffix.
-			l.entries = l.entries[:e.Index-l.baseIndex-1]
-		}
-		l.entries = append(l.entries, entries[k:]...)
-		break
+	first := l.firstNew(entries)
+	if first == 0 {
+		return l.LastIndex(), true // everything was already here
 	}
+	if first <= l.LastIndex() {
+		// Conflict: keep the agreed prefix, drop the divergent suffix.
+		l.entries = l.entries[:first-l.baseIndex-1]
+	}
+	l.entries = append(l.entries, entries[first-prevIndex-1:]...)
 	return l.LastIndex(), true
+}
+
+// firstNew returns the index of the first of the entries that the log does not
+// hold with the same term, and 0 when it holds them all. An entry at or below
+// the compaction base is committed, so the log has it.
+func (l *Log) firstNew(entries []Entry) uint64 {
+	for _, e := range entries {
+		if e.Index <= l.baseIndex {
+			continue
+		}
+		if term, ok := l.Term(e.Index); !ok || term != e.Term {
+			return e.Index
+		}
+	}
+	return 0
 }
 
 // CompactTo drops every entry at or below index, recording (index, term) as
