@@ -61,8 +61,8 @@ type Disk struct {
 
 // trackedFile is one file on the simulated disk. It is identified by what
 // os.SameFile compares rather than by a path, so a rename moves it instead of
-// losing it, and reopening a name that now holds a different file starts a
-// separate record instead of inheriting the old one's durability.
+// losing it, and a name that now holds a different file does not inherit the
+// durability of the one before.
 type trackedFile struct {
 	info    os.FileInfo // identity at open time, the argument to os.SameFile
 	dir     string      // where to look for it if its name no longer resolves
@@ -169,11 +169,14 @@ func (d *Disk) open(path string, flag int, perm os.FileMode) (File, error) {
 		tf = &trackedFile{info: fi, dir: filepath.Dir(path), path: path, durable: fi.Size()}
 		d.tracked = append(d.tracked, tf)
 	} else {
-		// Reopening a file the Disk already knows. Its durable mark carries
-		// over untouched, because identity decides it: what an earlier handle
-		// never made durable does not become durable by being reopened.
-		// crashLocked clamps the mark against the size it reads at crash time,
-		// so a file that shrank needs no adjusting here.
+		// A file the Disk already knows. Its durable mark carries over, because
+		// what an earlier handle never synced does not become durable by being
+		// opened again. The mark never stays above the size, though. A file
+		// opened with O_TRUNC is empty, and so is a new one that the file
+		// system gave the inode of a file that was removed, which has the same
+		// identity. With the old mark, a crash would keep bytes of the new
+		// content that nobody synced.
+		tf.durable = min(tf.durable, fi.Size())
 		tf.path, tf.dir = path, filepath.Dir(path)
 	}
 

@@ -343,6 +343,70 @@ func TestDisk_TruncatingOpenIsNotDurable(t *testing.T) {
 	}
 }
 
+// TestDisk_ReplacingAFileTwiceIsNotDurable replaces a file the way the hard state
+// is replaced, by writing a temporary file, syncing it and renaming it into
+// place, and then writes the temporary file once more without syncing it. The
+// second replacement frees the inode of the first file, and the file system can
+// give it to the next temporary file. That one still has nothing synced.
+func TestDisk_ReplacingAFileTwiceIsNotDurable(t *testing.T) {
+	dir := t.TempDir()
+	path, tmp := filepath.Join(dir, "state"), filepath.Join(dir, "state.tmp")
+	d := NewDisk(SyncFsync)
+	write := func(content string) File {
+		f, err := d.Opener()(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+		if err != nil {
+			t.Fatalf("open: %v", err)
+		}
+		mustWrite(t, f, content)
+		return f
+	}
+	for _, content := range []string{"first", "second", "third!"} {
+		f := write(content)
+		if err := f.Sync(); err != nil {
+			t.Fatalf("sync: %v", err)
+		}
+		if err := f.Close(); err != nil {
+			t.Fatalf("close: %v", err)
+		}
+		if err := os.Rename(tmp, path); err != nil {
+			t.Fatalf("rename: %v", err)
+		}
+	}
+	write("fourth")
+	if err := d.Crash(LoseAllUnsynced()); err != nil {
+		t.Fatalf("crash: %v", err)
+	}
+	if got := readFile(t, tmp); got != "" {
+		t.Fatalf("after the crash the temporary file holds %q, and nobody synced it", got)
+	}
+	if got := readFile(t, path); got != "third!" {
+		t.Fatalf("after the crash the file holds %q, want the last content that was synced", got)
+	}
+}
+
+// TestDisk_TruncatingAKnownFileIsNotDurable opens with O_TRUNC a file that the
+// Disk already synced, and writes it again without syncing it.
+func TestDisk_TruncatingAKnownFileIsNotDurable(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "file")
+	d := NewDisk(SyncFsync)
+	f := mustOpen(t, d, path)
+	mustWrite(t, f, "synced")
+	if err := f.Sync(); err != nil {
+		t.Fatalf("sync: %v", err)
+	}
+	again, err := d.Opener()(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	mustWrite(t, again, "not synced")
+	if err := d.Crash(LoseAllUnsynced()); err != nil {
+		t.Fatalf("crash: %v", err)
+	}
+	if got := readFile(t, path); got != "" {
+		t.Fatalf("after the crash the file holds %q, and nobody synced it", got)
+	}
+}
+
 // TestDisk_ReopenDoesNotLaunderUnsyncedBytes stops the boundary from being
 // reset upward by the act of reopening: bytes an earlier handle never made
 // durable do not become durable because a later handle found them on disk.
