@@ -72,6 +72,24 @@ func (l *Log) Slice(from uint64) []Entry {
 	return out
 }
 
+// batch returns a copy of the entries from index from on, as many as fit in limit
+// bytes once encoded, and one at least.
+func (l *Log) batch(from uint64, limit int) []Entry {
+	if from <= l.baseIndex || from > l.LastIndex() {
+		return nil
+	}
+	rest := l.entries[from-l.baseIndex-1:]
+	n, size := 0, 0
+	for _, e := range rest {
+		size += entryFixedSize + len(e.Data)
+		if n > 0 && size > limit {
+			break
+		}
+		n++
+	}
+	return append([]Entry(nil), rest[:n]...)
+}
+
 // Append adds pre-formed entries to the tail. This is the leader-side path:
 // raft.go assigns Index and Term at Propose time, so a gap or a term
 // regression here is a programming error, not a protocol condition.

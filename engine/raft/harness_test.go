@@ -29,6 +29,11 @@ type harness struct {
 	applied     map[uint64]Entry // index -> the one entry ever applied there
 	committed   map[uint64]Entry // the client-visible oracle: acked = committed
 
+	// What the replication cost: entries sent to followers, counting each copy,
+	// and entries handed to the storage of each node.
+	entriesSent   int
+	entriesStored map[cluster.NodeID]int
+
 	ticks int
 }
 
@@ -59,6 +64,7 @@ func newHarnessOpts(t *testing.T, n int, seed uint64, simCfg cluster.SimConfig, 
 		inbox:   map[cluster.NodeID][]Message{},
 		leaders: map[uint64]cluster.NodeID{}, appliedUpTo: map[cluster.NodeID]uint64{},
 		applied: map[uint64]Entry{}, committed: map[uint64]Entry{},
+		entriesStored: map[cluster.NodeID]int{},
 	}
 	for _, na := range cfg.Nodes {
 		id := na.ID
@@ -111,10 +117,12 @@ func (h *harness) runTicks(n int) {
 
 // drain acts on one Ready: record applies, ship messages, observe roles.
 func (h *harness) drain(id cluster.NodeID, rd Ready) {
+	h.entriesStored[id] += len(rd.Entries)
 	for _, e := range rd.Committed {
 		h.recordApply(id, e)
 	}
 	for _, m := range rd.Msgs {
+		h.entriesSent += len(m.Entries)
 		raw, err := EncodeMsg(m)
 		if err != nil {
 			h.t.Fatalf("encode from %d: %v", id, err)

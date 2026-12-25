@@ -84,19 +84,15 @@ type peerOutbox struct {
 // absorb short hiccups, a redial or a briefly slow peer, without unbounded
 // memory; a peer stalled for longer legitimately loses frames, because the
 // transport is at-most-once and everything above it already retransmits: raft
-// re-offers entries every heartbeat interval and the router re-emits
+// sends a batch again when it gets no answer, and the router re-emits
 // unanswered client attempts. Sizing: consensus traffic toward one peer is one
 // or two small frames per 10ms production tick (heartbeats every 20ms), so 32
 // slots absorb several hundred milliseconds of full-rate traffic, well past a
 // healthy redial, while a black-holed peer overflows it quickly with frames
-// that are stale by construction. Worst-case memory is capacity times the
-// largest frame: the envelope layer admits 16MiB (maxMessagePayload), which
-// bounds one outbox at 512MiB. That can be reached: snapshot transfers chunk at
-// 64KiB, but buildAppend in the raft core does not cap a batch, so one MsgApp
-// toward a follower that fell far behind carries its entire gap, up to the
-// envelope limit. In practice frames stay small and the cost is kilobytes per
-// peer. The way to lower the bound is a batch cap in the raft core, and not a
-// different queue length here.
+// that are stale by construction. Memory: raft keeps one batch of 1MiB at most
+// on its way to each peer, and offers it again no sooner than the peer usually
+// answers, so a full outbox holds 32MiB of it at worst. Only an entry that is
+// larger than a batch goes over that, up to the 16MiB of maxMessagePayload.
 const outboxCapacity = 32
 
 // newPeerOutbox builds an idle outbox; the caller starts its writer.

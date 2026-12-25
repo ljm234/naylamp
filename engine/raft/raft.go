@@ -176,11 +176,6 @@ type Raft struct {
 	// delivery through Ready.
 	pendingSnap *Snapshot
 
-	// snapXfer tracks, per follower, the byte offset of the outstanding
-	// chunk of an in-flight snapshot transfer (stop and wait: one chunk in
-	// flight, retransmitted on the heartbeat cadence).
-	snapXfer map[cluster.NodeID]uint64
-
 	electionElapsed   int
 	heartbeatElapsed  int
 	randomizedTimeout int
@@ -224,8 +219,9 @@ type Raft struct {
 	readSeq      uint64
 	pendingReads map[uint64]*pendingRead
 	readStates   []ReadState
-	nextIndex    map[cluster.NodeID]uint64
-	matchIndex   map[cluster.NodeID]uint64
+	// followers is what this leader keeps about each of the others. It is nil in
+	// any other role.
+	followers map[cluster.NodeID]*progress
 
 	dirty bool
 
@@ -391,8 +387,8 @@ func (r *Raft) PersistedEntries() []Entry {
 }
 
 // Tick advances logical time by one unit. Followers and candidates count
-// toward an election timeout; leaders count toward the heartbeat cadence,
-// which doubles as the retransmission timer for in-flight snapshot chunks.
+// toward an election timeout; leaders count toward the heartbeat cadence, on
+// which a message that got no answer is sent again.
 func (r *Raft) Tick() Ready {
 	var msgs []Message
 	if r.role == RoleLeader {
@@ -446,10 +442,15 @@ func (r *Raft) Tick() Ready {
 				}
 			}
 		}
+		for _, p := range r.followers {
+			if p.awaited {
+				p.waited++
+			}
+		}
 		r.heartbeatElapsed++
 		if r.heartbeatElapsed >= r.opts.HeartbeatTicks {
 			r.heartbeatElapsed = 0
-			msgs = r.bcastAppend()
+			msgs = r.heartbeats()
 		}
 	} else {
 		if r.opts.ServiceHealth {
@@ -543,9 +544,7 @@ func (r *Raft) Propose(data []byte) (uint64, Ready, error) {
 		return 0, r.ready(nil), err
 	}
 	r.maybeCommit() // a single-node majority commits on the spot
-	msgs := r.bcastAppend()
-	r.heartbeatElapsed = 0
-	return idx, r.ready(msgs), nil
+	return idx, r.ready(r.replicateAll()), nil
 }
 
 // Step processes one inbound message. Term handling comes first and is
@@ -637,7 +636,7 @@ func (r *Raft) becomeFollower(term uint64, leader cluster.NodeID) {
 	r.votes = nil
 	r.prevotes = nil
 	r.pendingReads = nil
-	r.snapXfer = nil
+	r.followers = nil
 	r.recentActive = nil
 	r.checkElapsed = 0
 	r.failedWindows = 0
@@ -771,12 +770,9 @@ func (r *Raft) becomeLeader() []Message {
 		// is carried by serviceHealthWindows rather than by a seed.
 		r.reachedClient = make(map[cluster.NodeID]bool, len(r.cfg.Nodes)-1)
 	}
-	r.nextIndex = make(map[cluster.NodeID]uint64, len(r.cfg.Nodes))
-	r.matchIndex = make(map[cluster.NodeID]uint64, len(r.cfg.Nodes))
-	r.snapXfer = make(map[cluster.NodeID]uint64)
+	r.followers = make(map[cluster.NodeID]*progress, len(r.cfg.Nodes)-1)
 	for _, peer := range r.cfg.Peers(r.id) {
-		r.nextIndex[peer] = r.log.LastIndex() + 1
-		r.matchIndex[peer] = 0
+		r.followers[peer] = r.newProgress(r.log.LastIndex() + 1)
 	}
 	noop := Entry{Index: r.log.LastIndex() + 1, Term: r.hs.Term}
 	if err := r.log.Append(noop); err != nil {
@@ -787,7 +783,7 @@ func (r *Raft) becomeLeader() []Message {
 	r.noopIndex = noop.Index
 	r.pendingReads = make(map[uint64]*pendingRead)
 	r.maybeCommit()
-	return r.bcastAppend()
+	return r.replicateAll()
 }
 
 // resetElectionTimer draws a fresh randomized timeout. Randomizing per reset
@@ -837,7 +833,7 @@ func (r *Raft) handleApp(m Message) Message {
 	lastNew := m.LogIndex + uint64(len(m.Entries))
 	first := r.log.firstNew(m.Entries)
 	if _, ok := r.log.TryAppend(m.LogIndex, m.LogTerm, m.Entries); !ok {
-		return Message{Kind: MsgAppResp, From: r.id, To: m.From, Term: r.hs.Term, LastIndex: r.log.LastIndex(), ReadCtx: m.ReadCtx, Reached: reached}
+		return Message{Kind: MsgAppResp, From: r.id, To: m.From, Term: r.hs.Term, LogIndex: m.LogIndex, LastIndex: r.log.LastIndex(), ReadCtx: m.ReadCtx, Reached: reached}
 	}
 	if first != 0 && first <= r.stableTo {
 		// The batch replaced entries that storage already has, so they are
@@ -846,8 +842,10 @@ func (r *Raft) handleApp(m Message) Message {
 		// they are on the disk.
 		r.stableTo = first - 1
 	}
-	if m.Commit > r.hs.Commit {
-		r.hs.Commit = min(m.Commit, lastNew)
+	// A batch can end before the commit index of this node, so the smaller of
+	// the two is compared with it and not the commit index of the leader alone.
+	if commit := min(m.Commit, lastNew); commit > r.hs.Commit {
+		r.hs.Commit = commit
 		r.dirty = true
 	}
 	return Message{Kind: MsgAppResp, From: r.id, To: m.From, Term: r.hs.Term, Granted: true, LastIndex: lastNew, ReadCtx: m.ReadCtx, Reached: reached}
@@ -930,45 +928,45 @@ func (r *Raft) handleSnap(m Message) Message {
 	return resp
 }
 
-// handleSnapResp drives one follower's transfer forward. The follower's
-// stated offset is authoritative: a refusal resyncs to it, an ack advances
-// to it, and an ack covering the whole image completes the transfer, which
-// counts the snapshot position as replicated and resumes normal appends.
+// handleSnapResp takes a follower's transfer forward. A chunk that was accepted
+// moves the offset on, and one that was refused moves it to where the follower
+// says it is. An answer that names the chunk already on its way, or one before
+// it that was accepted, is late or repeated and starts nothing: otherwise each
+// copy of an answer would start another chain of chunks. An answer that covers
+// the whole image ends the transfer, counts the position of the snapshot as
+// replicated and goes back to entries.
 func (r *Raft) handleSnapResp(m Message) []Message {
 	if r.role != RoleLeader {
 		return nil
 	}
 	r.markActive(m.From)
-	if _, inXfer := r.snapXfer[m.From]; !inXfer || r.snap == nil {
-		return nil // stale response from a finished or abandoned transfer
+	p := r.followers[m.From]
+	if !p.snapshot || m.LogIndex != r.snap.Index {
+		return nil // for a transfer that ended, or for an older snapshot
 	}
 	if m.Granted && m.Offset >= uint64(len(r.snap.Data)) {
-		delete(r.snapXfer, m.From)
-		// A completed installation is direct evidence: the follower holds
-		// exactly the snapshot position, whatever the leader's bookkeeping
-		// said. matchIndex only ever rises, preserving the commit
-		// arithmetic, but nextIndex must resume right after the snapshot or
-		// a stale high match would loop the transfer forever.
-		if r.snap.Index > r.matchIndex[m.From] {
-			r.matchIndex[m.From] = r.snap.Index
+		r.answered(p)
+		p.snapshot, p.offset, p.probing = false, 0, false
+		if r.snap.Index > p.match {
+			p.match = r.snap.Index
 			r.maybeCommit()
 		}
-		if r.nextIndex[m.From] <= r.snap.Index {
-			r.nextIndex[m.From] = r.snap.Index + 1
-		}
-		if r.nextIndex[m.From] <= r.log.LastIndex() {
-			return []Message{r.buildAppend(m.From)}
-		}
+		p.next = max(p.next, r.snap.Index+1)
+		return r.replicate(m.From)
+	}
+	if m.Offset == p.offset || (m.Granted && m.Offset < p.offset) {
 		return nil
 	}
-	r.snapXfer[m.From] = m.Offset
-	return []Message{r.buildSnapChunk(m.From)}
+	r.answered(p)
+	p.offset = m.Offset
+	return []Message{r.sendNext(m.From)}
 }
 
-// handleAppResp advances or repairs replication to one follower. On success
-// the match moves forward and the commit rule runs; on rejection nextIndex
-// backs off, guided by the follower's own last index, and the probe resends
-// immediately instead of waiting a heartbeat.
+// handleAppResp takes the replication to one follower forward, or repairs it.
+// An answer that accepts moves the match on and runs the commit rule, and the
+// next batch leaves once the one on its way was answered. A refusal moves next
+// back, to the end of the follower's log when it is shorter, and a probe
+// leaves at once without waiting for a heartbeat.
 func (r *Raft) handleAppResp(m Message) []Message {
 	if r.role != RoleLeader {
 		return nil
@@ -983,32 +981,38 @@ func (r *Raft) handleAppResp(m Message) []Message {
 		// proves the sender still recognizes this leadership.
 		r.confirmRead(m.ReadCtx, m.From)
 	}
+	p := r.followers[m.From]
 	if m.Granted {
-		if m.LastIndex > r.matchIndex[m.From] {
-			r.matchIndex[m.From] = m.LastIndex
+		if m.LastIndex > p.match {
+			p.match = m.LastIndex
 			r.maybeCommit()
 		}
-		// nextIndex follows the direct evidence of the ack even when
-		// matchIndex, which is deliberately monotone, does not move:
-		// without this a stale high match turns every ack into an
-		// identical resend, a silent livelock.
-		if m.LastIndex+1 > r.nextIndex[m.From] {
-			r.nextIndex[m.From] = m.LastIndex + 1
+		// next follows the answer even when match, which only rises, does not
+		// move: a follower that lost entries it had confirmed is sent them
+		// again from where it is.
+		p.next = max(p.next, m.LastIndex+1)
+		if m.LastIndex == p.next-1 {
+			p.probing = false // it has everything before next
 		}
-		if r.nextIndex[m.From] <= r.log.LastIndex() {
-			return []Message{r.buildAppend(m.From)}
+		switch {
+		case p.snapshot && p.next > r.log.baseIndex:
+			// A late answer shows that it has what the snapshot would bring.
+			r.answered(p)
+			p.snapshot, p.offset = false, 0
+		case !p.snapshot && m.LastIndex >= p.last:
+			r.answered(p)
 		}
+		return r.replicate(m.From)
+	}
+	// A refusal that names another position answers an older message, and what
+	// it asked for was done already.
+	if p.snapshot || m.LogIndex != p.next-1 {
 		return nil
 	}
-	next := r.nextIndex[m.From] - 1
-	if hint := m.LastIndex + 1; hint < next {
-		next = hint
-	}
-	if next < 1 {
-		next = 1
-	}
-	r.nextIndex[m.From] = next
-	return []Message{r.buildAppend(m.From)}
+	p.next = max(min(p.next-1, m.LastIndex+1), 1)
+	r.answered(p)
+	p.probing = true
+	return []Message{r.sendNext(m.From)}
 }
 
 // RequestRead registers a linearizable read. It captures the commit index as
@@ -1032,13 +1036,12 @@ func (r *Raft) RequestRead() (uint64, Ready, error) {
 		return seq, r.ready(nil), nil
 	}
 	r.pendingReads[seq] = &pendingRead{index: r.hs.Commit, acks: map[cluster.NodeID]bool{r.id: true}}
-	msgs := r.bcastAppend()
-	for i := range msgs {
-		if msgs[i].Kind == MsgApp {
-			msgs[i].ReadCtx = seq
-		}
+	msgs := make([]Message, 0, len(r.cfg.Nodes)-1)
+	for _, peer := range r.cfg.Peers(r.id) {
+		m := r.heartbeat(peer)
+		m.ReadCtx = seq
+		msgs = append(msgs, m)
 	}
-	r.heartbeatElapsed = 0
 	return seq, r.ready(msgs), nil
 }
 
@@ -1066,7 +1069,7 @@ func (r *Raft) maybeCommit() {
 	matches := make([]uint64, 0, len(r.cfg.Nodes))
 	matches = append(matches, r.log.LastIndex())
 	for _, peer := range r.cfg.Peers(r.id) {
-		matches = append(matches, r.matchIndex[peer])
+		matches = append(matches, r.followers[peer].match)
 	}
 	sort.Slice(matches, func(i, j int) bool { return matches[i] > matches[j] })
 	n := matches[r.cfg.Quorum()-1]
@@ -1078,82 +1081,6 @@ func (r *Raft) maybeCommit() {
 	}
 	r.hs.Commit = n
 	r.dirty = true
-}
-
-// bcastAppend sends every follower its next batch, a heartbeat when it is
-// caught up, or the outstanding snapshot chunk when a transfer is in flight,
-// which makes the heartbeat cadence the retransmission timer. Peers are
-// visited in config order: determinism again.
-func (r *Raft) bcastAppend() []Message {
-	msgs := make([]Message, 0, len(r.cfg.Nodes)-1)
-	for _, peer := range r.cfg.Peers(r.id) {
-		if _, inXfer := r.snapXfer[peer]; inXfer {
-			msgs = append(msgs, r.buildSnapChunk(peer))
-			continue
-		}
-		msgs = append(msgs, r.buildAppend(peer))
-	}
-	return msgs
-}
-
-// buildAppend assembles the MsgApp for one follower from its nextIndex,
-// falling back to snapshot installation when the entries the follower needs
-// were compacted away.
-func (r *Raft) buildAppend(to cluster.NodeID) Message {
-	if r.nextIndex[to] > r.log.LastIndex()+1 {
-		// The follower hinted a longer stale log than ours; clamp to our tail.
-		r.nextIndex[to] = r.log.LastIndex() + 1
-	}
-	if r.nextIndex[to] < 1 {
-		r.nextIndex[to] = 1
-	}
-	if r.nextIndex[to] <= r.log.baseIndex {
-		// The follower needs history at or below the compaction base, which
-		// only the snapshot holds now. The base only advances through
-		// Compact, Restore or an installed snapshot, and the three set the
-		// image, so its absence here is a programming error.
-		if r.snap == nil {
-			panic(fmt.Sprintf("raft: follower %d needs compacted history but no snapshot is held", to))
-		}
-		if _, inXfer := r.snapXfer[to]; !inXfer {
-			r.snapXfer[to] = 0
-		}
-		return r.buildSnapChunk(to)
-	}
-	prev := r.nextIndex[to] - 1
-	prevTerm, ok := r.log.Term(prev)
-	if !ok {
-		panic(fmt.Sprintf("raft: no term for prev index %d", prev))
-	}
-	return Message{
-		Kind: MsgApp, From: r.id, To: to, Term: r.hs.Term,
-		LogIndex: prev, LogTerm: prevTerm,
-		Entries: r.log.Slice(r.nextIndex[to]),
-		Commit:  r.hs.Commit,
-	}
-}
-
-// buildSnapChunk assembles the outstanding chunk for one follower's
-// transfer: stop and wait, one chunk in flight, the done flag riding on the
-// final one. An empty image still sends one empty final chunk so the
-// receiver has a definite end.
-func (r *Raft) buildSnapChunk(to cluster.NodeID) Message {
-	off := r.snapXfer[to]
-	data := r.snap.Data
-	if off > uint64(len(data)) {
-		off = uint64(len(data))
-		r.snapXfer[to] = off
-	}
-	end := off + snapChunkSize
-	if end > uint64(len(data)) {
-		end = uint64(len(data))
-	}
-	return Message{
-		Kind: MsgSnap, From: r.id, To: to, Term: r.hs.Term,
-		LogIndex: r.snap.Index, LogTerm: r.snap.Term,
-		Offset: off, Chunk: data[off:end], Done: end == uint64(len(data)),
-		Commit: r.hs.Commit,
-	}
 }
 
 // takeCommitted drains the entries between applied and the commit index.

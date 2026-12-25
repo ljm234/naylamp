@@ -132,11 +132,10 @@ func TestSnap_BehindFollowerInstallsAndResumes(t *testing.T) {
 		t.Fatalf("post-snapshot replication broken: %+v ok=%v", e, ok)
 	}
 
-	// After convergence the leader must aim right past its tail for this
-	// follower, and a duplicate ack must not trigger an identical resend, which
-	// a stale high matchIndex would cause.
-	if got := leader.nextIndex[follower.ID()]; got != leader.LastIndex()+1 {
-		t.Fatalf("nextIndex not tracking evidence: %d, want %d", got, leader.LastIndex()+1)
+	// After convergence the next entry for this follower is the one after the
+	// leader's last, and a second copy of its answer sends nothing.
+	if got := leader.followers[follower.ID()].next; got != leader.LastIndex()+1 {
+		t.Fatalf("the next entry for the follower is %d, want %d", got, leader.LastIndex()+1)
 	}
 	rd := leader.Step(Message{Kind: MsgAppResp, From: follower.ID(), To: leader.ID(),
 		Term: leader.Term(), Granted: true, LastIndex: follower.LastIndex()})
