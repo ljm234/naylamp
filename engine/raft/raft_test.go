@@ -158,7 +158,7 @@ func TestRaft_SafetyInvariants_Seeded(t *testing.T) {
 		seeds = v
 	}
 
-	var elections, committed int
+	var elections, reelections, committed int
 	var stats cluster.SimStats
 	sim := cluster.SimConfig{MinLatency: 1, MaxLatency: 6, DropProb: 0.12, DupProb: 0.12}
 	for s := 1; s <= seeds; s++ {
@@ -189,6 +189,7 @@ func TestRaft_SafetyInvariants_Seeded(t *testing.T) {
 		h.quiesce(800)
 
 		elections += h.elections
+		reelections += max(h.elections-1, 0)
 		committed += len(h.committed)
 		st := h.fab.Stats()
 		stats.Sent += st.Sent
@@ -197,19 +198,32 @@ func TestRaft_SafetyInvariants_Seeded(t *testing.T) {
 		stats.Duplicated += st.Duplicated
 	}
 
-	// Coverage gate: a chaos run that elected nothing, committed nothing or
-	// never exercised a fault proves nothing (the illusory-coverage trap).
-	if elections < seeds {
-		t.Fatalf("coverage: %d elections across %d seeds", elections, seeds)
+	t.Logf("seeds=%d elections=%d reelections=%d committed=%d sent=%d dropped=%d dup=%d partitionDrops=%d",
+		seeds, elections, reelections, committed, stats.Sent, stats.DroppedByFault, stats.Duplicated, stats.DroppedByPartition)
+
+	// Coverage gate: a chaos run that deposed nobody, committed little or barely
+	// exercised a fault proves nothing (the illusory-coverage trap). Each floor is
+	// a rate per seed. The first leader of a seed does not count, because quiesce
+	// needs one, so a floor on all elections could never fail.
+	for _, f := range []struct {
+		name     string
+		got      uint64
+		num, den int
+	}{
+		{"re-elections", uint64(reelections), 1, 4},     //nolint:gosec // a count
+		{"entries committed", uint64(committed), 30, 1}, //nolint:gosec // a count
+		{"messages dropped by fault", stats.DroppedByFault, 50, 1},
+		{"messages duplicated", stats.Duplicated, 50, 1},
+		{"messages dropped by partition", stats.DroppedByPartition, 20, 1},
+	} {
+		floor := f.num * seeds / f.den
+		if floor < 1 {
+			t.Fatalf("coverage: %d seeds are too few to check the %s", seeds, f.name)
+		}
+		if f.got < uint64(floor) { //nolint:gosec // positive, checked above
+			t.Fatalf("coverage: %d %s across %d seeds, want at least %d", f.got, f.name, seeds, floor)
+		}
 	}
-	if committed == 0 {
-		t.Fatalf("coverage: nothing committed across %d seeds", seeds)
-	}
-	if stats.DroppedByFault == 0 || stats.Duplicated == 0 || stats.DroppedByPartition == 0 {
-		t.Fatalf("coverage: fault schedule idle: %+v", stats)
-	}
-	t.Logf("seeds=%d elections=%d committed=%d sent=%d dropped=%d dup=%d partitionDrops=%d",
-		seeds, elections, committed, stats.Sent, stats.DroppedByFault, stats.Duplicated, stats.DroppedByPartition)
 }
 
 func TestRaft_PreVoteNoTermInflation(t *testing.T) {

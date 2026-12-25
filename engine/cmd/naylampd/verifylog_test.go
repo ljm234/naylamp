@@ -149,8 +149,8 @@ func TestVerifyLog_CorruptOpen(t *testing.T) {
 	if ok {
 		t.Fatal("a corrupt hard state was reported faithful")
 	}
-	if len(reasons) == 0 {
-		t.Fatal("expected a not-faithful reason for the corrupt open")
+	if got := strings.Join(reasons, "\n"); !strings.Contains(got, "reason=corrupt-open") {
+		t.Fatalf("the verdict does not say that the log is corrupt: %q", got)
 	}
 }
 
@@ -248,5 +248,32 @@ func TestVerifyLog_DurableFlagChangesTheQuestion(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(committedReasons, "\n"), "instrument=committed") {
 		t.Fatalf("the committed verdict does not name its instrument either: %v", committedReasons)
+	}
+}
+
+// TestVerifyLogCommand_DurableFlag runs the command itself, with the flag and
+// without it, on a copy that was cut right after an acknowledgement. The two
+// answers have to differ, and each one has to name the question it answers. The
+// iron run reads both, and it reads them from the binary.
+func TestVerifyLogCommand_DurableFlag(t *testing.T) {
+	manifestPath := filepath.Join(t.TempDir(), "manifest")
+	if err := os.WriteFile(manifestPath, []byte("put 1 1,0,0\nput 2 0,1,0\n"), 0o600); err != nil {
+		t.Fatalf("write the manifest: %v", err)
+	}
+	cmds := [][]byte{upsertPayload(1, []float32{1, 0, 0}), upsertPayload(2, []float32{0, 1, 0})}
+	for _, c := range []struct {
+		flags      []string
+		status     int
+		instrument string
+	}{
+		{nil, verifyExitNotFaithful, "instrument=committed"},
+		{[]string{"-durable"}, verifyExitFaithful, "instrument=persisted"},
+	} {
+		dir := t.TempDir()
+		writeLogShortOfCommit(t, dir, cmds)
+		out, status := runCommand(t, append([]string{"verify-log", "-id", "1", "-dir", dir, "-manifest", manifestPath}, c.flags...)...)
+		if status != c.status || !strings.Contains(out, c.instrument) {
+			t.Errorf("verify-log %v: status %d, want %d with %s in the answer:\n%s", c.flags, status, c.status, c.instrument, out)
+		}
 	}
 }

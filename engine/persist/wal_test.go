@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"slices"
 	"testing"
 	"testing/iotest"
 
@@ -433,5 +434,55 @@ func TestWAL_RefusesWhatItCouldNotRead(t *testing.T) {
 	records, err := ReadAllRecords(dir)
 	if err != nil || len(records) != 2 || records[0].Vector.ID != 1 || records[1].Vector.ID != 3 {
 		t.Fatalf("read %d records and %v, want those of vectors 1 and 3", len(records), err)
+	}
+}
+
+// TestWAL_AnyBitOfTheLastRecord flips each bit of the last record of a log, as a
+// failing disk can do. The log may end before that record or refuse to be read,
+// but it never gives back a record that is not the one that was written.
+func TestWAL_AnyBitOfTheLastRecord(t *testing.T) {
+	dir := t.TempDir()
+	wal, err := OpenWAL(dir, FsyncAlways)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	const records = 3
+	for i := uint64(1); i <= records; i++ {
+		if _, err := wal.Append(OpUpsert, makeVec(i, 4)); err != nil {
+			t.Fatalf("append %d: %v", i, err)
+		}
+	}
+	if err := wal.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	path := segmentPath(dir, 1)
+	raw, err := os.ReadFile(path) //nolint:gosec // test-controlled path
+	if err != nil {
+		t.Fatalf("read the segment: %v", err)
+	}
+	ended, refused := 0, 0
+	for bit := len(raw) / records * (records - 1) * 8; bit < len(raw)*8; bit++ {
+		damaged := bytes.Clone(raw)
+		damaged[bit/8] ^= 1 << (bit % 8)
+		if err := os.WriteFile(path, damaged, 0o600); err != nil { //nolint:gosec // test-controlled path
+			t.Fatalf("write the segment: %v", err)
+		}
+		got, err := ReadAllRecords(dir)
+		if len(got) != records-1 {
+			t.Fatalf("bit %d: %d records and %v, want %d", bit, len(got), err, records-1)
+		}
+		for i, rec := range got {
+			if want := makeVec(uint64(i+1), 4); rec.Vector.ID != want.ID || !slices.Equal(rec.Vector.Data, want.Data) { //nolint:gosec // a small index
+				t.Fatalf("bit %d: record %d came back as %+v", bit, i+1, rec)
+			}
+		}
+		if err == nil {
+			ended++
+		} else {
+			refused++
+		}
+	}
+	if ended == 0 || refused == 0 {
+		t.Fatalf("the log ended %d times and was refused %d times, want both", ended, refused)
 	}
 }

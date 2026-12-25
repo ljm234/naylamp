@@ -21,6 +21,35 @@ import (
 	"naylamp/engine/cluster/tlstest"
 )
 
+// commandArgs is the variable in which runCommand passes the arguments of a
+// command, one on each line.
+const commandArgs = "NAYLAMPD_TEST_COMMAND"
+
+// TestMain runs a command of naylampd instead of the tests when runCommand asks
+// for one, so a test can run a command in its own process without a build.
+func TestMain(m *testing.M) {
+	if args := os.Getenv(commandArgs); args != "" {
+		os.Args = append(os.Args[:1], strings.Split(args, "\n")...)
+		main()
+		return
+	}
+	os.Exit(m.Run())
+}
+
+// runCommand runs a command of naylampd to its end, and returns what it wrote and
+// its status.
+func runCommand(t *testing.T, args ...string) (string, int) {
+	t.Helper()
+	cmd := exec.Command(os.Args[0]) //nolint:gosec // this test binary
+	cmd.Env = append(os.Environ(), commandArgs+"="+strings.Join(args, "\n"))
+	out, err := cmd.CombinedOutput()
+	var exit *exec.ExitError
+	if err != nil && !errors.As(err, &exit) {
+		t.Fatalf("run %v: %v", args, err)
+	}
+	return string(out), cmd.ProcessState.ExitCode()
+}
+
 // TestNaylampd_QuorumOverLoopback starts three naylampd node processes on
 // loopback. They authenticate each other with mutual TLS, elect a leader, and
 // commit a write that one client process sends and another reads back. It uses
