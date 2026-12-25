@@ -68,6 +68,9 @@ func parseNodeList(s string) ([]nodeAddr, error) {
 		if err != nil {
 			return nil, fmt.Errorf("entry %q has a bad id: %w", part, err)
 		}
+		if id == 0 {
+			return nil, fmt.Errorf("entry %q uses the reserved node id 0", part)
+		}
 		addr := strings.TrimSpace(kv[1])
 		if addr == "" {
 			return nil, fmt.Errorf("entry %q has an empty address", part)
