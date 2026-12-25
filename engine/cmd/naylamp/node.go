@@ -78,7 +78,7 @@ func runNode(args []string) {
 	// the other, so two nodes never draw the same randomized election timeout.
 	rng := rand.New(rand.NewPCG(uint64(id), uint64(time.Now().UnixNano()))) //nolint:gosec // a demo seed, not cryptographic; the nanosecond sign carries no meaning
 
-	node, err := naylamp.OpenNode(dir, nid, cfg, dim, rng, naylamp.NodeOptions{})
+	node, err := naylamp.OpenNode(dir, nid, cfg, dim, rng, naylamp.NodeOptions{ApplyLater: true})
 	if err != nil {
 		logger.Fatalf("open node: %v", err)
 	}
@@ -120,7 +120,14 @@ func runNode(args []string) {
 	// which is how the operator sees who to kill.
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
-	wg.Add(1)
+	wg.Add(2)
+	// Another goroutine applies what the group commits.
+	go func() {
+		defer wg.Done()
+		if aerr := host.ApplyUntil(stop); aerr != nil {
+			logger.Fatalf("apply: %v", aerr)
+		}
+	}()
 	go func() {
 		defer wg.Done()
 		ticker := time.NewTicker(tick)

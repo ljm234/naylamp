@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"math/rand/v2"
+	"slices"
 	"sort"
 
 	"naylamp/engine/cluster"
@@ -55,6 +56,13 @@ type NodeOptions struct {
 	// ServiceHealthWindows overrides the reach signal's hysteresis window count
 	// for tuning under simulation; its zero value uses the core default.
 	ServiceHealthWindows int
+	// ApplyLater leaves the committed entries and the confirmed reads for Apply,
+	// instead of working through them inside the call that brought them. Adding a
+	// vector to the index takes milliseconds, and one message can commit
+	// hundreds of entries. A leader that applies them all before it returns
+	// sends no heartbeats meanwhile, and the others elect another. Its zero
+	// value is off, and then nothing is left when a call returns.
+	ApplyLater bool
 	// Opener is where this node's durable files come from. Its zero value is
 	// nil, which means the ordinary one.
 	//
@@ -108,9 +116,9 @@ type Node struct {
 	lastReadIndex uint64
 
 	// pendingWrites parks a client write, keyed by the log index its command
-	// was proposed at, until that index commits (see processReady). term is the
-	// term the entry was proposed in, so a commit at that index in another term
-	// is a supersession, not this write.
+	// was proposed at, until that index is applied or comes inside a snapshot.
+	// term is the term the entry was proposed in, so a commit at that index in
+	// another term is a supersession, not this write.
 	pendingWrites map[uint64]pendingWrite
 	// pendingSearches parks a client search, keyed by its linearizable read
 	// context, until the read round confirms and the applied state reaches the
@@ -119,6 +127,11 @@ type Node struct {
 	// order of emitted responses non-deterministic and break the DST.
 	pendingSearches map[uint64]pendingSearch
 	searchQueue     []uint64
+
+	// unapplied holds the committed entries that Apply has not reached, in order.
+	unapplied []raft.Entry
+	// applyLater is NodeOptions.ApplyLater, once the node is open.
+	applyLater bool
 
 	// droppedKind counts envelopes of a family this node does not serve. It is
 	// zero in a healthy cluster. Another value means that a peer runs a version
@@ -213,6 +226,8 @@ func OpenNode(dir string, id cluster.NodeID, cfg cluster.Config, dim int, rng *r
 		_ = storage.Close()
 		return nil, err
 	}
+	// Not before: what the log had committed is applied when a node opens.
+	n.applyLater = opts.ApplyLater
 	return n, nil
 }
 
@@ -601,11 +616,11 @@ func (n *Node) PersistedCommands() ([]CommittedCommand, error) {
 // Close releases the durable storage.
 func (n *Node) Close() error { return n.storage.Close() }
 
-// processReady applies one Ready in the exact order the persist-before-send
+// processReady acts on one Ready in the exact order the persist-before-send
 // contract requires, failing early on any storage error: unstable entries are
-// made durable first, then a received snapshot, then a dirty hard state, only
-// then are the outbound messages framed, and finally the committed entries are
-// applied to the state machine. An auto-compaction may run last.
+// made durable first, then a received snapshot, then a dirty hard state, and
+// only then are the outbound messages framed. The committed entries and the
+// confirmed reads come last, here or in Apply (see NodeOptions.ApplyLater).
 func (n *Node) processReady(rd raft.Ready) ([][]byte, error) {
 	if len(rd.Entries) > 0 {
 		if err := n.storage.AppendEntries(rd.Entries); err != nil {
@@ -626,6 +641,9 @@ func (n *Node) processReady(rd raft.Ready) ([][]byte, error) {
 		n.appliedIndex = rd.Snapshot.Index
 		n.appliedTerm = rd.Snapshot.Term
 		n.lastSnapIndex = rd.Snapshot.Index
+		// The core installs a snapshot only when it is past everything it has
+		// committed, so the image has what was waiting here.
+		n.unapplied = nil
 	}
 
 	if rd.Dirty {
@@ -642,36 +660,15 @@ func (n *Node) processReady(rd raft.Ready) ([][]byte, error) {
 		}
 		out = append(out, data)
 	}
-
-	for _, e := range rd.Committed {
-		if err := n.apply(e); err != nil {
-			return nil, err
-		}
-		n.appliedIndex = e.Index
-		n.appliedTerm = e.Term
-		// Resolve any client write parked on this exact index. It runs for
-		// every committed entry, no-op included, and always clears the parked
-		// write. If the entry kept the term it was proposed in, the write
-		// survived to commit: answer StatusOK with its index, the durability
-		// promise. If the term differs, another leader superseded the entry:
-		// answer StatusNotLeader with a hint so the caller retries, which is
-		// safe because upsert and delete are idempotent.
-		pw, waiting := n.pendingWrites[e.Index]
-		if !waiting {
-			continue
-		}
-		delete(n.pendingWrites, e.Index)
-		resp := ClientResponse{ReqID: pw.reqID, Status: StatusOK, Index: e.Index}
-		if e.Term != pw.term {
-			resp = ClientResponse{ReqID: pw.reqID, Status: StatusNotLeader, Leader: n.core.Leader()}
-		}
-		frame, err := n.frameClientResponse(pw.from, resp)
+	if rd.Snapshot != nil {
+		answers, err := n.answerCovered(rd.Snapshot.Index)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, frame)
+		out = append(out, answers...)
 	}
 
+	n.unapplied = append(n.unapplied, rd.Committed...)
 	for _, rs := range rd.ReadStates {
 		if n.reads == nil {
 			n.reads = make(map[uint64]uint64)
@@ -681,34 +678,13 @@ func (n *Node) processReady(rd raft.Ready) ([][]byte, error) {
 			n.lastReadCtx, n.lastReadIndex = rs.Ctx, rs.Index
 		}
 	}
-
-	// Serve every parked search whose read round has confirmed and whose read
-	// index the applied state has reached. A later round can confirm before an
-	// earlier one, so the whole queue is scanned rather than stopping at the
-	// first unservable context. The walk is over searchQueue in arrival order,
-	// never a map range, so the order of emitted responses is deterministic.
-	kept := n.searchQueue[:0]
-	for _, ctx := range n.searchQueue {
-		ps, waiting := n.pendingSearches[ctx]
-		if !waiting {
-			continue
-		}
-		if !n.ReadServable(ctx) {
-			kept = append(kept, ctx)
-			continue
-		}
-		frame, err := n.frameClientResponse(ps.from, ClientResponse{
-			ReqID:     ps.reqID,
-			Status:    StatusOK,
-			Neighbors: n.index.Search(ps.query, ps.k),
-		})
+	for !n.applyLater && n.HasWork() {
+		answers, err := n.Apply()
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, frame)
-		delete(n.pendingSearches, ctx)
+		out = append(out, answers...)
 	}
-	n.searchQueue = kept
 
 	// A search whose leadership was lost before its round confirmed can never
 	// be served: its read index was captured under a leadership that no longer
@@ -736,12 +712,125 @@ func (n *Node) processReady(rd raft.Ready) ([][]byte, error) {
 		}
 		n.searchQueue = stillPending
 	}
+	return out, nil
+}
 
-	if err := n.maybeCompact(); err != nil {
+// HasWork reports whether Apply has something to do: a committed entry, or a
+// parked search that the applied state has reached.
+func (n *Node) HasWork() bool {
+	return len(n.unapplied) > 0 || n.nextServable() >= 0
+}
+
+// Apply applies the next committed entry and answers one parked search, and
+// returns the answers to the clients. It does one of each, and not all there is,
+// so that a caller which shares the node with others can let them in between.
+// One of each, too, because under steady writes there is always another entry,
+// and a search that waited for the last would wait forever.
+func (n *Node) Apply() ([][]byte, error) {
+	var out [][]byte
+	if len(n.unapplied) > 0 {
+		e := n.unapplied[0]
+		n.unapplied[0] = raft.Entry{} // the vector is not kept alive from here
+		n.unapplied = n.unapplied[1:]
+		frame, err := n.applyCommitted(e)
+		if err != nil {
+			return nil, err
+		}
+		if frame != nil {
+			out = append(out, frame)
+		}
+		if err := n.maybeCompact(); err != nil {
+			return nil, err
+		}
+	}
+	if i := n.nextServable(); i >= 0 {
+		frame, err := n.serveSearch(i)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, frame)
+	}
+	return out, nil
+}
+
+// applyCommitted applies one entry and returns the answer to the client that
+// waited for it, or nil when none did. A parked write is always cleared. If the
+// entry kept the term it was proposed in, the write survived to commit: answer
+// StatusOK with its index, the durability promise. If the term differs,
+// another leader superseded the entry: answer StatusNotLeader with a hint so
+// the caller retries, which is safe because upsert and delete are idempotent.
+func (n *Node) applyCommitted(e raft.Entry) ([]byte, error) {
+	if err := n.apply(e); err != nil {
 		return nil, err
 	}
+	n.appliedIndex = e.Index
+	n.appliedTerm = e.Term
+	pw, waiting := n.pendingWrites[e.Index]
+	if !waiting {
+		return nil, nil
+	}
+	delete(n.pendingWrites, e.Index)
+	resp := ClientResponse{ReqID: pw.reqID, Status: StatusOK, Index: e.Index}
+	if e.Term != pw.term {
+		resp = ClientResponse{ReqID: pw.reqID, Status: StatusNotLeader, Leader: n.core.Leader()}
+	}
+	return n.frameClientResponse(pw.from, resp)
+}
 
+// answerCovered answers the writes parked at the positions that a snapshot
+// covers, which are never applied one by one here. The image does not say which
+// of them committed, so the answer is the one of a superseded write, and the
+// client sends it again.
+func (n *Node) answerCovered(index uint64) ([][]byte, error) {
+	var covered []uint64
+	for at := range n.pendingWrites {
+		if at <= index {
+			covered = append(covered, at)
+		}
+	}
+	slices.Sort(covered) // the order of the answers does not follow a map
+	var out [][]byte
+	for _, at := range covered {
+		pw := n.pendingWrites[at]
+		delete(n.pendingWrites, at)
+		frame, err := n.frameClientResponse(pw.from, ClientResponse{ReqID: pw.reqID, Status: StatusNotLeader, Leader: n.core.Leader()})
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, frame)
+	}
 	return out, nil
+}
+
+// nextServable returns the position in searchQueue of the first parked search
+// whose read round has confirmed and whose read index the applied state has
+// reached, or -1. A later round can confirm before an earlier one, so the first
+// in the queue is not always it. The walk is over the queue, never a map range,
+// so the order of the answers is deterministic.
+func (n *Node) nextServable() int {
+	if len(n.reads) == 0 {
+		return -1
+	}
+	for i, ctx := range n.searchQueue {
+		if index, confirmed := n.reads[ctx]; confirmed && n.appliedIndex >= index {
+			return i
+		}
+	}
+	return -1
+}
+
+// serveSearch answers the parked search at a position of searchQueue.
+func (n *Node) serveSearch(i int) ([]byte, error) {
+	ctx := n.searchQueue[i]
+	ps := n.pendingSearches[ctx]
+	n.searchQueue = append(n.searchQueue[:i], n.searchQueue[i+1:]...)
+	delete(n.pendingSearches, ctx)
+	delete(n.reads, ctx)
+	return n.frameClientResponse(ps.from, ClientResponse{
+		ReqID:     ps.reqID,
+		Status:    StatusOK,
+		Neighbors: n.index.Search(ps.query, ps.k),
+	})
 }
 
 // apply runs one committed entry against the state machine. An empty payload is

@@ -118,7 +118,7 @@ func runClusterSeed(t *testing.T, seed uint64) clusterSeedOutcome {
 		return seed*0x9E3779B97F4A7C15 + uint64(id)*0x100000001B3 + gen
 	}
 	open := func(id cluster.NodeID) {
-		node, err := OpenNode(dirs[id], id, groupCfg[id], 3, testRNG(nodeSeed(id, restarts[id])), NodeOptions{})
+		node, err := OpenNode(dirs[id], id, groupCfg[id], 3, testRNG(nodeSeed(id, restarts[id])), NodeOptions{ApplyLater: true})
 		if err != nil {
 			t.Fatalf("seed %d: open %d: %v", seed, id, err)
 		}
@@ -183,10 +183,30 @@ func runClusterSeed(t *testing.T, seed uint64) clusterSeedOutcome {
 			}
 		}
 	}
+	// apply does up to limit pieces of the work a host has left, or all of it
+	// when limit is negative.
+	apply := func(id cluster.NodeID, limit int) {
+		h, up := hosts[id]
+		for more := up; more && limit != 0; limit-- {
+			var aerr error
+			if more, aerr = h.Apply(); aerr != nil {
+				t.Fatalf("seed %d: host %d apply: %v", seed, id, aerr)
+			}
+		}
+	}
+	// lag draws how much each host applies in a round, from a stream of its own.
+	// The state of a replica falls behind what the group committed, as it does in
+	// a process that applies in another goroutine, so a read that did not wait
+	// for the applied state would miss a write.
+	lag := testRNG(seed ^ 0x0FF5E70FF5E70FF5)
 	// advance is one deterministic round: tick every present host in id order,
-	// then tick the fabric, then note any leadership change. No wall clock.
+	// let each apply a little, then tick the fabric, then note any leadership
+	// change. No wall clock.
 	advance := func() {
 		tickHosts(t, hosts, allIDs)
+		for _, id := range allIDs {
+			apply(id, lag.IntN(3))
+		}
 		net.Tick()
 		trackElections()
 	}
@@ -463,6 +483,9 @@ func runClusterSeed(t *testing.T, seed uint64) clusterSeedOutcome {
 	converged := false
 	for i := 0; i < quiesceBudget; i++ {
 		advance()
+		for _, id := range allIDs {
+			apply(id, -1) // the replicas are compared with nothing left to apply
+		}
 		if hostsConverged(hosts, shardIDs[0]) && hostsConverged(hosts, shardIDs[1]) {
 			converged = true
 			break

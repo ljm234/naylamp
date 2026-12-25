@@ -90,12 +90,12 @@ func runNode(args []string) {
 	// A seed unique per process: the id fixes one coordinate and the wall clock
 	// the other, so two nodes never draw the same randomized election timeout.
 	rng := rand.New(rand.NewPCG(uint64(id), uint64(time.Now().UnixNano()))) //nolint:gosec // a node seed for randomized election timeouts, not cryptographic
-	// With -service-health false and -service-health-windows 0 this literal is
-	// the zero NodeOptions, which is the default deployment. The flags turn on
-	// the step-down of a leader that does not reach a client while a peer does.
+	// The service-health flags turn on the step-down of a leader that does not
+	// reach a client while a peer does. They are off by default.
 	node, err := naylamp.OpenNode(dir, nid, cfg, dim, rng, naylamp.NodeOptions{
 		ServiceHealth:        serviceHealth,
 		ServiceHealthWindows: serviceHealthWindows,
+		ApplyLater:           true,
 	})
 	if err != nil {
 		logger.Fatalf("open node: %v", err)
@@ -134,7 +134,14 @@ func runNode(args []string) {
 	// that a leader has emerged.
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
-	wg.Add(1)
+	wg.Add(2)
+	// Another goroutine applies what the group commits.
+	go func() {
+		defer wg.Done()
+		if aerr := host.ApplyUntil(stop); aerr != nil {
+			logger.Fatalf("apply: %v", aerr)
+		}
+	}()
 	go func() {
 		defer wg.Done()
 		ticker := time.NewTicker(tick)

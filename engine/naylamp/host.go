@@ -47,6 +47,9 @@ type Host struct {
 	mu       sync.Mutex
 	err      error  // first fatal error; once set the Host is poisoned
 	rejected uint64 // frames refused because the declared sender was not the authenticated one
+
+	// work holds one value while the Node has something for Apply to do.
+	work chan struct{}
 }
 
 // errHostClosed poisons a closed Host so a late inbound frame is dropped
@@ -65,7 +68,7 @@ func NewHost(node *Node, bind func(cluster.Handler) cluster.Transport) (*Host, e
 	if bind == nil {
 		return nil, errors.New("naylamp: host needs a bind function")
 	}
-	h := &Host{node: node}
+	h := &Host{node: node, work: make(chan struct{}, 1)}
 	// The lock is held across bind so a transport whose reader goroutines
 	// start delivering immediately blocks in deliver until the wiring
 	// below completes, instead of racing a nil send path. bind must not
@@ -170,14 +173,67 @@ func sendRouted(tr cluster.Transport, routed []outFrame) {
 }
 
 // routeLocked routes the frames the Node produced, poisoning the Host on an
-// undecodable one. The caller must hold the mutex and send the returned
-// frames with sendRouted after releasing it.
+// undecodable one, and wakes ApplyUntil when the call left work for it. The
+// caller must hold the mutex and send the returned frames with sendRouted
+// after releasing it.
 func (h *Host) routeLocked(frames [][]byte) []outFrame {
 	routed, err := routeFrames(frames, "host")
 	if err != nil {
 		h.err = err
 	}
+	if h.node.HasWork() {
+		select {
+		case h.work <- struct{}{}:
+		default: // it was told already
+		}
+	}
 	return routed
+}
+
+// Apply does one piece of the work that a Node opened with ApplyLater leaves
+// (see Node.Apply), sends the answers, and reports whether there is more.
+func (h *Host) Apply() (bool, error) {
+	h.mu.Lock()
+	if h.err != nil {
+		h.mu.Unlock()
+		return false, h.err
+	}
+	out, err := h.node.Apply()
+	if err != nil {
+		h.err = err
+		h.mu.Unlock()
+		return false, err
+	}
+	routed := h.routeLocked(out)
+	more, err := h.node.HasWork(), h.err
+	h.mu.Unlock()
+	sendRouted(h.tr, routed)
+	return more, err
+}
+
+// ApplyUntil calls Apply whenever there is work, until stop is closed. A process
+// that opens its Node with ApplyLater runs it in a goroutine of its own, beside
+// the one that calls Tick. The lock is free between two pieces of work, so
+// ticks and messages get their turn however much there is to apply.
+func (h *Host) ApplyUntil(stop <-chan struct{}) error {
+	for {
+		select {
+		case <-stop:
+			return nil
+		case <-h.work:
+		}
+		for more := true; more; {
+			select {
+			case <-stop:
+				return nil
+			default:
+			}
+			var err error
+			if more, err = h.Apply(); err != nil {
+				return err
+			}
+		}
+	}
 }
 
 // Tick advances the Node's logical clock and dispatches whatever falls out.
