@@ -1,0 +1,43 @@
+name: Weekly
+# The suites that CI makes smaller with -short run here whole, once a week and
+# when someone asks for it. The two tests that build an index of 1,500,000
+# vectors take hours and stay out. The sweeps also run with many more seeds than
+# their default. The seeds are the same every week, but a change in the code
+# gives each of them another history.
+on:
+  schedule:
+    - cron: "17 7 * * 1"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  long-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    defaults:
+      run:
+        working-directory: engine
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: every test but the two largest of the index
+            run: go test ./... -count=1 -skip '^TestHNSW_(BuildScale|ScaleRecallSweep)$' -timeout 120m
+          - name: the packages with goroutines, under the race detector
+            run: go test -race ./cluster/ ./cmd/... ./faultio/ ./naylamp/ ./persist/ ./raft/ ./vector/ -count=1 -timeout 120m
+          - name: the cluster sweep, 20000 seeds
+            run: NAYLAMP_CLUSTER_SEEDS=20000 go test ./naylamp/ -run '^TestClusterDST_Seeded$' -count=1 -v -timeout 120m
+          - name: the Raft sweep, 100000 seeds
+            run: NAYLAMP_RAFT_SEEDS=100000 go test ./raft/ -run '^TestRaft_SafetyInvariants_Seeded$' -count=1 -v -timeout 60m
+    name: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.work
+          cache: false
+      - name: ${{ matrix.name }}
+        run: ${{ matrix.run }}

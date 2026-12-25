@@ -30,9 +30,9 @@ jobs:
       - name: Vet
         run: go vet ./...
       # -short makes several suites smaller: TestClusterDST_Seeded runs 40 seeds
-      # here and 500 without it. The whole package of the cluster takes longer
-      # without it than the ten minutes `go test` allows, so it is run by hand
-      # with a timeout of its own:
+      # here and 500 without it. weekly.yml runs them whole. To do it by hand, a
+      # package that takes longer than the ten minutes `go test` allows needs a
+      # timeout of its own:
       #
       #   go test ./naylamp/ -count=1 -timeout 30m
       #
