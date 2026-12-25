@@ -2,8 +2,11 @@ package persist
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
+	"math"
 	"math/rand/v2"
+	"runtime"
 	"testing"
 
 	"naylamp/engine/hnsw"
@@ -218,5 +221,55 @@ func TestBlock_DetectsShortBlock(t *testing.T) {
 	_, _, err := readBlock(bytes.NewReader(raw[:headerSize+3]))
 	if !errors.Is(err, ErrShortBlock) {
 		t.Fatalf("expected ErrShortBlock, got %v", err)
+	}
+}
+
+// TestBlock_ALengthIsNotTrusted reads a block whose header asks for the largest
+// payload and has a few bytes behind it. It has to end as a cut block without
+// taking the memory that the header asks for.
+func TestBlock_ALengthIsNotTrusted(t *testing.T) {
+	var block bytes.Buffer
+	if _, err := writeBlock(&block, BlockWALRecord, []byte("a few bytes")); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	raw := block.Bytes()
+	binary.LittleEndian.PutUint32(raw[8:], math.MaxUint32)
+
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	_, _, err := readBlock(bytes.NewReader(raw))
+	runtime.ReadMemStats(&after)
+	if !errors.Is(err, ErrShortBlock) {
+		t.Errorf("got %v, want ErrShortBlock", err)
+	}
+	if took := after.TotalAlloc - before.TotalAlloc; took > 16<<20 {
+		t.Errorf("it took %d bytes to read a block of %d", took, len(raw))
+	}
+}
+
+// TestBlock_LargePayloads writes and reads payloads around the size at which the
+// reader starts to grow its memory, and asks for the length of one that does not
+// fit in a block.
+func TestBlock_LargePayloads(t *testing.T) {
+	rng := rand.New(rand.NewPCG(1, 0)) //nolint:gosec // deterministic RNG for reproducible test data, not security
+	for _, size := range []int{0, 1, 1<<20 - 1, 1 << 20, 1<<20 + 1, 5<<20 + 3} {
+		payload := make([]byte, size)
+		for i := range payload {
+			payload[i] = byte(rng.Uint32()) //nolint:gosec // any byte will do
+		}
+		var block bytes.Buffer
+		if _, err := writeBlock(&block, BlockVector, payload); err != nil {
+			t.Fatalf("%d bytes: write: %v", size, err)
+		}
+		typ, got, err := readBlock(&block)
+		if err != nil || typ != BlockVector || !bytes.Equal(got, payload) {
+			t.Errorf("%d bytes: read type %d, %d bytes, %v", size, typ, len(got), err)
+		}
+	}
+	if _, err := blockLength(math.MaxUint32); err != nil {
+		t.Errorf("the largest payload: %v", err)
+	}
+	if _, err := blockLength(math.MaxUint32 + 1); !errors.Is(err, ErrBlockTooLarge) {
+		t.Errorf("one byte more: %v, want ErrBlockTooLarge", err)
 	}
 }

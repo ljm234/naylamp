@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"hash/crc32"
 	"io"
+	"math"
 )
 
 // magic identifies a Naylamp on-disk block ("NYLP" in ASCII). It is the first
@@ -54,6 +55,8 @@ var (
 	// ErrShortBlock means the data ended before a full block was read (a torn
 	// or truncated write, e.g. a crash mid-write).
 	ErrShortBlock = errors.New("persist: short block (truncated data)")
+	// ErrBlockTooLarge means the payload does not fit in the length of a block.
+	ErrBlockTooLarge = errors.New("persist: payload too large for a block")
 )
 
 // blockHeader is the fixed-size prefix of every block on disk. Layout, all
@@ -72,11 +75,15 @@ const headerSize = 4 + 2 + 2 + 4
 // only the payload; the header is small and its own corruption shows up as a
 // bad magic, version, or an implausible length.
 func writeBlock(w io.Writer, typ BlockType, payload []byte) (int, error) {
+	length, err := blockLength(len(payload))
+	if err != nil {
+		return 0, err
+	}
 	header := make([]byte, headerSize)
 	binary.LittleEndian.PutUint32(header[0:], magic)
 	binary.LittleEndian.PutUint16(header[4:], formatVersion)
 	binary.LittleEndian.PutUint16(header[6:], uint16(typ))
-	binary.LittleEndian.PutUint32(header[8:], uint32(len(payload))) //nolint:gosec // payload length is bounded by sane block sizes, not attacker-controlled
+	binary.LittleEndian.PutUint32(header[8:], length)
 
 	crc := crc32.Checksum(payload, crc32cTable)
 	trailer := make([]byte, 4)
@@ -99,6 +106,33 @@ func writeBlock(w io.Writer, typ BlockType, payload []byte) (int, error) {
 		return total, err
 	}
 	return total, nil
+}
+
+// blockLength returns the length field for a payload of n bytes. A larger payload
+// would be written with a wrong length and could never be read back.
+func blockLength(n int) (uint32, error) {
+	if uint64(n) > math.MaxUint32 { //nolint:gosec // n is the length of a slice
+		return 0, fmt.Errorf("%w: %d bytes", ErrBlockTooLarge, n)
+	}
+	return uint32(n), nil //nolint:gosec // checked above
+}
+
+// readPayload reads the length bytes of a payload. The length comes from a file
+// or from the network and can be damaged, so the memory grows with the bytes
+// that arrive and not with what the length says.
+func readPayload(r io.Reader, length int) ([]byte, error) {
+	const first = 1 << 20
+	payload := make([]byte, min(length, first))
+	for done := 0; ; {
+		n, err := io.ReadFull(r, payload[done:])
+		if err != nil {
+			return nil, err
+		}
+		if done += n; done == length {
+			return payload, nil
+		}
+		payload = append(payload, make([]byte, min(length-done, done))...)
+	}
 }
 
 // readBlock reads one block from r and returns its type and payload. It
@@ -131,10 +165,8 @@ func readBlock(r io.Reader) (BlockType, []byte, error) {
 		return 0, nil, fmt.Errorf("%w: got %d, support %d", ErrUnknownVersion, got, formatVersion)
 	}
 	typ := BlockType(binary.LittleEndian.Uint16(header[6:]))
-	length := binary.LittleEndian.Uint32(header[8:])
-
-	payload := make([]byte, length)
-	if _, err := io.ReadFull(r, payload); err != nil {
+	payload, err := readPayload(r, int(binary.LittleEndian.Uint32(header[8:])))
+	if err != nil {
 		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 			return 0, nil, ErrShortBlock // payload truncated
 		}
