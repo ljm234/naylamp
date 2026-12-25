@@ -127,3 +127,53 @@ func TestHNSW_ALargeKTakesNoMemory(t *testing.T) {
 		t.Errorf("a search over 2 vectors took %d bytes", took)
 	}
 }
+
+// TestHNSW_TheNeighborsComeInOrder asks for fewer neighbors than there are, for as
+// many, and for more. Each answer has as many as it can, every one once, and each
+// at least as far as the one before it. Two vectors in three point the same way
+// as another one, so there are ties.
+func TestHNSW_TheNeighborsComeInOrder(t *testing.T) {
+	const n, dim = 300, 8
+	rng := rand.New(rand.NewPCG(5, 0)) //nolint:gosec // deterministic RNG for reproducible test data, not security
+	vecs := make([]vector.Vector, n)
+	for i := range vecs {
+		data := make([]float32, dim)
+		for j := range data {
+			data[j] = float32(rng.NormFloat64())
+			if i%3 != 0 {
+				data[j] = vecs[i-i%3].Data[j] * 2
+			}
+		}
+		vecs[i] = vector.Vector{ID: uint64(i + 1), Data: data}
+	}
+	store, idx := buildStoreAndIndex(t, vecs, 5)
+	for q := 0; q < 20; q++ {
+		query := make([]float32, dim)
+		for j := range query {
+			query[j] = float32(rng.NormFloat64())
+		}
+		for _, k := range []int{1, 10, n, n + 1, 2 * n} {
+			got := idx.Search(query, k)
+			if want := min(k, n); len(got) != want {
+				t.Fatalf("k=%d: %d neighbors, want %d", k, len(got), want)
+			}
+			seen := make(map[uint64]bool, len(got))
+			for i, nb := range got {
+				if i > 0 && nb.Distance < got[i-1].Distance {
+					t.Fatalf("k=%d: neighbor %d is at %v, nearer than the one before it at %v", k, i, nb.Distance, got[i-1].Distance)
+				}
+				if seen[nb.ID] {
+					t.Fatalf("k=%d: id %d came twice", k, nb.ID)
+				}
+				seen[nb.ID] = true
+				v, err := store.Get(nb.ID)
+				if err != nil {
+					t.Fatalf("k=%d: %v", k, err)
+				}
+				if d := vector.CosineDistance(query, v.Data); math.Abs(float64(d-nb.Distance)) > 1e-5 {
+					t.Fatalf("k=%d: id %d is at %v and came with %v", k, nb.ID, d, nb.Distance)
+				}
+			}
+		}
+	}
+}

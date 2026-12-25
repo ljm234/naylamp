@@ -97,6 +97,39 @@ func TestEngine_Errors(t *testing.T) {
 	}
 }
 
+// TestCollection_QueryComesInOrder deletes some of the vectors of a collection and
+// asks for fewer than are left, and for more. The answer has as many as it can,
+// none of the deleted ones, and each neighbor at least as far as the one before.
+func TestCollection_QueryComesInOrder(t *testing.T) {
+	col, err := New().CreateCollection("docs", 3, vector.CosineDistance, 1)
+	if err != nil {
+		t.Fatalf("CreateCollection: %v", err)
+	}
+	const written, left = 40, 30
+	for id := uint64(1); id <= written; id++ {
+		mustUpsert(t, col, id, []float32{1, float32((id * 17) % written), 0.5})
+	}
+	for id := uint64(left + 1); id <= written; id++ {
+		if err := col.Delete(id); err != nil {
+			t.Fatalf("Delete(%d): %v", id, err)
+		}
+	}
+	for _, k := range []int{1, 7, left, written} {
+		got, err := col.Query([]float32{1, 0, 0.5}, k)
+		if err != nil || len(got) != min(k, left) {
+			t.Fatalf("k=%d: %d neighbors and %v, want %d", k, len(got), err, min(k, left))
+		}
+		for i, nb := range got {
+			if nb.ID > left {
+				t.Errorf("k=%d: id %d was deleted", k, nb.ID)
+			}
+			if i > 0 && nb.Distance < got[i-1].Distance {
+				t.Errorf("k=%d: neighbor %d is at %v, nearer than the one before it at %v", k, i, nb.Distance, got[i-1].Distance)
+			}
+		}
+	}
+}
+
 // mustUpsert is a helper that fails the test if Upsert returns an error.
 func mustUpsert(t *testing.T, c *Collection, id uint64, data []float32) {
 	t.Helper()
