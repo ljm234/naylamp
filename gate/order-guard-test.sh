@@ -173,7 +173,7 @@ cat > "${CAJON}/b-viejo.txt" <<'FIN'
 	if err := os.Rename(tmp, filepath.Join(s.dir, hardStateFile)); err != nil {
 		return fmt.Errorf("raft: replace hard state: %w", err)
 	}
-	return fsyncDir(s.dir)
+	return fsyncDir(s.open, s.dir)
 FIN
 cat > "${CAJON}/b-nuevo.txt" <<'FIN'
 	if err := os.Rename(tmp, filepath.Join(s.dir, hardStateFile)); err != nil {
@@ -187,7 +187,7 @@ cat > "${CAJON}/b-nuevo.txt" <<'FIN'
 	if err := f.Close(); err != nil {
 		return fmt.Errorf("raft: close hard state temp: %w", err)
 	}
-	return fsyncDir(s.dir)
+	return fsyncDir(s.open, s.dir)
 FIN
 
 # Mutation C moves step 1 of checkpointWith after steps 2 and 3. The whole block
@@ -204,7 +204,7 @@ cat > "${CAJON}/c-viejo.txt" <<'FIN'
 	}
 
 	// Step 3: reclaim space by deleting fully-covered WAL segments.
-	if err := truncateWALSegments(dir, snapshotLSN); err != nil {
+	if err := truncateWALSegments(dir, snapshotLSN, open); err != nil {
 		return fmt.Errorf("persist: checkpoint wal truncation: %w", err)
 	}
 FIN
@@ -215,7 +215,7 @@ cat > "${CAJON}/c-nuevo.txt" <<'FIN'
 	}
 
 	// Step 3: reclaim space by deleting fully-covered WAL segments.
-	if err := truncateWALSegments(dir, snapshotLSN); err != nil {
+	if err := truncateWALSegments(dir, snapshotLSN, open); err != nil {
 		return fmt.Errorf("persist: checkpoint wal truncation: %w", err)
 	}
 

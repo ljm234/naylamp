@@ -57,6 +57,10 @@ type Disk struct {
 	// retire.
 	bytesCut int64
 	cutPaths []string
+
+	// loseNames makes a crash also remove the files whose names nobody made
+	// durable. See LoseNames.
+	loseNames bool
 }
 
 // trackedFile is one file on the simulated disk. It is identified by what
@@ -68,6 +72,7 @@ type trackedFile struct {
 	dir     string      // where to look for it if its name no longer resolves
 	path    string      // the name it was opened under, the first place to look
 	durable int64       // size at its last Sync that returned
+	named   bool        // it was there before, or its folder was synced since
 }
 
 // NewDisk returns a Disk whose files sync with the given mode.
@@ -85,7 +90,19 @@ func (d *Disk) realBarrier(f *os.File) error {
 	return f.Sync()
 }
 
-// Opener returns the Opener to hand to the code under test.
+// LoseNames makes the crash of this Disk remove every file that was created on it
+// and whose folder was not synced since. Creating a file writes its name in the
+// folder, and a name that never reached the medium is lost with the power,
+// whatever was synced inside the file. Real file systems often keep it, and
+// none has to.
+func (d *Disk) LoseNames() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.loseNames = true
+}
+
+// Opener returns the Opener to hand to the code under test. A folder opened with
+// it to be synced goes through the Disk too.
 func (d *Disk) Opener() Opener {
 	return func(path string, flag int, perm os.FileMode) (File, error) {
 		return d.open(path, flag, perm)
@@ -154,6 +171,8 @@ func (d *Disk) open(path string, flag int, perm os.FileMode) (File, error) {
 	if d.crashed {
 		return nil, ErrPowerLost
 	}
+	_, serr := os.Lstat(path)
+	created := errors.Is(serr, os.ErrNotExist)
 	f, err := os.OpenFile(path, flag, perm) //nolint:gosec // path is built from a caller-provided data dir, not untrusted input
 	if err != nil {
 		return nil, err
@@ -163,10 +182,15 @@ func (d *Disk) open(path string, flag int, perm os.FileMode) (File, error) {
 		_ = f.Close()
 		return nil, fmt.Errorf("faultio: stat at open: %w", err)
 	}
+	if fi.IsDir() {
+		df := &diskFile{disk: d, f: f, folder: filepath.Clean(path)}
+		d.handles = append(d.handles, df)
+		return df, nil
+	}
 
 	tf := d.trackedByIdentity(fi)
 	if tf == nil {
-		tf = &trackedFile{info: fi, dir: filepath.Dir(path), path: path, durable: fi.Size()}
+		tf = &trackedFile{info: fi, dir: filepath.Dir(path), path: path, durable: fi.Size(), named: !created}
 		d.tracked = append(d.tracked, tf)
 	} else {
 		// A file the Disk already knows. Its durable mark carries over, because
@@ -177,6 +201,7 @@ func (d *Disk) open(path string, flag int, perm os.FileMode) (File, error) {
 		// identity. With the old mark, a crash would keep bytes of the new
 		// content that nobody synced.
 		tf.durable = min(tf.durable, fi.Size())
+		tf.named = tf.named && !created
 		tf.path, tf.dir = path, filepath.Dir(path)
 	}
 
@@ -275,6 +300,14 @@ func (d *Disk) crashLocked(cut CutPolicy) error {
 	sort.Slice(victims, func(i, j int) bool { return victims[i].path < victims[j].path })
 
 	for _, v := range victims {
+		if d.loseNames && !v.tf.named {
+			if err := os.Remove(v.path); err != nil {
+				return fmt.Errorf("faultio: remove %s at crash: %w", v.path, err)
+			}
+			d.bytesCut += v.size
+			d.cutPaths = append(d.cutPaths, v.path)
+			continue
+		}
 		durable := v.tf.durable
 		if durable > v.size {
 			durable = v.size
@@ -340,9 +373,10 @@ func LoseSuffixAt(rng *rand.Rand) CutPolicy {
 // trackedFile it points at, not here, so two handles on the same file agree
 // about what has crossed the barrier.
 type diskFile struct {
-	disk *Disk
-	f    *os.File
-	tf   *trackedFile
+	disk   *Disk
+	f      *os.File
+	tf     *trackedFile
+	folder string // its path when it is a folder, which has no tf
 }
 
 func (df *diskFile) Write(p []byte) (int, error) {
@@ -387,6 +421,12 @@ func (df *diskFile) Sync() error {
 	}
 	if err := df.disk.barrier(df.f); err != nil {
 		return err
+	}
+	if df.folder != "" {
+		for _, tf := range df.disk.tracked {
+			tf.named = tf.named || tf.dir == df.folder
+		}
+		return nil
 	}
 	fi, err := df.f.Stat()
 	if err != nil {

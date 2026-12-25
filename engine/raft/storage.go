@@ -364,7 +364,7 @@ func (s *Storage) SaveHardState(hs HardState) error {
 	if err := os.Rename(tmp, filepath.Join(s.dir, hardStateFile)); err != nil {
 		return fmt.Errorf("raft: replace hard state: %w", err)
 	}
-	return fsyncDir(s.dir)
+	return fsyncDir(s.open, s.dir)
 }
 
 // SaveSnapshot atomically replaces the durable snapshot (temp, fsync,
@@ -406,7 +406,7 @@ func (s *Storage) SaveSnapshot(snap Snapshot) error {
 	if err := os.Rename(tmp, filepath.Join(s.dir, snapshotFile)); err != nil {
 		return fmt.Errorf("raft: replace snapshot: %w", err)
 	}
-	if err := fsyncDir(s.dir); err != nil {
+	if err := fsyncDir(s.open, s.dir); err != nil {
 		return err
 	}
 	s.snapIndex = snap.Index
@@ -437,7 +437,7 @@ func (s *Storage) CompactThrough(index uint64) error {
 		kept = append(kept, num)
 	}
 	s.segNums = kept
-	return fsyncDir(s.dir)
+	return fsyncDir(s.open, s.dir)
 }
 
 // LastIndex returns the highest durable entry index.
@@ -480,7 +480,7 @@ func (s *Storage) openFreshSegment(num uint64) error {
 	if err != nil {
 		return fmt.Errorf("raft: create segment %d: %w", num, err)
 	}
-	if err := fsyncDir(s.dir); err != nil {
+	if err := fsyncDir(s.open, s.dir); err != nil {
 		_ = f.Close()
 		return err
 	}
@@ -593,9 +593,11 @@ func decodeEntryPayload(payload []byte) (Entry, error) {
 	return e, nil
 }
 
-// fsyncDir makes directory mutations (create, rename, remove) durable.
-func fsyncDir(dir string) error {
-	d, err := os.Open(dir) //nolint:gosec // dir is caller-provided data dir, not untrusted input
+// fsyncDir makes directory mutations (create, rename, remove) durable. The
+// directory is opened like every other file of the engine, so a simulated disk
+// sees it.
+func fsyncDir(open faultio.Opener, dir string) error {
+	d, err := open(dir, os.O_RDONLY, 0)
 	if err != nil {
 		return fmt.Errorf("raft: open dir for fsync: %w", err)
 	}

@@ -37,11 +37,9 @@
 //     SyncFull exists in this package. The two halves are complementary and
 //     neither substitutes for the other: the injector proves the code uses the
 //     barrier, F_FULLFSYNC makes the barrier exist.
-//  3. Directory metadata. Renames, removes and the directory's own fsync are
-//     not intercepted, and the model treats them as durable the instant they
-//     happen, which is optimistic. A missing directory fsync cannot be caught
-//     here. One is known: openActiveSegment, in engine/persist, creates a
-//     segment without syncing its directory.
+//  3. Renames and removes. The model treats them as durable the instant they
+//     happen, which is optimistic. The name of a new file is covered, on a Disk
+//     that was asked for it with LoseNames.
 //  4. Torn sectors, bit rot and partial page writes, which are already the job
 //     of the byte-sabotage tests in engine/persist.
 package faultio

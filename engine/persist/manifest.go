@@ -61,7 +61,7 @@ func writeManifestWith(dir string, m Manifest, open faultio.Opener) error {
 	if err := os.Rename(tmpPath, finalPath); err != nil {
 		return fmt.Errorf("persist: rename manifest into place: %w", err)
 	}
-	return fsyncDir(dir)
+	return fsyncDir(open, dir)
 }
 
 // writeManifestFile writes the manifest bytes to a file and fsyncs it.

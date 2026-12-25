@@ -5,6 +5,7 @@ import (
 
 	"math/rand/v2"
 
+	"naylamp/engine/faultio"
 	"naylamp/engine/vector"
 )
 
@@ -70,7 +71,7 @@ func runPartialCheckpointSeed(t *testing.T, seed uint64, dim int) {
 	}
 	if crashPoint >= 2 {
 		// Step 3: truncate the WAL.
-		if err := truncateWALSegments(dir, watermark); err != nil {
+		if err := truncateWALSegments(dir, watermark, faultio.OSOpener); err != nil {
 			t.Fatalf("seed %d: truncate: %v", seed, err)
 		}
 	}

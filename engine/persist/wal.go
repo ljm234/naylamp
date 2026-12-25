@@ -143,11 +143,17 @@ func openWALWith(dir string, policy FsyncPolicy, segmentBytes int64, open faulti
 }
 
 // openActiveSegment opens the given segment number for appending and sets it as
-// the active segment starting at the given size.
+// the active segment starting at the given size. The segment can be new, so its
+// folder is synced before anything is appended: otherwise a power cut could
+// take the name of the file, and with it records that were acknowledged.
 func (wal *WAL) openActiveSegment(num uint64, size int64) error {
 	f, err := wal.open(segmentPath(wal.dir, num), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return fmt.Errorf("persist: open wal segment: %w", err)
+	}
+	if err := fsyncDir(wal.open, wal.dir); err != nil {
+		_ = f.Close()
+		return err
 	}
 	wal.f = f
 	wal.w = bufio.NewWriter(f)

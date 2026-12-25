@@ -54,7 +54,7 @@ func writeSnapshotWith(dir string, snap hnsw.IndexSnapshot, open faultio.Opener)
 
 	// Fsync the directory so the rename itself is durable (otherwise a crash
 	// could lose the rename even though the file contents are on disk).
-	return fsyncDir(dir)
+	return fsyncDir(open, dir)
 }
 
 // writeSnapshotFile serializes the snapshot to a single file and fsyncs it.
@@ -82,9 +82,10 @@ func writeSnapshotFile(path string, snap hnsw.IndexSnapshot, open faultio.Opener
 
 // fsyncDir opens a directory and fsyncs it, so that metadata operations like a
 // rename are persisted. On most filesystems a rename is not durable until the
-// containing directory is synced.
-func fsyncDir(dir string) error {
-	d, err := os.Open(dir) //nolint:gosec // dir is caller-provided data dir, not untrusted input
+// containing directory is synced. The directory is opened like every other file
+// of the engine, so a simulated disk sees it.
+func fsyncDir(open faultio.Opener, dir string) error {
+	d, err := open(dir, os.O_RDONLY, 0)
 	if err != nil {
 		return fmt.Errorf("persist: open dir for fsync: %w", err)
 	}

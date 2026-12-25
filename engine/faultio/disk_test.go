@@ -641,3 +641,57 @@ func TestDisk_UnlinkedFileIsSkipped(t *testing.T) {
 		}
 	}
 }
+
+// TestDisk_LoseNames creates three files, syncs what is inside them, and syncs the
+// folder after the first two. On a disk that loses names, a crash takes the third
+// one whole, and on any other it keeps it.
+func TestDisk_LoseNames(t *testing.T) {
+	for _, loses := range []bool{true, false} {
+		dir := t.TempDir()
+		d := NewDisk(SyncFsync)
+		if loses {
+			d.LoseNames()
+		}
+		write := func(name string) {
+			f := mustOpen(t, d, filepath.Join(dir, name))
+			mustWrite(t, f, name)
+			if err := f.Sync(); err != nil {
+				t.Fatalf("sync %s: %v", name, err)
+			}
+		}
+		write("before.tmp")
+		if err := os.Rename(filepath.Join(dir, "before.tmp"), filepath.Join(dir, "before")); err != nil {
+			t.Fatalf("rename: %v", err)
+		}
+		write("before2")
+		folder, err := d.Opener()(dir, os.O_RDONLY, 0)
+		if err != nil {
+			t.Fatalf("open the folder: %v", err)
+		}
+		if err := folder.Sync(); err != nil {
+			t.Fatalf("sync the folder: %v", err)
+		}
+		if err := folder.Close(); err != nil {
+			t.Fatalf("close the folder: %v", err)
+		}
+		write("after")
+		if got := d.Writes(); got != 3 {
+			t.Fatalf("%d writes, want 3: the folder counts as none", got)
+		}
+		if err := d.Crash(LoseAllUnsynced()); err != nil {
+			t.Fatalf("crash: %v", err)
+		}
+		for _, name := range []string{"before", "before2"} {
+			if got := readFile(t, filepath.Join(dir, name)); got == "" {
+				t.Fatalf("%s came back empty", name)
+			}
+		}
+		_, err = os.Stat(filepath.Join(dir, "after"))
+		if gone := errors.Is(err, os.ErrNotExist); gone != loses {
+			t.Fatalf("the file whose folder was not synced is gone: %v, want %v", gone, loses)
+		}
+		if named := len(d.CutPaths()) == 1; named != loses {
+			t.Fatalf("CutPaths is %v", d.CutPaths())
+		}
+	}
+}

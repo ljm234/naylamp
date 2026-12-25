@@ -19,8 +19,9 @@ import (
 // reaches production through a drive that ignores a cache flush, or a
 // filesystem mounted without barriers.
 //
-// The model takes a rename as durable at once, so a missing fsync of the
-// directory does not show here.
+// The model takes a rename as durable at once, so the fsync of the directory
+// that has to follow it is not checked here. The one that follows the creation
+// of a segment is.
 
 // TestDropUnsynced_AppendedEntriesSurvivePowerLoss is the positive arm: cut the
 // power in the middle of the write stream and every batch AppendEntries
@@ -98,6 +99,7 @@ func runStoragePowerLoss(t *testing.T, seed uint64) bool {
 
 	dir := t.TempDir()
 	disk := faultio.NewDisk(faultio.SyncFsync)
+	disk.LoseNames() // the segments rotate, and a new one has to stay too
 	s, _, _, _, err := OpenStorageWith(dir, 256, disk.Opener())
 	if err != nil {
 		t.Fatalf("seed %d: open: %v", seed, err)

@@ -39,7 +39,7 @@ func checkpointWith(dir string, snap hnsw.IndexSnapshot, snapshotLSN uint64, ope
 	}
 
 	// Step 3: reclaim space by deleting fully-covered WAL segments.
-	if err := truncateWALSegments(dir, snapshotLSN); err != nil {
+	if err := truncateWALSegments(dir, snapshotLSN, open); err != nil {
 		return fmt.Errorf("persist: checkpoint wal truncation: %w", err)
 	}
 
@@ -50,7 +50,7 @@ func checkpointWith(dir string, snap hnsw.IndexSnapshot, snapshotLSN uint64, ope
 // watermark (fully covered by the snapshot). A segment is only removed if its
 // highest LSN is <= watermark; the active (highest-numbered) segment is never
 // removed, since new appends go there.
-func truncateWALSegments(dir string, watermark uint64) error {
+func truncateWALSegments(dir string, watermark uint64, open faultio.Opener) error {
 	nums, err := listSegments(dir)
 	if err != nil {
 		return err
@@ -76,5 +76,5 @@ func truncateWALSegments(dir string, watermark uint64) error {
 		}
 	}
 
-	return fsyncDir(dir)
+	return fsyncDir(open, dir)
 }

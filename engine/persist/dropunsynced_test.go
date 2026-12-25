@@ -15,14 +15,13 @@ import (
 //
 // Here the crash is a power cut at the IO layer. Every file is cut
 // back into the region past its last fsync, so all that crossed the
-// barrier survives, and what came after it may or may not.
+// barrier survives, and what came after it may or may not. A file whose
+// directory was not synced after it was created is lost whole.
 //
-// The model has two gaps. It takes renames, removes and the fsync of a
-// directory as durable at once, so a missing directory fsync does not show.
-// There is one in this package: openActiveSegment creates a segment without
-// syncing the directory, which raft.openFreshSegment does. And a crash always
-// leaves a prefix of what was written, while a real drive can persist a later
-// page and lose an earlier one.
+// The model has two gaps. It takes renames and removes as durable at once, so
+// the fsync of the directory that has to follow them is not checked. And a
+// crash always leaves a prefix of what was written, while a real drive can
+// persist a later page and lose an earlier one.
 
 // TestDropUnsynced_FsyncedWritesSurvivePowerLoss is the positive arm. Power is
 // cut in the middle of the write stream, so there is genuinely unsynced data on
@@ -116,6 +115,7 @@ func runPowerLossSeed(t *testing.T, seed uint64, dim int, policy FsyncPolicy) bo
 
 	dir := t.TempDir()
 	disk := faultio.NewDisk(faultio.SyncFsync)
+	disk.LoseNames()
 	db, err := openWith(dir, vector.CosineDistance, policy, seed, DefaultCompactionPolicy, disk.Opener())
 	if err != nil {
 		t.Fatalf("seed %d: open: %v", seed, err)
@@ -175,6 +175,39 @@ func runNoFsyncSeed(t *testing.T, seed uint64, dim int) (acked, survived int) {
 		t.Fatalf("seed %d: read wal after crash: %v", seed, rerr)
 	}
 	return acked, len(records)
+}
+
+// TestDropUnsynced_ANewSegmentSurvivesPowerLoss fills several segments of the log
+// and cuts the power. Every record was acknowledged, so all of them have to be
+// there, including the ones in a segment that was created a moment before.
+func TestDropUnsynced_ANewSegmentSurvivesPowerLoss(t *testing.T) {
+	dir := t.TempDir()
+	disk := faultio.NewDisk(faultio.SyncFsync)
+	disk.LoseNames()
+	wal, err := openWALWith(dir, FsyncAlways, 256, disk.Opener())
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	const records = 20
+	for i := uint64(1); i <= records; i++ {
+		if _, err := wal.Append(OpUpsert, vector.Vector{ID: i, Data: []float32{1, 2, 3, 4}}); err != nil {
+			t.Fatalf("append %d: %v", i, err)
+		}
+	}
+	if err := disk.Crash(faultio.LoseAllUnsynced()); err != nil {
+		t.Fatalf("crash: %v", err)
+	}
+	segments, err := listSegments(dir)
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	got, err := ReadAllRecords(dir)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if len(got) != records || len(segments) < 3 {
+		t.Fatalf("%d of %d records and %d segments came back, want all of them in at least 3", len(got), records, len(segments))
+	}
 }
 
 // inFlight names the operation that was in the air when the power went out: the

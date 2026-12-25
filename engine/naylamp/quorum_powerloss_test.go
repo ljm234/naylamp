@@ -174,7 +174,10 @@ func pumpDying(nodes map[cluster.NodeID]*Node, seed [][]byte, budget int) {
 // be inventing a claim.
 func TestQuorumPowerLoss_AcknowledgedWriteSurvives(t *testing.T) {
 	const seed = 1
-	plain := func(d *faultio.Disk) faultio.Opener { return d.Opener() }
+	plain := func(d *faultio.Disk) faultio.Opener {
+		d.LoseNames() // and new files whose folder was not synced
+		return d.Opener()
+	}
 	c := newPowerLossCluster(t, seed, plain)
 
 	const ackedID = uint64(42)
