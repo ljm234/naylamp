@@ -10,10 +10,9 @@ import (
 
 // This file checks the order of the three steps inside checkpointWith: write
 // the snapshot, point the manifest at its watermark, and reclaim the WAL
-// segments the snapshot covers. Recover reads that watermark without checking
-// that the snapshot is there. A manifest published before its snapshot makes
-// recovery skip every record up to the watermark, so every acknowledged write
-// is lost although the WAL is intact.
+// segments the snapshot covers. A crash can leave a manifest that was published
+// before its snapshot without it. The records that it covers may be gone from
+// the WAL by then, so Recover refuses to open such a database.
 //
 // The other tests of the package do not reach that. The ones that inject faults
 // never get to a checkpoint, and the ones that do use the real operating-system

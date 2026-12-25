@@ -39,12 +39,7 @@
 #   7  red C: checkpointWith writes the snapshot after the manifest and the
 #      truncation. The test of the checkpoint turns red
 #
-# Row 7 depends on a second defect, which has no test yet: Recover trusts the
-# mark of the manifest without checking that the snapshot exists. Once that is
-# repaired, the mutation of row 7 no longer loses data and its test stays green.
-# Row 7 will fail then, and that is its notice.
-#
-# Rows 3 and 4 also look for the text of the error, because a shell script
+# Rows 3, 4 and 7 also look for the text of the error, because a shell script
 # cannot ask for the identity of an error of Go. If a message is reworded, they
 # fail; they do not pass by mistake.
 #
@@ -344,11 +339,11 @@ fi
 
 # ---- 7. red C: the order of the three steps of checkpointWith ----
 #
-# The test turns red only while Recover does not check that the snapshot exists,
-# as the start of this file explains.
+# A crash then leaves a manifest without its snapshot, and Recover does not open
+# the database.
 rc=$(corre_en "${CAJON}/ov_c.json" "${CAJON}/rojo_c.txt" "${PAQUETE_CP}" "${SELECTOR_CP}")
 if [ "${rc}" -ne 0 ] && grep -q "^--- FAIL: ${SELECTOR_CP} " "${CAJON}/rojo_c.txt" \
-	&& grep -q "acknowledged writes came back intact after recovery" "${CAJON}/rojo_c.txt"; then
+	&& grep -q "recovery refused to open a directory the engine wrote" "${CAJON}/rojo_c.txt"; then
 	anota_fila OK; echo "7 red(C): OK, with the manifest written before its snapshot, the test of the checkpoint fails"
 else
 	anota_fila FAILING; mal "7 red(C): FAILING, with the manifest written before its snapshot, the test of the checkpoint has to fail"

@@ -8,9 +8,10 @@ import (
 	"os"
 )
 
-// ErrCorruptWAL reports damage in a segment of the log that is not the last one.
-// A segment is synced whole before the next one is created, so a crash cannot
-// leave it, and the records after the damage were acknowledged.
+// ErrCorruptWAL reports a log that lacks records that were acknowledged. Either
+// a segment that is not the last one is damaged, which no crash leaves, since a
+// segment is synced whole before the next one is created, or a record is missing
+// between two others.
 var ErrCorruptWAL = errors.New("persist: corrupt write-ahead log")
 
 // ReadAllRecords reads every valid record across all WAL segments in dir, in

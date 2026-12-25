@@ -1,6 +1,7 @@
 package persist
 
 import (
+	"errors"
 	"fmt"
 
 	"naylamp/engine/hnsw"
@@ -22,6 +23,10 @@ type RecoveredState struct {
 	SnapshotRecords int
 }
 
+// ErrNoSnapshot reports a manifest whose snapshot is not in the data directory.
+// The records it covers may be in no other place.
+var ErrNoSnapshot = errors.New("persist: the snapshot is missing")
+
 // Recover reconstructs engine state from the data directory. It loads the
 // latest snapshot (if any), then replays every WAL record whose LSN is beyond
 // the snapshot's watermark, applying each mutation to a freshly rebuilt store
@@ -29,9 +34,10 @@ type RecoveredState struct {
 //
 // The three inputs on disk combine cleanly: the snapshot provides the bulk of
 // the state at a known LSN, the manifest says how far that snapshot reaches, and
-// the WAL supplies everything appended since. A missing snapshot means replay
-// the whole WAL from the start; a missing WAL and snapshot means an empty
-// database.
+// the WAL supplies everything appended since. With none of the three the
+// database is empty. If the manifest names a snapshot that is not there, or the
+// WAL lacks a record after the watermark, acknowledged writes are missing, and
+// Recover returns ErrNoSnapshot or ErrCorruptWAL instead of a smaller database.
 //
 // metric selects the distance function (must match how the index was built);
 // seed initializes the index's random layer generator for replayed inserts.
@@ -73,6 +79,9 @@ func Recover(dir string, metric vector.MetricFunc, seed uint64) (*RecoveredState
 		return nil, fmt.Errorf("persist: recover read manifest: %w", err)
 	}
 	watermark := manifest.SnapshotLSN
+	if watermark > 0 && !hasSnapshot {
+		return nil, fmt.Errorf("%w: the manifest names one at lsn %d", ErrNoSnapshot, watermark)
+	}
 
 	// Step 3: replay WAL records beyond the watermark, applying each to the
 	// store and index so the final state matches the last durable write.
@@ -84,6 +93,9 @@ func Recover(dir string, metric vector.MetricFunc, seed uint64) (*RecoveredState
 	for _, rec := range records {
 		if rec.LSN <= watermark {
 			continue
+		}
+		if want := watermark + uint64(replayed) + 1; rec.LSN != want { //nolint:gosec // replayed counts up from zero
+			return nil, fmt.Errorf("%w: lsn %d is missing, the log goes on at %d", ErrCorruptWAL, want, rec.LSN)
 		}
 		if aerr := applyRecord(store, idx, rec); aerr != nil {
 			return nil, fmt.Errorf("persist: recover apply lsn %d: %w", rec.LSN, aerr)

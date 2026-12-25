@@ -1,9 +1,11 @@
 package persist
 
 import (
-	"testing"
-
+	"errors"
 	"math/rand/v2"
+	"os"
+	"path/filepath"
+	"testing"
 
 	"naylamp/engine/hnsw"
 	"naylamp/engine/vector"
@@ -256,5 +258,70 @@ func TestCheckpoint_KeepsUncoveredSegments(t *testing.T) {
 	// The removed one must be the first; the first remaining is the second.
 	if segsAfter[0] == segsBefore[0] {
 		t.Fatalf("first segment should have been removed but is still present")
+	}
+}
+
+// TestRecover_SaysWhatIsMissing takes one file out of a database with several
+// segments. Every record in them was acknowledged, so Recover must not return
+// what is left as if it were all of it.
+func TestRecover_SaysWhatIsMissing(t *testing.T) {
+	const records = 40
+	segment := func(num uint64) string { return filepath.Base(segmentPath("", num)) }
+	for _, c := range []struct {
+		name    string
+		covered uint64 // the snapshot holds the records up to this one
+		missing string
+		want    error
+	}{
+		{"nothing", 0, "", nil},
+		{"nothing, after a checkpoint", 20, "", nil},
+		{"the snapshot", 20, snapshotFileName, ErrNoSnapshot},
+		{"the manifest", 20, manifestFileName, ErrCorruptWAL},
+		{"the first segment", 0, segment(1), ErrCorruptWAL},
+		{"another segment", 0, segment(3), ErrCorruptWAL},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			wal, err := openWAL(dir, FsyncAlways, 256)
+			if err != nil {
+				t.Fatalf("open: %v", err)
+			}
+			idx, store := buildTestIndex(t, 0, 4)
+			for i := uint64(1); i <= records; i++ {
+				v := makeVec(i, 4)
+				if _, err := wal.Append(OpUpsert, v); err != nil {
+					t.Fatalf("append %d: %v", i, err)
+				}
+				if i > c.covered {
+					continue
+				}
+				if err := store.Insert(v); err != nil {
+					t.Fatalf("store %d: %v", i, err)
+				}
+				if err := idx.Insert(i); err != nil {
+					t.Fatalf("index %d: %v", i, err)
+				}
+			}
+			if err := wal.Close(); err != nil {
+				t.Fatalf("close: %v", err)
+			}
+			if c.covered > 0 {
+				if err := Checkpoint(dir, idx.Export(), c.covered); err != nil {
+					t.Fatalf("checkpoint: %v", err)
+				}
+			}
+			if c.missing != "" {
+				if err := os.Remove(filepath.Join(dir, c.missing)); err != nil {
+					t.Fatalf("remove: %v", err)
+				}
+			}
+			state, err := Recover(dir, vector.CosineDistance, 1)
+			if !errors.Is(err, c.want) {
+				t.Fatalf("got %v, want %v", err, c.want)
+			}
+			if err == nil && state.Store.Len() != records {
+				t.Fatalf("%d records came back, want %d", state.Store.Len(), records)
+			}
+		})
 	}
 }
