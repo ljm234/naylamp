@@ -3,6 +3,7 @@ package naylamp
 import (
 	"errors"
 	"math"
+	"slices"
 	"sort"
 	"testing"
 
@@ -1251,4 +1252,82 @@ func routeAlone(t *testing.T, write bool, answer func(cluster.NodeID, cluster.Ti
 	}
 	t.Fatal("the operation did not end in 1000 ticks")
 	return RouteResult{}, 0, 0
+}
+
+// TestRouter_AsksTheLastLeaderFirst serves a write and a search from a member that
+// is not the first of its group. The next operation has to go straight to it, on
+// that shard and on no other. When it falls silent and the router moves on, the
+// ones after that start at another member.
+func TestRouter_AsksTheLastLeaderFirst(t *testing.T) {
+	groups := []cluster.Config{
+		{Nodes: []cluster.NodeAddr{{ID: 1}, {ID: 2}, {ID: 3}}},
+		{Nodes: []cluster.NodeAddr{{ID: 4}, {ID: 5}, {ID: 6}}},
+	}
+	leaders := map[cluster.NodeID]cluster.NodeID{1: 3, 2: 3, 3: 3, 4: 5, 5: 5, 6: 5}
+	router, err := NewRouterWithOptions(routerID, cluster.ShardMap{Groups: groups}, RouterOptions{RotateOnTimeout: true})
+	if err != nil {
+		t.Fatalf("new router: %v", err)
+	}
+	// run answers every frame until none is left, and returns who was asked.
+	run := func(write bool, frames [][]byte, err error) (asked []cluster.NodeID) {
+		if err != nil {
+			t.Fatalf("start: %v", err)
+		}
+		for len(frames) > 0 {
+			member, req := decodeReq(t, frames[0])
+			asked = append(asked, member)
+			resp := ClientResponse{ReqID: req, Status: StatusOK}
+			if write {
+				resp.Index = 1
+			}
+			if member != leaders[member] {
+				resp = ClientResponse{ReqID: req, Status: StatusNotLeader, Leader: leaders[member]}
+			}
+			more, err := router.HandleMessage(mustEncodeRespFrom(t, member, resp))
+			if err != nil {
+				t.Fatalf("answer: %v", err)
+			}
+			frames = append(frames[1:], more...)
+		}
+		return asked
+	}
+	upsert := func(id uint64) (bool, [][]byte, error) {
+		_, frames, err := router.Upsert(id, []float32{1, 0, 0})
+		return true, frames, err
+	}
+	search := func() (bool, [][]byte, error) {
+		_, frames, err := router.Search([]float32{1, 0, 0}, 1)
+		return false, frames, err
+	}
+	want := func(what string, got []cluster.NodeID, want ...cluster.NodeID) {
+		t.Helper()
+		if !slices.Equal(got, want) {
+			t.Errorf("%s asked %v, want %v", what, got, want)
+		}
+	}
+	first := uint64(1) // an id of the first shard
+	for router.shards.ShardFor(first) != 0 {
+		first++
+	}
+	want("the first write", run(upsert(first)), 1, 3)
+	want("the second write", run(upsert(first)), 3)
+	want("the first search", run(search()), 3, 4, 5)
+	want("the second search", run(search()), 3, 5)
+
+	// Member 3 falls silent. The operation that finds out asks it twice.
+	if _, _, err := router.Upsert(first, []float32{1, 0, 0}); err != nil {
+		t.Fatalf("upsert: %v", err)
+	}
+	for i := cluster.Tick(1); i <= defaultRotateAfterTimeouts; i++ {
+		if _, err := router.Tick(i * retransmitTimeout); err != nil {
+			t.Fatalf("tick: %v", err)
+		}
+	}
+	for id := range leaders {
+		if id <= 3 {
+			leaders[id] = 2
+		}
+	}
+	want("the write after the silence", run(upsert(first)), 1, 2)
+	want("the one after it", run(upsert(first)), 2)
 }

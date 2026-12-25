@@ -44,6 +44,11 @@ type Router struct {
 	searchOps map[uint64]*searchOp   // op id -> the search operation in flight
 	results   map[uint64]RouteResult // op id -> its terminal (or exhausted) result
 
+	// leaders holds, for each shard, the index of the member that served last. A
+	// new operation asks it first, so only the first one after a change of
+	// leader is sent on.
+	leaders []int
+
 	// Timeout-rotation tuning. The third and the last are inert unless
 	// rotateOnTimeout is set.
 	rotateOnTimeout     bool
@@ -243,6 +248,7 @@ func NewRouterWithOptions(id cluster.NodeID, m cluster.ShardMap, opts RouterOpti
 		ops:                 make(map[uint64]*routeOp),
 		searchOps:           make(map[uint64]*searchOp),
 		results:             make(map[uint64]RouteResult),
+		leaders:             make([]int, m.K()),
 		rotateOnTimeout:     opts.RotateOnTimeout,
 		rotateAfterTimeouts: defaultRotateAfterTimeouts,
 		retransmitTicks:     retransmitTimeout,
@@ -305,7 +311,7 @@ func (r *Router) Search(query []float32, k int) (uint64, [][]byte, error) {
 		remaining: r.shards.K(),
 	}
 	for i := range o.legs {
-		o.legs[i] = searchLeg{shard: i, targetIdx: 0, attemptsLeft: 3 * len(r.shards.Groups[i].Nodes)}
+		o.legs[i] = searchLeg{shard: i, targetIdx: r.leaders[i], attemptsLeft: 3 * len(r.shards.Groups[i].Nodes)}
 	}
 	r.searchOps[opID] = o
 	// The first attempt of every leg goes out in a fixed order, shard 0 to K-1,
@@ -321,10 +327,10 @@ func (r *Router) Search(query []float32, k int) (uint64, [][]byte, error) {
 	return opID, out, nil
 }
 
-// begin registers a write operation and emits its first attempt at target index
-// zero, the deterministic starting point. The retry budget is three attempts for
-// each member of the shard's group. Spread as pace says, they are enough to ride
-// out one election without permitting an infinite loop.
+// begin registers a write operation and emits its first attempt, to the member
+// that served last. The retry budget is three attempts for each member of the
+// shard's group. Spread as pace says, they are enough to ride out one election
+// without permitting an infinite loop.
 func (r *Router) begin(op ClientOp, id uint64, vec []float32) (uint64, [][]byte, error) {
 	shard := r.shards.ShardFor(id)
 	group := r.shards.Groups[shard].Nodes
@@ -335,7 +341,7 @@ func (r *Router) begin(op ClientOp, id uint64, vec []float32) (uint64, [][]byte,
 		vecID:        id,
 		vec:          vec,
 		shard:        shard,
-		targetIdx:    0,
+		targetIdx:    r.leaders[shard],
 		attemptsLeft: 3 * len(group),
 	}
 	r.ops[opID] = o
@@ -551,15 +557,17 @@ func (r *Router) hintSuppressed(rot *rotState, hint cluster.NodeID) bool {
 // threshold it leaves the target in place, so the retransmit re-aims at the same
 // node exactly as it did before rotation existed; at the threshold it abandons the
 // silent target under a bounded cooldown and rotates to the next live member.
-func (r *Router) onTimeout(group []cluster.NodeAddr, targetIdx *int, rot *rotState) {
+func (r *Router) onTimeout(shard int, targetIdx *int, rot *rotState) {
 	rot.timeouts++
 	if rot.timeouts < r.rotateAfterTimeouts {
 		return
 	}
+	group := r.shards.Groups[shard].Nodes
 	rot.timeouts = 0
 	rot.suppressedTarget = group[*targetIdx].ID
 	rot.suppressUntil = r.now + r.suppressCooldown
 	*targetIdx = nextLiveTarget(group, *targetIdx, rot, r.now)
+	r.leaders[shard] = *targetIdx // the operations to come need not wait for the silent one too
 }
 
 // retransmit re-emits one timed-out attempt down the same path a retryable
@@ -574,7 +582,7 @@ func (r *Router) retransmit(ref pendingRef) ([][]byte, error) {
 			return nil, nil
 		}
 		if r.rotateOnTimeout {
-			r.onTimeout(r.shards.Groups[o.shard].Nodes, &o.targetIdx, &o.rot)
+			r.onTimeout(o.shard, &o.targetIdx, &o.rot)
 		}
 		return r.emitAttempt(ref.opID, o)
 	}
@@ -584,7 +592,7 @@ func (r *Router) retransmit(ref pendingRef) ([][]byte, error) {
 	}
 	if r.rotateOnTimeout {
 		lg := &o.legs[ref.leg]
-		r.onTimeout(r.shards.Groups[lg.shard].Nodes, &lg.targetIdx, &lg.rot)
+		r.onTimeout(lg.shard, &lg.targetIdx, &lg.rot)
 	}
 	return r.emitLegAttempt(ref.opID, o, ref.leg)
 }
@@ -664,6 +672,7 @@ func (r *Router) handleWriteResponse(opID uint64, resp ClientResponse) ([][]byte
 			// corruption; it is not the write ack this router awaits.
 			return nil, fmt.Errorf("naylamp: router got a StatusOK write ack with a zero index")
 		}
+		r.leaders[o.shard] = o.targetIdx
 		r.results[opID] = RouteResult{Status: StatusOK, Index: resp.Index}
 		delete(r.ops, opID)
 		return nil, nil
@@ -752,6 +761,7 @@ func (r *Router) handleSearchResponse(opID uint64, leg int, resp ClientResponse)
 			// mirror of the write path's zero-index guard.
 			return nil, fmt.Errorf("naylamp: router got a StatusOK search reply with a nonzero index %d", resp.Index)
 		}
+		r.leaders[lg.shard] = lg.targetIdx
 		lg.result = resp.Neighbors
 		if !lg.done {
 			lg.done = true
