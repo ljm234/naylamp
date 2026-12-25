@@ -7,33 +7,21 @@ import (
 	"naylamp/engine/raft"
 )
 
-// This file documents how a lost read round is recovered.
+// This file loses a read round and checks that it is offered again.
 //
-// raft.RequestRead is the only place that puts a nonzero ReadCtx on an
-// append. The heartbeats of Tick and the repairs of handleAppResp carry zero,
-// and a follower echoes the ReadCtx of the append it answers, so only the
-// answer to that one frame can confirm the round. A write repairs itself,
-// because every later MsgApp offers the entries again. A read round does not:
-// if its frame is lost toward the only follower that can confirm it, the
-// search stays parked on the leader.
-//
-// That is not a loss of correctness, and the client recovers from it. A router
-// that is ticked sends again an attempt that has gone unanswered for
-// retransmitTimeout ticks, as a new request, and the node opens a new round for
-// it. The client of naylampd also repeats the operation on a rotated view every
-// reemitInterval. The test below drops one read round and shows that the search
-// completes within its budget.
-//
-// The server could also put the pending contexts on its heartbeats, so that a
-// lost round would heal in one heartbeat. It would recover sooner and would not
-// be more correct, and it would change the consensus core.
+// A read is confirmed when a majority answers a message that carries its
+// context. The leader puts the context of the newest pending read on every
+// append, heartbeats included, until that happens. So when the first message is
+// lost toward the only follower that can confirm the read, the next heartbeat
+// carries it again, and the search does not have to wait until the client
+// repeats it.
 
 // dropStampedAppendTransport swallows exactly one MsgApp carrying a nonzero
 // ReadCtx toward one destination and forwards everything else untouched. The
 // scenario cuts the other follower off with a partition, so this single drop
 // kills the whole read round. dropped witnesses the kill and stampedAfter
-// witnesses the next round's stamped frame crossing later, so a pass cannot
-// be vacuous. While dropTo is None the decorator is passive, which keeps the
+// witnesses a later append with a context crossing, so a pass cannot be
+// vacuous. While dropTo is None the decorator is passive, which keeps the
 // election and the seeding write on an undisturbed path.
 type dropStampedAppendTransport struct {
 	inner cluster.Transport
@@ -54,7 +42,7 @@ func (p *dropStampedAppendTransport) Send(to cluster.NodeID, data []byte) error 
 			if m, merr := raft.DecodeMsgEnvelope(env); merr == nil && m.Kind == raft.MsgApp && m.ReadCtx != 0 {
 				if p.dropped == 0 {
 					p.dropped++
-					return nil // the round's one stamped frame dies here
+					return nil // the first message of the round dies here
 				}
 				p.stampedAfter++
 			}
@@ -72,8 +60,7 @@ const readRoundSeedID uint64 = 7
 
 // readRoundLostOutcome is one scenario run's observable result, compared
 // across the double replay. rounds is how many poll rounds the search took,
-// which the judging test uses to prove the completion waited for the
-// client-layer re-emission window.
+// which says whether it was the leader or the client that tried again.
 type readRoundLostOutcome struct {
 	leader        cluster.NodeID
 	healthy       cluster.NodeID
@@ -165,8 +152,8 @@ func runReadRoundLostScenario(t *testing.T) readRoundLostOutcome {
 	}
 
 	// advance is the SilentTarget round: every node ticks, the fabric moves,
-	// and the router host follows the fabric clock so its retransmit timer,
-	// the recovery under documentation, is live.
+	// and the router host follows the fabric clock, so its retransmit timer is
+	// live too.
 	advance := func() {
 		for _, id := range shard {
 			if terr := hosts[id].Tick(); terr != nil {
@@ -227,11 +214,9 @@ func runReadRoundLostScenario(t *testing.T) readRoundLostOutcome {
 
 	// Outbound only, the same shape as the blocked-sender scenario: the
 	// leader keeps hearing everyone, keeps its write quorum through healthy,
-	// and pre-vote keeps victim from deposing it. The read round's fate now
-	// hinges entirely on the one stamped frame toward healthy. Nothing else
-	// on this edge carries a ReadCtx: the first stamped frame the decorator
-	// sees is our search's round, because RequestRead is the only stamper
-	// and no earlier read exists in the schedule.
+	// and pre-vote keeps victim from deposing it. Only healthy can confirm the
+	// read. The first append with a context that the decorator sees is the one
+	// of our search, because there is no earlier read in the schedule.
 	net.Partition(leader, victim)
 	drops[leader].dropTo = healthy
 
@@ -263,19 +248,11 @@ func runReadRoundLostScenario(t *testing.T) readRoundLostOutcome {
 	return out
 }
 
-// TestClusterDST_ReadRoundLostRecoversByClientResend kills exactly one read
-// round, the stamped append toward the only follower able to confirm it, and
-// requires the client Search to complete anyway through the router's
-// re-emission. The scenario runs twice on one seed, the replay discipline,
-// so the outcome is pinned as deterministic before it is judged. The rounds
-// bound then proves the completion cannot have come from the first read
-// round: the server never retransmits a read round on its own, so nothing
-// can resolve the search before the retransmit window opens, which is the
-// asymmetry under documentation. If the completion assertions here ever
-// fail, the client re-emission does not cover a lost read round and the
-// asymmetry is a live bug, not a documented non-issue: treat that as a new
-// finding, not a flake.
-func TestClusterDST_ReadRoundLostRecoversByClientResend(t *testing.T) {
+// TestClusterDST_ALostReadRoundIsOfferedAgain kills the first message of one read
+// round, toward the only follower able to confirm it, and requires the search to
+// complete before the router repeats it. The scenario runs twice on one seed, so
+// the outcome is known to be deterministic before it is judged.
+func TestClusterDST_ALostReadRoundIsOfferedAgain(t *testing.T) {
 	first := runReadRoundLostScenario(t)
 	second := runReadRoundLostScenario(t)
 
@@ -286,10 +263,10 @@ func TestClusterDST_ReadRoundLostRecoversByClientResend(t *testing.T) {
 		t.Fatalf("the targeted drop swallowed %d stamped appends, want exactly 1: the read round was never lost, so the run proves nothing", first.dropped)
 	}
 	if first.stampedAfter == 0 {
-		t.Fatalf("no later stamped append crossed toward the healthy follower: the client re-emission never raised a fresh read round, outcome %+v", first)
+		t.Fatalf("no later append with a read context went to the healthy follower, outcome %+v", first)
 	}
 	if !first.done || first.status != StatusOK || first.exhausted {
-		t.Fatalf("client Search did not recover from the lost read round: done=%v status=%v exhausted=%v after %d rounds (leader %d); the re-emission was expected to raise a fresh round and complete",
+		t.Fatalf("the search did not recover from the lost read round: done=%v status=%v exhausted=%v after %d rounds (leader %d)",
 			first.done, first.status, first.exhausted, first.rounds, first.leader)
 	}
 	if first.index != 0 {
@@ -299,8 +276,8 @@ func TestClusterDST_ReadRoundLostRecoversByClientResend(t *testing.T) {
 		t.Fatalf("search returned the wrong data: %d neighbors, top id %d, want exactly vector %d seeded on the healthy path",
 			first.neighborCount, first.topNeighborID, readRoundSeedID)
 	}
-	if first.rounds <= int(retransmitTimeout) {
-		t.Fatalf("search completed in %d rounds, inside the first retransmit window of %d ticks: the first read round must have survived, so the drop missed and the scenario never exercised the asymmetry",
+	if first.rounds >= int(retransmitTimeout) {
+		t.Fatalf("the search took %d rounds, and the router repeats an operation after %d: the leader did not offer the read again",
 			first.rounds, retransmitTimeout)
 	}
 }

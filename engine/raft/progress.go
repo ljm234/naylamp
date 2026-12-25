@@ -41,6 +41,9 @@ type progress struct {
 	// it is being sent the snapshot. offset is where its next chunk begins.
 	snapshot bool
 	offset   uint64
+
+	// readAck is the newest read context the follower has answered.
+	readAck uint64
 }
 
 // newProgress is a follower of which nothing is known yet. It is assumed to have
@@ -119,7 +122,7 @@ func (r *Raft) heartbeat(to cluster.NodeID) Message {
 	}
 	return Message{
 		Kind: MsgApp, From: r.id, To: to, Term: r.hs.Term,
-		LogIndex: prev, LogTerm: term, Commit: r.hs.Commit,
+		LogIndex: prev, LogTerm: term, Commit: r.hs.Commit, ReadCtx: r.newestRead(),
 	}
 }
 
@@ -153,7 +156,7 @@ func (r *Raft) sendNext(to cluster.NodeID) Message {
 	p.last = prev + uint64(len(entries))
 	return Message{
 		Kind: MsgApp, From: r.id, To: to, Term: r.hs.Term,
-		LogIndex: prev, LogTerm: term, Entries: entries, Commit: r.hs.Commit,
+		LogIndex: prev, LogTerm: term, Entries: entries, Commit: r.hs.Commit, ReadCtx: r.newestRead(),
 	}
 }
 

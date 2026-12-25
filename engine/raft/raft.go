@@ -9,7 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
-	"sort"
+	"slices"
 
 	"naylamp/engine/cluster"
 )
@@ -127,10 +127,9 @@ type ReadState struct {
 	Index uint64
 }
 
-// pendingRead tracks one read round awaiting its majority.
+// pendingRead is a read whose leadership round has no majority yet.
 type pendingRead struct {
-	index uint64
-	acks  map[cluster.NodeID]bool
+	ctx, index uint64
 }
 
 // Raft is the pure consensus core: a deterministic state machine with no
@@ -214,10 +213,10 @@ type Raft struct {
 	// noopIndex is the index of the no-op this leader appended on taking
 	// office; reads are refused until it commits.
 	noopIndex uint64
-	// readSeq numbers read rounds; pendingReads holds the ones awaiting a
-	// majority and readStates the confirmed ones not yet handed out.
+	// readSeq numbers the reads. pendingReads holds the ones that await a
+	// majority, in order, and readStates the confirmed ones not yet handed out.
 	readSeq      uint64
-	pendingReads map[uint64]*pendingRead
+	pendingReads []pendingRead
 	readStates   []ReadState
 	// followers is what this leader keeps about each of the others. It is nil in
 	// any other role.
@@ -781,7 +780,7 @@ func (r *Raft) becomeLeader() []Message {
 		panic(err)
 	}
 	r.noopIndex = noop.Index
-	r.pendingReads = make(map[uint64]*pendingRead)
+	r.pendingReads = nil
 	r.maybeCommit()
 	return r.replicateAll()
 }
@@ -969,13 +968,14 @@ func (r *Raft) handleAppResp(m Message) []Message {
 	if m.Reached {
 		r.markReached(m.From)
 	}
-	if m.ReadCtx != 0 {
+	p := r.followers[m.From]
+	if m.ReadCtx > p.readAck {
 		// Any answer at this term counts toward the read round, granted or
 		// not: a log mismatch is repair business, while the answer itself
 		// proves the sender still recognizes this leadership.
-		r.confirmRead(m.ReadCtx, m.From)
+		p.readAck = m.ReadCtx
+		r.confirmReads()
 	}
-	p := r.followers[m.From]
 	if m.Granted {
 		if m.LastIndex > p.match {
 			p.match = m.LastIndex
@@ -1010,12 +1010,12 @@ func (r *Raft) handleAppResp(m Message) []Message {
 }
 
 // RequestRead registers a linearizable read. It captures the commit index as
-// the read's index and confirms leadership with an append round carrying the
-// read's context: only answers to messages sent after this registration
-// count, and a majority of them proves no newer leader can have committed
-// writes this node has not seen. The read arrives through Ready.ReadStates;
-// the caller serves it once applied reaches the delivered index. A single
-// node cluster is its own majority and confirms on the spot.
+// the read's index and asks every follower to confirm the leadership. Only
+// answers to messages sent after this registration count, and a majority of
+// them proves no newer leader can have committed writes this node has not
+// seen. The read arrives through Ready.ReadStates; the caller serves it once
+// applied reaches the delivered index. A single node cluster is its own
+// majority and confirms on the spot.
 func (r *Raft) RequestRead() (uint64, Ready, error) {
 	if r.role != RoleLeader {
 		return 0, r.ready(nil), ErrNotLeader
@@ -1024,33 +1024,48 @@ func (r *Raft) RequestRead() (uint64, Ready, error) {
 		return 0, r.ready(nil), ErrNotReady
 	}
 	r.readSeq++
-	seq := r.readSeq
-	if r.cfg.Quorum() == 1 {
-		r.readStates = append(r.readStates, ReadState{Ctx: seq, Index: r.hs.Commit})
-		return seq, r.ready(nil), nil
-	}
-	r.pendingReads[seq] = &pendingRead{index: r.hs.Commit, acks: map[cluster.NodeID]bool{r.id: true}}
+	r.pendingReads = append(r.pendingReads, pendingRead{ctx: r.readSeq, index: r.hs.Commit})
+	r.confirmReads()
 	msgs := make([]Message, 0, len(r.cfg.Nodes)-1)
 	for _, peer := range r.cfg.Peers(r.id) {
-		m := r.heartbeat(peer)
-		m.ReadCtx = seq
-		msgs = append(msgs, m)
+		msgs = append(msgs, r.heartbeat(peer))
 	}
-	return seq, r.ready(msgs), nil
+	return r.readSeq, r.ready(msgs), nil
 }
 
-// confirmRead counts one answer toward a pending read round and delivers the
-// read when a majority has answered.
-func (r *Raft) confirmRead(ctx uint64, from cluster.NodeID) {
-	w, ok := r.pendingReads[ctx]
-	if !ok {
-		return // finished, or dropped by a deposition
+// newestRead returns the context that every MsgApp of a leader carries: that of
+// the newest read that awaits its majority, or zero when none does. An answer to
+// it also counts for the reads before, which were registered earlier. A round
+// whose messages are lost is offered again with the next heartbeat.
+func (r *Raft) newestRead() uint64 {
+	if len(r.pendingReads) == 0 {
+		return 0
 	}
-	w.acks[from] = true
-	if len(w.acks) >= r.cfg.Quorum() {
-		delete(r.pendingReads, ctx)
-		r.readStates = append(r.readStates, ReadState{Ctx: ctx, Index: w.index})
+	return r.pendingReads[len(r.pendingReads)-1].ctx
+}
+
+// confirmReads delivers the pending reads up to the highest context that a
+// majority has answered, the leader included.
+func (r *Raft) confirmReads() {
+	acks := make([]uint64, 0, len(r.cfg.Nodes))
+	acks = append(acks, r.readSeq)
+	for _, peer := range r.cfg.Peers(r.id) {
+		acks = append(acks, r.followers[peer].readAck)
 	}
+	confirmed := majority(acks, r.cfg.Quorum())
+	n := 0
+	for n < len(r.pendingReads) && r.pendingReads[n].ctx <= confirmed {
+		r.readStates = append(r.readStates, ReadState{Ctx: r.pendingReads[n].ctx, Index: r.pendingReads[n].index})
+		n++
+	}
+	r.pendingReads = r.pendingReads[n:]
+}
+
+// majority returns the highest value that at least quorum of the given ones
+// reach. It sorts them in place.
+func majority(values []uint64, quorum int) uint64 {
+	slices.Sort(values)
+	return values[len(values)-quorum]
 }
 
 // maybeCommit advances the commit index to the highest position replicated
@@ -1065,8 +1080,7 @@ func (r *Raft) maybeCommit() {
 	for _, peer := range r.cfg.Peers(r.id) {
 		matches = append(matches, r.followers[peer].match)
 	}
-	sort.Slice(matches, func(i, j int) bool { return matches[i] > matches[j] })
-	n := matches[r.cfg.Quorum()-1]
+	n := majority(matches, r.cfg.Quorum())
 	if n <= r.hs.Commit {
 		return
 	}

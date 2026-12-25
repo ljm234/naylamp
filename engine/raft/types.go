@@ -68,7 +68,7 @@ const (
 //	MsgVoteResp: Term, From, To, Granted
 //	MsgApp:      Term, From, To, LogIndex/LogTerm = entry preceding Entries
 //	             (prevLogIndex/prevLogTerm), Entries, Commit = leader commit,
-//	             ReadCtx = pending read round when nonzero
+//	             ReadCtx = newest read that awaits a majority, or zero
 //	MsgAppResp:  Term, From, To, Granted, LastIndex = last replicated index
 //	             when Granted, the follower's last log index as a catch-up
 //	             hint when rejected, LogIndex = the position it rejected,
