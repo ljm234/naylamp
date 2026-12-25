@@ -80,13 +80,13 @@ const (
 )
 
 var (
-	// ErrCorruptHardState reports an unreadable hard state file. Fatal by
+	// ErrCorruptHardState reports a damaged hard state file. Fatal by
 	// design: defaulting to zero would forget a vote.
 	ErrCorruptHardState = errors.New("raft: corrupt hard state file")
 	// ErrCorruptLog reports damage before the final segment tail, where
 	// torn writes cannot explain it.
 	ErrCorruptLog = errors.New("raft: corrupt entry log")
-	// ErrCorruptSnapshot reports an unreadable snapshot file. Fatal by
+	// ErrCorruptSnapshot reports a damaged snapshot file. Fatal by
 	// design: a snapshot is committed state, and silently dropping it
 	// would resurrect a pre-snapshot world.
 	ErrCorruptSnapshot = errors.New("raft: corrupt snapshot file")
@@ -528,6 +528,9 @@ func readHardState(path string) (HardState, error) {
 	}
 	defer func() { _ = f.Close() }()
 	typ, payload, err := persist.ReadBlock(f)
+	if err != nil && !persist.IsTorn(err) && !errors.Is(err, io.EOF) {
+		return HardState{}, fmt.Errorf("raft: read hard state: %w", err)
+	}
 	if err != nil || typ != persist.BlockRaftHardState || len(payload) != hardStatePayload {
 		return HardState{}, ErrCorruptHardState
 	}
@@ -550,6 +553,9 @@ func loadSnapshot(path string) (*Snapshot, error) {
 	}
 	defer func() { _ = f.Close() }()
 	typ, payload, err := persist.ReadBlock(f)
+	if err != nil && !persist.IsTorn(err) && !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("raft: read snapshot: %w", err)
+	}
 	if err != nil || typ != persist.BlockRaftSnapshot || len(payload) < snapHeader {
 		return nil, ErrCorruptSnapshot
 	}

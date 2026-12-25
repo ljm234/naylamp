@@ -121,7 +121,13 @@ func readBlock(r io.Reader) (BlockType, []byte, error) {
 	if got := binary.LittleEndian.Uint32(header[0:]); got != magic {
 		return 0, nil, fmt.Errorf("%w: got %#x", ErrBadMagic, got)
 	}
-	if got := binary.LittleEndian.Uint16(header[4:]); got != formatVersion {
+	switch got := binary.LittleEndian.Uint16(header[4:]); got {
+	case formatVersion:
+	case 0:
+		// No version is 0. These bytes were never written, which can happen
+		// when a crash cuts a block at the end of a page.
+		return 0, nil, fmt.Errorf("%w: a header with no version", ErrShortBlock)
+	default:
 		return 0, nil, fmt.Errorf("%w: got %d, support %d", ErrUnknownVersion, got, formatVersion)
 	}
 	typ := BlockType(binary.LittleEndian.Uint16(header[6:]))

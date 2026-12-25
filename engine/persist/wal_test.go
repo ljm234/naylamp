@@ -2,6 +2,7 @@ package persist
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"io"
 	"os"
@@ -322,3 +323,88 @@ func TestScanRecords_AFailedReadIsNotATornTail(t *testing.T) {
 }
 
 var errDisk = errors.New("input/output error")
+
+// TestWAL_DamageBeforeTheLastSegment changes a byte of the first of several
+// segments. That segment was synced whole before the next one was created, so no
+// crash leaves it like that, and the records after the damage were acknowledged.
+// Neither reading the log nor opening it may go on without them.
+func TestWAL_DamageBeforeTheLastSegment(t *testing.T) {
+	dir := t.TempDir()
+	wal, err := openWAL(dir, FsyncAlways, 256)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	for i := uint64(1); i <= 20; i++ {
+		if _, err := wal.Append(OpUpsert, makeVec(i, 4)); err != nil {
+			t.Fatalf("append %d: %v", i, err)
+		}
+	}
+	if err := wal.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	if wal.activeNum < 3 {
+		t.Fatalf("the log has %d segments, want at least 3", wal.activeNum)
+	}
+	first := segmentPath(dir, 1)
+	raw, err := os.ReadFile(first) //nolint:gosec // test-controlled path
+	if err != nil {
+		t.Fatalf("read the segment: %v", err)
+	}
+	raw[len(raw)/2] ^= 0xFF
+	if err := os.WriteFile(first, raw, 0o600); err != nil { //nolint:gosec // test-controlled path
+		t.Fatalf("write the segment: %v", err)
+	}
+	if _, err := ReadAllRecords(dir); !errors.Is(err, ErrCorruptWAL) {
+		t.Errorf("reading it gave %v, want ErrCorruptWAL", err)
+	}
+	if _, err := OpenWAL(dir, FsyncAlways); !errors.Is(err, ErrCorruptWAL) {
+		t.Errorf("opening it gave %v, want ErrCorruptWAL", err)
+	}
+}
+
+// TestWAL_AnotherVersionIsNotATornTail puts one more block at the end of a log. A
+// block of a later version was written whole by code that knows it, so the log
+// must not be cut there. A header with version 0 was never written whole, and the
+// log ends before it.
+func TestWAL_AnotherVersionIsNotATornTail(t *testing.T) {
+	var block bytes.Buffer
+	if _, err := writeBlock(&block, BlockWALRecord, []byte("a record of another version")); err != nil {
+		t.Fatalf("write the block: %v", err)
+	}
+	for version, want := range map[uint16]error{formatVersion + 1: ErrUnknownVersion, 0: nil} {
+		dir := t.TempDir()
+		wal, err := OpenWAL(dir, FsyncAlways)
+		if err != nil {
+			t.Fatalf("open: %v", err)
+		}
+		if _, err := wal.Append(OpUpsert, makeVec(1, 4)); err != nil {
+			t.Fatalf("append: %v", err)
+		}
+		if err := wal.Close(); err != nil {
+			t.Fatalf("close: %v", err)
+		}
+		path := segmentPath(dir, 1)
+		whole := fileSize(t, path)
+		raw := bytes.Clone(block.Bytes())
+		binary.LittleEndian.PutUint16(raw[4:], version)
+		if err := appendBytes(path, raw); err != nil {
+			t.Fatalf("append the block: %v", err)
+		}
+		if records, err := ReadAllRecords(dir); len(records) != 1 || !errors.Is(err, want) {
+			t.Errorf("version %d: read %d records and %v, want 1 and %v", version, len(records), err, want)
+		}
+		if version != 0 {
+			whole += int64(len(raw)) // nothing may be cut
+		}
+		wal, err = OpenWAL(dir, FsyncAlways)
+		if !errors.Is(err, want) {
+			t.Errorf("version %d: opening it gave %v, want %v", version, err, want)
+		}
+		if err == nil {
+			_ = wal.Close()
+		}
+		if got := fileSize(t, path); got != whole {
+			t.Errorf("version %d: the segment has %d bytes, want %d", version, got, whole)
+		}
+	}
+}

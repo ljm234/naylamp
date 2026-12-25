@@ -44,9 +44,9 @@ func ReadBlock(r io.Reader) (BlockType, []byte, error) {
 
 // IsTorn reports whether an error of ReadBlock says that the block is cut short
 // or damaged, which is what a crash in the middle of an append leaves at the end
-// of a log. Apart from io.EOF, any other error is a read that failed. It says
-// nothing of what the file holds, so it must neither end a log nor truncate it.
+// of a log. Apart from io.EOF, any other error must neither end a log nor
+// truncate it. A read that failed says nothing of what the file holds, and a
+// block of a version that this code does not know was written whole by another.
 func IsTorn(err error) bool {
-	return errors.Is(err, ErrShortBlock) || errors.Is(err, ErrChecksum) ||
-		errors.Is(err, ErrBadMagic) || errors.Is(err, ErrUnknownVersion)
+	return errors.Is(err, ErrShortBlock) || errors.Is(err, ErrChecksum) || errors.Is(err, ErrBadMagic)
 }

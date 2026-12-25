@@ -201,6 +201,58 @@ func TestReadEntries_AFailedReadIsNotATornTail(t *testing.T) {
 	}
 }
 
+// TestStorage_AnotherVersionIsNotATornTail puts a block of a later version at the
+// end of the log. It was written whole by code that knows it, so the log must not
+// be cut there.
+func TestStorage_AnotherVersionIsNotATornTail(t *testing.T) {
+	dir := t.TempDir()
+	s, _, _, _ := openForTest(t, dir)
+	if err := s.AppendEntries([]Entry{dataEnt(1, 1, "a")}); err != nil {
+		t.Fatalf("append: %v", err)
+	}
+	path := s.segmentPath(s.activeNum)
+	if err := s.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	var block bytes.Buffer
+	if _, err := persist.WriteBlock(&block, persist.BlockRaftEntry, encodeEntryPayload(dataEnt(2, 1, "b"))); err != nil {
+		t.Fatalf("write the block: %v", err)
+	}
+	// The version is after the four bytes of the magic number.
+	later := block.Bytes()
+	later[4]++
+	raw, err := os.ReadFile(path) //nolint:gosec // test-controlled path
+	if err != nil {
+		t.Fatalf("read the segment: %v", err)
+	}
+	raw = append(raw, later...)
+	if err := os.WriteFile(path, raw, 0o600); err != nil { //nolint:gosec // test-controlled path
+		t.Fatalf("write the segment: %v", err)
+	}
+	if _, _, _, _, err := OpenStorage(dir, 256); !errors.Is(err, persist.ErrUnknownVersion) {
+		t.Fatalf("opening it gave %v, want ErrUnknownVersion", err)
+	}
+	if after, err := os.ReadFile(path); err != nil || !bytes.Equal(after, raw) { //nolint:gosec // test-controlled path
+		t.Fatalf("the segment was changed: %d bytes, %v, want %d", len(after), err, len(raw))
+	}
+}
+
+// TestStorage_AFailedReadIsNotCorruption puts a folder in the place of each of the
+// two files that a node reads first. It opens and cannot be read, as on a disk
+// that fails. The error has to be the one of the read: calling the file corrupt
+// invites an operator to delete the vote of the node.
+func TestStorage_AFailedReadIsNotCorruption(t *testing.T) {
+	for name, corrupt := range map[string]error{hardStateFile: ErrCorruptHardState, snapshotFile: ErrCorruptSnapshot} {
+		dir := t.TempDir()
+		if err := os.Mkdir(filepath.Join(dir, name), 0o700); err != nil {
+			t.Fatalf("make the folder: %v", err)
+		}
+		if _, _, _, _, err := OpenStorage(dir, 256); err == nil || errors.Is(err, corrupt) {
+			t.Errorf("%s: got %v, want the error of the read", name, err)
+		}
+	}
+}
+
 func TestStorage_CorruptionBeforeFinalSegmentIsFatal(t *testing.T) {
 	dir := t.TempDir()
 	s, _, _, _ := openForTest(t, dir)

@@ -120,6 +120,14 @@ func openWALWith(dir string, policy FsyncPolicy, segmentBytes int64, open faulti
 		}
 		if num == activeN {
 			activeValidEnd = validEnd
+			continue
+		}
+		info, serr := os.Stat(segmentPath(dir, num))
+		if serr != nil {
+			return nil, fmt.Errorf("persist: stat segment: %w", serr)
+		}
+		if info.Size() > validEnd {
+			return nil, fmt.Errorf("%w: segment %d is damaged at offset %d and it is not the last", ErrCorruptWAL, num, validEnd)
 		}
 	}
 

@@ -8,17 +8,21 @@ import (
 	"os"
 )
 
+// ErrCorruptWAL reports damage in a segment of the log that is not the last one.
+// A segment is synced whole before the next one is created, so a crash cannot
+// leave it, and the records after the damage were acknowledged.
+var ErrCorruptWAL = errors.New("persist: corrupt write-ahead log")
+
 // ReadAllRecords reads every valid record across all WAL segments in dir, in
 // order, and returns them. It is the read side of the log, used by recovery to
 // replay mutations after a restart.
 //
 // Segments are read in ascending order. A clean end of a segment continues to
-// the next. A torn, corrupt, or unrecognizable record (the signature of a crash
-// mid-append, which can leave truncated bytes, a bad checksum, or arbitrary
-// garbage on the tail) stops the read at the last valid record and returns
-// everything before it. Because records are contiguous and append-only, the
-// first unreadable block means the durable log ends there. No segments returns
-// no records (a fresh database).
+// the next. In the last one, a torn, corrupt, or unrecognizable record (the
+// signature of a crash mid-append, which can leave truncated bytes, a bad
+// checksum, or arbitrary garbage on the tail) stops the read at the last valid
+// record: the durable log ends there. In any other it is ErrCorruptWAL. No
+// segments returns no records (a fresh database).
 func ReadAllRecords(dir string) ([]WALRecord, error) {
 	nums, err := listSegments(dir)
 	if err != nil {
@@ -29,22 +33,21 @@ func ReadAllRecords(dir string) ([]WALRecord, error) {
 	}
 
 	var records []WALRecord
-	for _, num := range nums {
+	for i, num := range nums {
 		done, rerr := readSegmentInto(&records, segmentPath(dir, num))
 		if rerr != nil {
 			return records, rerr
 		}
-		if done {
-			// A torn or corrupt tail was hit: stop reading further segments.
-			break
+		if done && i < len(nums)-1 {
+			return records, fmt.Errorf("%w: segment %d is damaged and segment %d follows it", ErrCorruptWAL, num, nums[i+1])
 		}
 	}
 	return records, nil
 }
 
 // readSegmentInto appends every valid record from one segment to records. It
-// returns done=true if a torn, corrupt, or unrecognizable tail was hit (replay
-// must stop entirely), or done=false if the segment was read cleanly to its end.
+// returns done=true if it hit a torn, corrupt, or unrecognizable record, or
+// done=false if the segment was read cleanly to its end.
 func readSegmentInto(records *[]WALRecord, path string) (done bool, err error) {
 	f, oerr := os.Open(path) //nolint:gosec // path is built from a caller-provided data dir, not untrusted input
 	if oerr != nil {
