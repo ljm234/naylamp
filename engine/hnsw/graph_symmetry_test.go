@@ -58,8 +58,8 @@ func buildAndReupsert(t *testing.T, n, dim int, seed uint64) (*vector.Store, *In
 // anything if DefaultM grew.
 //
 // dim is 32 because the defect shows more as the dimension grows. At this size
-// the code that had it left 4 nodes pointing at themselves at dim 8, 13 at dim
-// 16, 29 at dim 32 and 33 at dim 64.
+// the code that had it left a few nodes pointing at themselves at dim 8, and
+// more than a third of them at dim 32.
 //
 // Two of the three assertions do the work: that no node points at itself, and
 // that every edge has its reverse. The third, that every id can be reached,
