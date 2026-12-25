@@ -1156,3 +1156,99 @@ func TestRouter_LateAnswerToAnEarlierRouter(t *testing.T) {
 		}
 	}
 }
+
+// TestRouter_WaitsForALeader ticks a router whose group answers every attempt at
+// once, and has the group find a leader after each number of ticks that an
+// election can take. The operation has to be served soon after, and not be given
+// up before. When there is never a leader it ends, with its attempts spread.
+func TestRouter_WaitsForALeader(t *testing.T) {
+	const electionTicks = 10              // the default of raft; an election starts within twice as much
+	const waits = 1 + 2 + 4 + 8 + 10 + 10 // the ticks before each attempt but the first three
+	noLeader := func(cluster.NodeID, cluster.Tick) ClientResponse {
+		return ClientResponse{Status: StatusNotLeader}
+	}
+	for _, write := range []bool{true, false} {
+		res, at, attempts := routeAlone(t, write, noLeader)
+		if !res.Exhausted || res.Status != StatusNotLeader || attempts != 9 || at != waits {
+			t.Errorf("write %v, never a leader: %+v at tick %d after %d attempts, want it given up at tick %d after 9", write, res, at, attempts, waits)
+		}
+		for elected := cluster.Tick(1); elected <= 3*electionTicks; elected++ {
+			for what, before := range map[string]func(cluster.NodeID, cluster.Tick) ClientResponse{
+				"no hint": noLeader,
+				"a lost leader that the others name": func(member cluster.NodeID, _ cluster.Tick) ClientResponse {
+					if member == 2 {
+						return ClientResponse{Status: StatusNotLeader}
+					}
+					return ClientResponse{Status: StatusNotLeader, Leader: 2}
+				},
+				"a leader that is not ready": func(member cluster.NodeID, _ cluster.Tick) ClientResponse {
+					if member == 3 {
+						return ClientResponse{Status: StatusNotReady}
+					}
+					return ClientResponse{Status: StatusNotLeader, Leader: 3}
+				},
+			} {
+				res, at, _ := routeAlone(t, write, func(member cluster.NodeID, now cluster.Tick) ClientResponse {
+					switch {
+					case now < elected:
+						return before(member, now)
+					case member == 3 && write:
+						return ClientResponse{Status: StatusOK, Index: 1}
+					case member == 3:
+						return ClientResponse{Status: StatusOK}
+					}
+					return ClientResponse{Status: StatusNotLeader, Leader: 3}
+				})
+				if res.Exhausted || res.Status != StatusOK || at > elected+electionTicks {
+					t.Errorf("write %v, %s for %d ticks: %+v at tick %d", write, what, elected, res, at)
+				}
+			}
+		}
+	}
+}
+
+// routeAlone runs one write or one search on a router over one group of three
+// members, which answer every attempt at once with what answer says. It returns
+// the result, the tick at which it came, and how many attempts were made.
+func routeAlone(t *testing.T, write bool, answer func(cluster.NodeID, cluster.Tick) ClientResponse) (RouteResult, cluster.Tick, uint64) {
+	t.Helper()
+	router, err := NewRouter(routerID, cluster.ShardMap{Groups: []cluster.Config{{Nodes: []cluster.NodeAddr{{ID: 1}, {ID: 2}, {ID: 3}}}}})
+	if err != nil {
+		t.Fatalf("new router: %v", err)
+	}
+	if _, err := router.Tick(1); err != nil {
+		t.Fatalf("tick: %v", err)
+	}
+	var op uint64
+	var frames [][]byte
+	if write {
+		op, frames, err = router.Upsert(7, []float32{1, 0, 0})
+	} else {
+		op, frames, err = router.Search([]float32{1, 0, 0}, 1)
+	}
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	for now := cluster.Tick(0); now < 1000; now++ {
+		if now > 0 {
+			if frames, err = router.Tick(now + 1); err != nil {
+				t.Fatalf("tick: %v", err)
+			}
+		}
+		for len(frames) > 0 {
+			member, req := decodeReq(t, frames[0])
+			resp := answer(member, now)
+			resp.ReqID = req
+			more, err := router.HandleMessage(mustEncodeRespFrom(t, member, resp))
+			if err != nil {
+				t.Fatalf("answer: %v", err)
+			}
+			frames = append(frames[1:], more...)
+		}
+		if res, ok := router.Result(op); ok {
+			return res, now, router.reqSeq
+		}
+	}
+	t.Fatal("the operation did not end in 1000 ticks")
+	return RouteResult{}, 0, 0
+}

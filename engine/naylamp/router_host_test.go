@@ -198,6 +198,26 @@ func TestRouterHost_ClusterOverRealTCP(t *testing.T) {
 		transports[id].AddPeer(routerID, routerTransport.Addr())
 	}
 
+	// The router needs a clock too. The first member that it asks may not have
+	// heard of the leader yet, and without one it would ask nine times at once
+	// and give up. An error stays in rh.Err, which checkHealth reads.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		ticker := time.NewTicker(5 * time.Millisecond)
+		defer ticker.Stop()
+		for now := cluster.Tick(1); ; now++ {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+				if rh.Tick(now) != nil {
+					return
+				}
+			}
+		}
+	}()
+
 	// (f) A write through the router. Its first target is a follower, so this
 	// one path already proves the NotLeader redirect over real TCP.
 	upOp, err := rh.Upsert(1, []float32{1, 0, 0})

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 
 	"naylamp/engine/cluster"
@@ -17,7 +18,8 @@ import (
 // timers, and reads no wall clock: the caller moves every frame and advances a
 // logical clock through Tick, so an operation terminates by a response, by
 // exhausting its retry budget, or by timing out an unanswered attempt, never by
-// wall time. A Router the caller never ticks behaves as it did before timeouts.
+// wall time. A Router that is never ticked has no clock, so it never times an
+// attempt out and never waits between two of them.
 //
 // Determinism rule: no path that emits a frame ranges a map. A target is chosen
 // by slice index and a redirect hint by linear scan; each HandleMessage
@@ -42,32 +44,60 @@ type Router struct {
 	searchOps map[uint64]*searchOp   // op id -> the search operation in flight
 	results   map[uint64]RouteResult // op id -> its terminal (or exhausted) result
 
-	// Timeout-rotation tuning, all inert unless rotateOnTimeout is
-	// set. When it is off only retransmitTicks is read, and it
-	// defaults to retransmitTimeout.
+	// Timeout-rotation tuning. The third and the last are inert unless
+	// rotateOnTimeout is set.
 	rotateOnTimeout     bool
-	rotateAfterTimeouts int          // consecutive timeouts against a target before abandoning it
 	retransmitTicks     cluster.Tick // unanswered-attempt timeout before a resend or rotation
-	probeTicks          cluster.Tick // paced peer-probe cadence while a mute hint is suppressed
+	rotateAfterTimeouts int          // consecutive timeouts against a target before abandoning it
+	probeTicks          cluster.Tick // the longest wait between two attempts, and the one while a mute hint is suppressed
 	suppressCooldown    cluster.Tick // how long a redirect hint back to an abandoned target is ignored
 }
 
-// rotState is the per-target rotation state a routeOp or a searchLeg carries,
-// used only when rotateOnTimeout is set and otherwise left at its zero value.
-// timeouts counts consecutive retransmit timeouts against the current target; on
-// the rotateAfterTimeouts-th the target is abandoned. suppressedTarget and
-// suppressUntil hold a bounded cooldown during which a redirect hint back to that
-// abandoned target is ignored, so a leader that has gone mute toward this client
-// cannot bounce the operation straight back to itself; the cooldown auto-heals on
-// expiry, so a leader whose egress recovered is reachable again. holdUntil parks
-// the operation between paced peer probes while the hint is suppressed, so a peer
-// is reached every probe cadence without a tight re-emit loop spending the whole
-// retry budget at once.
+// rotState is what a routeOp or a searchLeg remembers of the members it has
+// asked. timeouts counts consecutive retransmit timeouts against the current
+// target; on the rotateAfterTimeouts-th the target is abandoned. suppressedTarget
+// and suppressUntil hold a bounded cooldown during which a redirect hint back to
+// that abandoned target is ignored, so a leader that has gone mute toward this
+// client cannot bounce the operation straight back to itself; the cooldown
+// auto-heals on expiry, so a leader whose egress recovered is reachable again.
+// These three are used only when rotateOnTimeout is set. holdUntil parks the
+// operation until a tick, when its next attempt goes out: a peer is probed at a
+// paced cadence while the hint is suppressed, and an election is waited for,
+// without a tight re-emit loop spending the whole retry budget at once.
 type rotState struct {
 	timeouts         int
 	suppressedTarget cluster.NodeID
 	suppressUntil    cluster.Tick
 	holdUntil        cluster.Tick
+	pace             pace
+}
+
+// pace spreads the attempts of an operation over the ticks that an election
+// takes. A member that knows no leader answers in microseconds, so an operation
+// that asked again at once would spend its whole budget before there is one. It
+// asks each member once, and after that it waits before each attempt, longer
+// every time. Only a hint that names a new leader is followed at once. Until
+// their own timeout the followers of a lost leader go on naming it.
+type pace struct {
+	asked []int // the members that sent the operation on since the last wait
+	named int   // the member that the last hint named, counted from one
+	wait  cluster.Tick
+}
+
+// next reports how long to wait before asking a member, after another one, or
+// the same, sent the operation on. Zero is not at all.
+func (p *pace) next(from, to int, hinted bool, longest cluster.Tick) cluster.Tick {
+	news := hinted && p.named != to+1
+	if hinted {
+		p.named = to + 1
+	}
+	p.asked = append(p.asked, from)
+	if !slices.Contains(p.asked, to) && (news || p.wait == 0) {
+		return 0
+	}
+	p.asked = p.asked[:0]
+	p.wait = min(max(1, 2*p.wait), longest)
+	return p.wait
 }
 
 // pendingRef correlates a response to the attempt that provoked it, by attempt
@@ -161,8 +191,9 @@ type RouterOptions struct {
 	RetransmitTicks cluster.Tick
 	// ProbeTicks is the cadence at which a parked operation probes a peer while a
 	// mute leader's hint is suppressed, kept near one election window so a peer is
-	// reached every window without burning the retry budget in a tight loop. Zero
-	// uses defaultProbeTicks.
+	// reached every window without burning the retry budget in a tight loop. It is
+	// also the longest wait between two attempts while a group has no leader.
+	// Zero uses defaultProbeTicks.
 	ProbeTicks cluster.Tick
 	// SuppressCooldown is how long a redirect hint back to an abandoned target is
 	// ignored. It is bounded and auto-healing: once it elapses the target is
@@ -291,9 +322,9 @@ func (r *Router) Search(query []float32, k int) (uint64, [][]byte, error) {
 }
 
 // begin registers a write operation and emits its first attempt at target index
-// zero, the deterministic starting point. The retry budget is three full passes
-// over the shard's group: enough to ride out the churn of one election without
-// permitting an infinite loop.
+// zero, the deterministic starting point. The retry budget is three attempts for
+// each member of the shard's group. Spread as pace says, they are enough to ride
+// out one election without permitting an infinite loop.
 func (r *Router) begin(op ClientOp, id uint64, vec []float32) (uint64, [][]byte, error) {
 	shard := r.shards.ShardFor(id)
 	group := r.shards.Groups[shard].Nodes
@@ -420,25 +451,21 @@ func (r *Router) Tick(now cluster.Tick) ([][]byte, error) {
 		out = append(out, frames...)
 	}
 
-	// Then, probe the parked operations whose hold has elapsed, so a peer keeps
-	// being reached while the hint of a mute leader is suppressed. Without
-	// rotation this does nothing, and a tick with nothing due emits nothing.
-	if r.rotateOnTimeout {
-		frames, err := r.probeHeld(now)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, frames...)
+	// Then, send the next attempt of the parked operations whose hold has
+	// elapsed. A tick with nothing due emits nothing.
+	frames, err := r.releaseHeld(now)
+	if err != nil {
+		return nil, err
 	}
-	return out, nil
+	return append(out, frames...), nil
 }
 
-// probeHeld re-probes every parked operation whose hold has elapsed, one paced
-// peer probe each, so a peer keeps being reached while a mute leader's hint is
-// suppressed. Writes are gathered and emitted in op-id order and search legs in
-// (op-id, leg) order, so no emitting path ranges a map for its order and a seeded
-// run replays the probes identically.
-func (r *Router) probeHeld(now cluster.Tick) ([][]byte, error) {
+// releaseHeld sends the next attempt of every parked operation whose hold has
+// elapsed, to the member that was chosen when it was parked. Writes are gathered
+// and emitted in op-id order and search legs in (op-id, leg) order, so no
+// emitting path ranges a map for its order and a seeded run replays the attempts
+// identically.
+func (r *Router) releaseHeld(now cluster.Tick) ([][]byte, error) {
 	var out [][]byte
 
 	var writeIDs []uint64
@@ -451,8 +478,6 @@ func (r *Router) probeHeld(now cluster.Tick) ([][]byte, error) {
 	for _, opID := range writeIDs {
 		o := r.ops[opID]
 		o.rot.holdUntil = 0
-		group := r.shards.Groups[o.shard].Nodes
-		o.targetIdx = nextLiveTarget(group, o.targetIdx, &o.rot, now)
 		frames, err := r.emitAttempt(opID, o)
 		if err != nil {
 			return nil, err
@@ -489,8 +514,6 @@ func (r *Router) probeHeld(now cluster.Tick) ([][]byte, error) {
 		}
 		lg := &o.legs[hl.leg]
 		lg.rot.holdUntil = 0
-		group := r.shards.Groups[lg.shard].Nodes
-		lg.targetIdx = nextLiveTarget(group, lg.targetIdx, &lg.rot, now)
 		frames, err := r.emitLegAttempt(hl.opID, o, hl.leg)
 		if err != nil {
 			return nil, err
@@ -655,6 +678,9 @@ func (r *Router) handleWriteResponse(opID uint64, resp ClientResponse) ([][]byte
 		o.lastRetryable = StatusNotReady
 		// The leader exists but has no commit in its term yet; the same target
 		// just needs another try.
+		if r.hold(&o.rot, o.targetIdx, o.targetIdx, true, o.attemptsLeft) {
+			return nil, nil
+		}
 		return r.emitAttempt(opID, o)
 	default:
 		// DecodeClientResponse already rejects an unknown status, so this is
@@ -663,23 +689,42 @@ func (r *Router) handleWriteResponse(opID uint64, resp ClientResponse) ([][]byte
 	}
 }
 
+// hold parks an operation with attempts left when it is too soon to ask the
+// member at index to, after the one at index from sent it on. Tick sends the
+// attempt when the wait is over.
+func (r *Router) hold(rot *rotState, from, to int, hinted bool, attemptsLeft int) bool {
+	if r.now == 0 || attemptsLeft == 0 {
+		return false
+	}
+	wait := rot.pace.next(from, to, hinted, r.probeTicks)
+	if wait == 0 {
+		return false
+	}
+	rot.holdUntil = r.now + wait
+	return true
+}
+
 // redirectWrite advances one write past a NotLeader. With rotation on, a hint
 // back to a suppressed mute leader is not obeyed: the operation parks and Tick
 // probes a peer at the paced cadence until the cooldown heals or the hint points
 // elsewhere. Any usable hint is obeyed, and a hintless answer rotates to the next
 // live member, which reduces to the plain round-robin when nothing is suppressed.
 func (r *Router) redirectWrite(opID uint64, o *routeOp, hint cluster.NodeID) ([][]byte, error) {
-	group := r.shards.Groups[o.shard].Nodes
+	from, group := o.targetIdx, r.shards.Groups[o.shard].Nodes
 	if r.rotateOnTimeout && r.hintSuppressed(&o.rot, hint) {
 		o.rot.holdUntil = r.now + r.probeTicks
+		o.targetIdx = nextLiveTarget(group, from, &o.rot, o.rot.holdUntil)
 		return nil, nil
 	}
-	if pos, found := groupIndex(group, hint); found && hint != cluster.None {
-		o.targetIdx = pos // the hint knows the leader; obey it
-	} else {
+	pos, hinted := groupIndex(group, hint)
+	if !hinted {
 		// No usable hint: zero means the replica knows no leader, and an id
 		// outside the group cannot be obeyed. Probe the next live member.
-		o.targetIdx = nextLiveTarget(group, o.targetIdx, &o.rot, r.now)
+		pos = nextLiveTarget(group, from, &o.rot, r.now)
+	}
+	o.targetIdx = pos
+	if r.hold(&o.rot, from, pos, hinted, o.attemptsLeft) {
+		return nil, nil
 	}
 	return r.emitAttempt(opID, o)
 }
@@ -730,6 +775,9 @@ func (r *Router) handleSearchResponse(opID uint64, leg int, resp ClientResponse)
 		return r.redirectLeg(opID, o, leg, resp.Leader)
 	case StatusNotReady:
 		lg.lastRetryable = StatusNotReady
+		if r.hold(&lg.rot, lg.targetIdx, lg.targetIdx, true, lg.attemptsLeft) {
+			return nil, nil
+		}
 		return r.emitLegAttempt(opID, o, leg)
 	default:
 		return nil, fmt.Errorf("naylamp: router got an unknown status %d", resp.Status)
@@ -742,15 +790,19 @@ func (r *Router) handleSearchResponse(opID uint64, leg int, resp ClientResponse)
 // member.
 func (r *Router) redirectLeg(opID uint64, o *searchOp, leg int, hint cluster.NodeID) ([][]byte, error) {
 	lg := &o.legs[leg]
-	group := r.shards.Groups[lg.shard].Nodes
+	from, group := lg.targetIdx, r.shards.Groups[lg.shard].Nodes
 	if r.rotateOnTimeout && r.hintSuppressed(&lg.rot, hint) {
 		lg.rot.holdUntil = r.now + r.probeTicks
+		lg.targetIdx = nextLiveTarget(group, from, &lg.rot, lg.rot.holdUntil)
 		return nil, nil
 	}
-	if pos, found := groupIndex(group, hint); found && hint != cluster.None {
-		lg.targetIdx = pos // the hint knows the leader; obey it
-	} else {
-		lg.targetIdx = nextLiveTarget(group, lg.targetIdx, &lg.rot, r.now)
+	pos, hinted := groupIndex(group, hint)
+	if !hinted {
+		pos = nextLiveTarget(group, from, &lg.rot, r.now)
+	}
+	lg.targetIdx = pos
+	if r.hold(&lg.rot, from, pos, hinted, lg.attemptsLeft) {
+		return nil, nil
 	}
 	return r.emitLegAttempt(opID, o, leg)
 }
@@ -768,8 +820,8 @@ func (r *Router) Result(opID uint64) (RouteResult, bool) {
 
 // groupIndex returns the position of id in a group and whether it is a member.
 // It is a linear scan, not a map lookup: groups are tiny and the emission path
-// must stay free of map ranges for determinism. The caller guards the reserved
-// zero id itself, so this scan stays a pure membership question.
+// must stay free of map ranges for determinism. The reserved zero id, which is
+// the hint of a replica that knows no leader, is a member of no group.
 func groupIndex(nodes []cluster.NodeAddr, id cluster.NodeID) (int, bool) {
 	for i := range nodes {
 		if nodes[i].ID == id {
