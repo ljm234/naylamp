@@ -1,7 +1,9 @@
 package persist
 
 import (
+	"errors"
 	"math/rand/v2"
+	"os"
 	"testing"
 
 	"naylamp/engine/faultio"
@@ -207,6 +209,47 @@ func TestDropUnsynced_ANewSegmentSurvivesPowerLoss(t *testing.T) {
 	}
 	if len(got) != records || len(segments) < 3 {
 		t.Fatalf("%d of %d records and %d segments came back, want all of them in at least 3", len(got), records, len(segments))
+	}
+}
+
+// oneBadSync is a file whose fsync fails once and then works again, although the
+// bytes of the failed one never reached the disk. Linux behaves like this.
+type oneBadSync struct {
+	faultio.File
+	bad *bool
+}
+
+func (f oneBadSync) Sync() error {
+	if *f.bad {
+		*f.bad = false
+		return errDisk
+	}
+	return f.File.Sync()
+}
+
+// TestDropUnsynced_AFailedSyncEndsTheLog fails one fsync and appends again. If the
+// log took that record, it would acknowledge it on top of bytes that may not be
+// on the disk, and reading the log would stop before it.
+func TestDropUnsynced_AFailedSyncEndsTheLog(t *testing.T) {
+	bad := false
+	wal, err := openWALWith(t.TempDir(), FsyncAlways, defaultSegmentBytes, func(path string, flag int, perm os.FileMode) (faultio.File, error) {
+		f, err := faultio.OSOpener(path, flag, perm)
+		return oneBadSync{f, &bad}, err
+	})
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	if _, err := wal.Append(OpUpsert, makeVec(1, 4)); err != nil {
+		t.Fatalf("append: %v", err)
+	}
+	bad = true
+	for i := uint64(2); i <= 3; i++ {
+		if _, err := wal.Append(OpUpsert, makeVec(i, 4)); !errors.Is(err, errDisk) {
+			t.Fatalf("append %d gave %v, want the error of the disk", i, err)
+		}
+	}
+	if err := wal.Close(); err != nil {
+		t.Fatalf("close: %v", err)
 	}
 }
 

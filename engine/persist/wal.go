@@ -62,6 +62,12 @@ type WAL struct {
 	activeNum  uint64
 	activeSize int64
 	lsn        uint64
+
+	// failed is the first error that an append met, and after it the log takes
+	// no more records. What the segment holds then is not known. In
+	// particular, a system can report a failed fsync once, forget the bytes
+	// that it could not write, and let the next fsync succeed.
+	failed error
 }
 
 // OpenWAL opens (or creates) a segmented WAL in dir using the default segment
@@ -182,11 +188,24 @@ func (wal *WAL) openActiveSegment(num uint64, size int64) error {
 // segment has reached the size threshold, it is rotated first. The record is
 // framed with a CRC, flushed, and (per policy) fsynced before returning, so an
 // acknowledged write is durable. The mutex serializes appends so LSNs stay
-// strictly ordered.
+// strictly ordered. After an error the log refuses every other record until it
+// is opened again.
 func (wal *WAL) Append(op OpType, v vector.Vector) (uint64, error) {
 	wal.mu.Lock()
 	defer wal.mu.Unlock()
+	if wal.failed != nil {
+		return 0, fmt.Errorf("persist: the log takes no records after an error: %w", wal.failed)
+	}
+	lsn, err := wal.append(op, v)
+	if err != nil {
+		wal.failed = err
+		return 0, err
+	}
+	return lsn, nil
+}
 
+// append is Append with the lock held.
+func (wal *WAL) append(op OpType, v vector.Vector) (uint64, error) {
 	// Rotate if the active segment is full.
 	if wal.activeSize >= wal.segmentBytes {
 		if err := wal.rotate(); err != nil {
