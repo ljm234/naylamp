@@ -69,9 +69,11 @@ func (idx *Index) queryDistance(query []float32, queryNorm float32, n *node) flo
 // Distances use the cached norm of each node and the norm of the query, which
 // the caller computes once, via the cosine fast path when available. That keeps
 // the computation of norms out of this hot loop. The visited set and both heaps
-// are pre-sized from ef.
+// are pre-sized from ef, and none of them for more nodes than there are, because
+// ef can come from the k of a client.
 func (idx *Index) searchLayer(query []float32, queryNorm float32, entryPoints []uint64, ef, layer int) []candidate {
-	visited := make(map[uint64]struct{}, ef*8)
+	ef = min(ef, len(idx.nodes))
+	visited := make(map[uint64]struct{}, min(ef*8, len(idx.nodes)))
 
 	candidates := make(minHeap, 0, ef*2)
 	cHeap := &candidates

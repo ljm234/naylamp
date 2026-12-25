@@ -1,7 +1,9 @@
 package hnsw
 
 import (
+	"math"
 	"math/rand/v2"
+	"runtime"
 	"testing"
 
 	"naylamp/engine/vector"
@@ -107,5 +109,21 @@ func TestHNSW_RecallVsBruteForce(t *testing.T) {
 	// measured, which any change would break.
 	if recall < 0.95 {
 		t.Errorf("recall = %.3f, want >= 0.95", recall)
+	}
+}
+
+// TestHNSW_ALargeKTakesNoMemory asks a small index for more neighbors than any
+// memory holds. The k of a search comes from a client.
+func TestHNSW_ALargeKTakesNoMemory(t *testing.T) {
+	_, idx := buildStoreAndIndex(t, []vector.Vector{{ID: 1, Data: []float32{1, 0}}, {ID: 2, Data: []float32{0, 1}}}, 1)
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	got := idx.Search([]float32{1, 0}, math.MaxInt)
+	runtime.ReadMemStats(&after)
+	if len(got) != 2 {
+		t.Errorf("%d neighbors, want 2", len(got))
+	}
+	if took := after.TotalAlloc - before.TotalAlloc; took > 1<<20 {
+		t.Errorf("a search over 2 vectors took %d bytes", took)
 	}
 }
