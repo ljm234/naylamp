@@ -35,6 +35,12 @@ const imageVersion byte = 1
 // with silently wrong state.
 var ErrMalformedImage = errors.New("naylamp: malformed state machine image")
 
+// ErrWrongDimension reports a committed vector, in the log or in a snapshot,
+// that does not have the dimension the node was opened with. The dimension of
+// the node was changed, or it is not the one of the rest of its group. The node
+// stops: distances between vectors of different lengths mean nothing.
+var ErrWrongDimension = errors.New("naylamp: wrong dimension")
+
 // ErrInvalidArgument reports input rejected before any proposal: the state
 // machine was never touched and nothing entered the log. Callers fix their
 // input and retry. A host treats this like the control errors, never as
@@ -851,6 +857,9 @@ func (n *Node) apply(e raft.Entry) error {
 	}
 	switch cmd.Op {
 	case opUpsert:
+		if len(cmd.Vec) != n.dim {
+			return fmt.Errorf("%w: vector %d has %d dimensions and the node was opened with %d", ErrWrongDimension, cmd.ID, len(cmd.Vec), n.dim)
+		}
 		if err := n.store.Insert(vector.Vector{ID: cmd.ID, Data: cmd.Vec}); err != nil {
 			return fmt.Errorf("naylamp: apply upsert %d: %w", cmd.ID, err)
 		}
@@ -1002,7 +1011,7 @@ func decodeImage(b []byte, expectDim int) (*vector.Store, hnsw.IndexSnapshot, er
 			// distances over mismatched vectors, which is undefined math.
 			// Failing hard at the boundary is cheaper than debugging corrupt
 			// distances later.
-			return nil, empty, fmt.Errorf("%w: record dim %d, node requires %d", ErrMalformedImage, dim, expectDim)
+			return nil, empty, fmt.Errorf("%w: vector %d of the snapshot has %d dimensions and the node was opened with %d", ErrWrongDimension, id, dim, expectDim)
 		}
 		rest := len(b) - off
 		if uint64(dim)*4 > uint64(rest) { //nolint:gosec // rest >= 0 by the checks above, so the conversion cannot wrap

@@ -196,6 +196,49 @@ func TestNode_RefusesADimensionThatCannotBeStored(t *testing.T) {
 	}
 }
 
+// TestNode_AnotherDimensionStopsIt writes vectors of three components and opens
+// the node again with two and with four, once with everything in the log and once
+// with a part in a snapshot. It must not open. Neither may a replica that was
+// opened with another dimension go on after the first vector that it receives.
+func TestNode_AnotherDimensionStopsIt(t *testing.T) {
+	for _, compactEvery := range []uint64{0, 2} {
+		dir := t.TempDir()
+		cfg := cluster.Config{Nodes: []cluster.NodeAddr{{ID: 1}}}
+		opts := NodeOptions{CompactEvery: compactEvery}
+		n, err := OpenNode(dir, 1, cfg, 3, testRNG(1), opts)
+		if err != nil {
+			t.Fatalf("open: %v", err)
+		}
+		if !tickToLeader(t, n, 40) {
+			t.Fatalf("no leader")
+		}
+		for id := uint64(1); id <= 5; id++ {
+			if _, _, err := n.Upsert(id, []float32{float32(id), 1, 0}); err != nil {
+				t.Fatalf("upsert %d: %v", id, err)
+			}
+		}
+		if err := n.Close(); err != nil {
+			t.Fatalf("close: %v", err)
+		}
+		for _, dim := range []int{2, 4} {
+			if _, err := OpenNode(dir, 1, cfg, dim, testRNG(1), opts); !errors.Is(err, ErrWrongDimension) {
+				t.Errorf("a snapshot every %d entries, opened with dimension %d: got %v, want ErrWrongDimension", compactEvery, dim, err)
+			}
+		}
+	}
+
+	replica, err := OpenNode(t.TempDir(), 1, cluster.Config{Nodes: []cluster.NodeAddr{{ID: 1}, {ID: 2}}}, 4, testRNG(1), NodeOptions{})
+	if err != nil {
+		t.Fatalf("open the replica: %v", err)
+	}
+	defer func() { _ = replica.Close() }()
+	entry := raft.Entry{Index: 1, Term: 1, Data: encodeUpsert(1, []float32{1, 2, 3})}
+	_, err = replica.HandleMessage(mustEncodeMsg(t, raft.Message{Kind: raft.MsgApp, From: 2, To: 1, Term: 1, Commit: 1, Entries: []raft.Entry{entry}}))
+	if !errors.Is(err, ErrWrongDimension) {
+		t.Errorf("a vector of another dimension reached the replica: got %v, want ErrWrongDimension", err)
+	}
+}
+
 func TestNode_RestartReplaysLog(t *testing.T) {
 	dir := t.TempDir()
 	cfg := cluster.Config{Nodes: []cluster.NodeAddr{{ID: 1}}}
