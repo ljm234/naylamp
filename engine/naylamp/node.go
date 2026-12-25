@@ -319,7 +319,7 @@ func (n *Node) handleClientRequest(env cluster.Envelope) ([][]byte, error) {
 	case ReqDelete:
 		return n.proposeWrite(env.From, req.ReqID, encodeDelete(req.ID))
 	case ReqSearch:
-		if req.K == 0 || len(req.Vec) != n.dim {
+		if req.K == 0 || req.K > MaxNeighbors || n.checkQuery(req.Vec) != nil {
 			return n.respond(env.From, ClientResponse{ReqID: req.ReqID, Status: StatusInvalidArgument})
 		}
 		return n.beginClientSearch(env.From, req.ReqID, req.Vec, int(req.K))
@@ -446,13 +446,25 @@ func (n *Node) Delete(id uint64) (uint64, [][]byte, error) {
 // For a linearizable read, call BeginRead, drive the returned messages,
 // and serve the Search once ReadServable reports true for its context.
 func (n *Node) Search(query []float32, k int) ([]vector.Neighbor, error) {
-	if len(query) != n.dim {
-		return nil, fmt.Errorf("%w: query has dim %d, node requires %d", ErrInvalidArgument, len(query), n.dim)
+	if err := n.checkQuery(query); err != nil {
+		return nil, err
 	}
 	if k <= 0 {
 		return nil, fmt.Errorf("%w: k must be positive, got %d", ErrInvalidArgument, k)
 	}
 	return n.index.Search(query, k), nil
+}
+
+// checkQuery refuses a query that no distance can be measured to: one of
+// another dimension, or with a component that is not a finite number.
+func (n *Node) checkQuery(query []float32) error {
+	if len(query) != n.dim {
+		return fmt.Errorf("%w: query has dim %d, node requires %d", ErrInvalidArgument, len(query), n.dim)
+	}
+	if err := (vector.Vector{Data: query}).Validate(); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidArgument, err)
+	}
+	return nil
 }
 
 // BeginRead registers a linearizable read on the leader and returns its

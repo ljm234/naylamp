@@ -2,6 +2,7 @@ package naylamp
 
 import (
 	"errors"
+	"math"
 	"math/rand/v2"
 	"testing"
 
@@ -974,14 +975,30 @@ func TestNode_ClientRedirectsAndRejects(t *testing.T) {
 		t.Fatalf("wrong-dim upsert not rejected InvalidArgument: %+v", resps)
 	}
 
-	// The leader rejects a k=0 search the same way.
-	out, err = nodes[lead].HandleMessage(mustEncodeReq(t, clientID, lead, ClientRequest{Op: ReqSearch, ReqID: 3, K: 0, Vec: []float32{1, 0, 0}}))
-	if err != nil {
-		t.Fatalf("k=0 handle: %v", err)
-	}
-	resps = clientResponses(t, out, clientID)
-	if len(resps) != 1 || resps[0].Status != StatusInvalidArgument {
-		t.Fatalf("k=0 search not rejected InvalidArgument: %+v", resps)
+	// The leader rejects the same way a search that has no answer, or whose answer
+	// would not fit in a message.
+	nan, inf := float32(math.NaN()), float32(math.Inf(1))
+	for what, req := range map[string]ClientRequest{
+		"k=0":              {K: 0, Vec: []float32{1, 0, 0}},
+		"k over the limit": {K: MaxNeighbors + 1, Vec: []float32{1, 0, 0}},
+		"a short query":    {K: 1, Vec: []float32{1, 0}},
+		"not a number":     {K: 1, Vec: []float32{1, nan, 0}},
+		"infinite":         {K: 1, Vec: []float32{1, 0, inf}},
+	} {
+		req.Op, req.ReqID = ReqSearch, 3
+		out, err = nodes[lead].HandleMessage(mustEncodeReq(t, clientID, lead, req))
+		if err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		resps = clientResponses(t, out, clientID)
+		if len(resps) != 1 || resps[0].Status != StatusInvalidArgument {
+			t.Fatalf("%s: got %+v, want InvalidArgument", what, resps)
+		}
+		if req.K == 1 {
+			if _, serr := nodes[lead].Search(req.Vec, 1); !errors.Is(serr, ErrInvalidArgument) {
+				t.Fatalf("%s, a local search: got %v, want ErrInvalidArgument", what, serr)
+			}
+		}
 	}
 
 	// A client body too short to hold a reqID is dropped: no response, no

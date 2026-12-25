@@ -2,6 +2,7 @@ package naylamp
 
 import (
 	"errors"
+	"math"
 	"testing"
 
 	"naylamp/engine/vector"
@@ -73,6 +74,11 @@ func TestEngine_Errors(t *testing.T) {
 	// Wrong dimensionality on query.
 	if _, err := col.Query([]float32{1, 2}, 1); err == nil {
 		t.Error("Query with wrong dim should fail, got nil")
+	}
+
+	// A component that is not a number.
+	if _, err := col.Query([]float32{1, 2, float32(math.NaN())}, 1); !errors.Is(err, vector.ErrNonFinite) {
+		t.Errorf("Query with a NaN: got %v, want ErrNonFinite", err)
 	}
 
 	// Duplicate collection name.

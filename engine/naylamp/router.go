@@ -3,11 +3,11 @@ package naylamp
 import (
 	"errors"
 	"fmt"
-	"math"
 	"slices"
 	"sort"
 
 	"naylamp/engine/cluster"
+	"naylamp/engine/persist"
 	"naylamp/engine/vector"
 )
 
@@ -277,7 +277,18 @@ func NewRouterWithOptions(id cluster.NodeID, m cluster.ShardMap, opts RouterOpti
 // returns the op id the caller polls Result with, the frames to send, and any
 // error.
 func (r *Router) Upsert(id uint64, vec []float32) (uint64, [][]byte, error) {
+	if err := checkWidth(vec); err != nil {
+		return 0, nil, err
+	}
 	return r.begin(ReqUpsert, id, vec)
+}
+
+// checkWidth refuses a vector that no node accepts and no message can carry.
+func checkWidth(vec []float32) error {
+	if len(vec) > persist.MaxDims {
+		return fmt.Errorf("%w: %d components are over the limit of %d", ErrInvalidArgument, len(vec), persist.MaxDims)
+	}
+	return nil
 }
 
 // Delete routes a removal to its shard and emits the first attempt.
@@ -287,20 +298,19 @@ func (r *Router) Delete(id uint64) (uint64, [][]byte, error) {
 
 // Search fans one query out to every shard, one leg each, and gathers the legs
 // into a global top k once all have answered. It returns the op id to poll
-// Result with, the first attempt of every leg, and any error. k must be
-// positive, the same local API check Node.Search makes; the query's dimension
-// is deliberately not checked here, because the router does not know it, so a
-// replica answers a bad dimension with StatusInvalidArgument, which retires the
-// operation.
+// Result with, the first attempt of every leg, and any error. k must be positive
+// and at most MaxNeighbors, and the query no wider than any vector can be. The
+// router does not know the dimension of the group, so a replica answers any other
+// bad query with StatusInvalidArgument, which retires the operation.
 func (r *Router) Search(query []float32, k int) (uint64, [][]byte, error) {
 	if k <= 0 {
 		return 0, nil, fmt.Errorf("%w: k must be positive, got %d", ErrInvalidArgument, k)
 	}
-	if uint64(k) > math.MaxUint32 {
-		// The wire carries k as a uint32. Rejecting here keeps the bound in
-		// the API, where validation policy lives, instead of letting the
-		// encode narrow a request silently.
-		return 0, nil, fmt.Errorf("%w: k %d exceeds the wire bound", ErrInvalidArgument, k)
+	if k > MaxNeighbors {
+		return 0, nil, fmt.Errorf("%w: k %d is over the limit of %d", ErrInvalidArgument, k, MaxNeighbors)
+	}
+	if err := checkWidth(query); err != nil {
+		return 0, nil, err
 	}
 	r.opSeq++
 	opID := r.opSeq
@@ -400,7 +410,7 @@ func (r *Router) emitLegAttempt(opID uint64, o *searchOp, leg int) ([][]byte, er
 	// reply from another node.
 	r.pending[reqID] = pendingRef{opID: opID, leg: leg, emittedAt: r.now, target: target}
 	lg.attemptsLeft--
-	k := uint32(o.k) //nolint:gosec // the API bounds k to uint32, so the conversion cannot truncate
+	k := uint32(o.k) //nolint:gosec // Search bounds k by MaxNeighbors
 	frame, err := EncodeClientRequest(r.id, target, ClientRequest{Op: ReqSearch, ReqID: reqID, K: k, Vec: o.query})
 	if err != nil {
 		return nil, err

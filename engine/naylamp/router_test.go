@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"naylamp/engine/cluster"
+	"naylamp/engine/persist"
 	"naylamp/engine/vector"
 )
 
@@ -721,14 +722,23 @@ func TestRouter_SearchGuardsAndRetries(t *testing.T) {
 		t.Fatalf("k=0 advanced the op counter from %d to %d", before, router.opSeq)
 	}
 
-	// (d) A k beyond the wire's uint32 width is rejected locally too: the
-	// bound lives in the API, never in a silent narrowing on encode.
-	bigK := int(int64(math.MaxUint32) + 1)
-	if _, _, derr := router.Search([]float32{1, 0, 0}, bigK); !errors.Is(derr, ErrInvalidArgument) {
-		t.Fatalf("oversized k error = %v, want ErrInvalidArgument", derr)
+	// (d) So is what no message can carry: more neighbors than fit in a response,
+	// or a vector wider than any node accepts.
+	wide := make([]float32, persist.MaxDims+1)
+	for what, start := range map[string]func() (uint64, [][]byte, error){
+		"k over the limit": func() (uint64, [][]byte, error) { return router.Search([]float32{1, 0, 0}, MaxNeighbors+1) },
+		"a wide query":     func() (uint64, [][]byte, error) { return router.Search(wide, 1) },
+		"a wide vector":    func() (uint64, [][]byte, error) { return router.Upsert(1, wide) },
+	} {
+		if _, _, derr := start(); !errors.Is(derr, ErrInvalidArgument) {
+			t.Fatalf("%s: got %v, want ErrInvalidArgument", what, derr)
+		}
+		if router.opSeq != before {
+			t.Fatalf("%s advanced the op counter from %d to %d", what, before, router.opSeq)
+		}
 	}
-	if router.opSeq != before {
-		t.Fatalf("oversized k advanced the op counter from %d to %d", before, router.opSeq)
+	if _, _, derr := router.Search(wide[1:], MaxNeighbors); derr != nil {
+		t.Fatalf("the widest query and the most neighbors: %v", derr)
 	}
 }
 

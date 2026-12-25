@@ -106,6 +106,10 @@ const (
 	neighborFixedSize    = 8 + 4
 )
 
+// MaxNeighbors is the most neighbors that a search can ask for: as many as fit in
+// one message.
+const MaxNeighbors = (cluster.MaxMessagePayload - clientRespHeaderSize) / neighborFixedSize
+
 // EncodeClientRequest frames a request into a cluster envelope under
 // ClientKind. Float bits are preserved exactly: the codec is a transport, not
 // a place for numeric policy.

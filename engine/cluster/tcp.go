@@ -92,7 +92,7 @@ type peerOutbox struct {
 // that are stale by construction. Memory: raft keeps one batch of 1MiB at most
 // on its way to each peer, and offers it again no sooner than the peer usually
 // answers, so a full outbox holds 32MiB of it at worst. Only an entry that is
-// larger than a batch goes over that, up to the 16MiB of maxMessagePayload.
+// larger than a batch goes over that, up to the 16MiB of MaxMessagePayload.
 const outboxCapacity = 32
 
 // newPeerOutbox builds an idle outbox; the caller starts its writer.

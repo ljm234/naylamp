@@ -28,9 +28,9 @@ const (
 	// envelopeHeader is From(8) + To(8) + Kind(2) + payload length(4).
 	envelopeHeader = 8 + 8 + 2 + 4
 
-	// maxMessagePayload bounds a single wire message. Large transfers (e.g.
+	// MaxMessagePayload bounds a single wire message. Large transfers (e.g.
 	// snapshot installation) must chunk below this limit.
-	maxMessagePayload = 1 << 24 // 16 MiB
+	MaxMessagePayload = 1 << 24 // 16 MiB
 )
 
 // Errors returned when encoding or decoding a cluster message envelope.
@@ -48,14 +48,14 @@ func EncodeMessage(env Envelope) ([]byte, error) {
 	if env.From == None || env.To == None {
 		return nil, ErrInvalidNode
 	}
-	if len(env.Payload) > maxMessagePayload {
+	if len(env.Payload) > MaxMessagePayload {
 		return nil, fmt.Errorf("%w: %d bytes", ErrPayloadTooLarge, len(env.Payload))
 	}
 	body := make([]byte, envelopeHeader+len(env.Payload))
 	binary.LittleEndian.PutUint64(body[0:8], uint64(env.From))
 	binary.LittleEndian.PutUint64(body[8:16], uint64(env.To))
 	binary.LittleEndian.PutUint16(body[16:18], uint16(env.Kind))
-	binary.LittleEndian.PutUint32(body[18:22], uint32(len(env.Payload))) //nolint:gosec // bounded by maxMessagePayload check above
+	binary.LittleEndian.PutUint32(body[18:22], uint32(len(env.Payload))) //nolint:gosec // bounded by MaxMessagePayload check above
 	copy(body[envelopeHeader:], env.Payload)
 
 	var buf bytes.Buffer
@@ -84,7 +84,7 @@ func DecodeMessage(data []byte) (Envelope, error) {
 		return Envelope{}, ErrTruncatedMessage
 	}
 	payloadLen := binary.LittleEndian.Uint32(body[18:22])
-	if payloadLen > maxMessagePayload {
+	if payloadLen > MaxMessagePayload {
 		return Envelope{}, fmt.Errorf("%w: %d bytes", ErrPayloadTooLarge, payloadLen)
 	}
 	if len(body) != envelopeHeader+int(payloadLen) {

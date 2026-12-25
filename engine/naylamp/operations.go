@@ -39,12 +39,15 @@ func (c *Collection) Upsert(id uint64, data []float32) error {
 //
 // The search runs under the collection's read lock, so queries proceed
 // concurrently with each other and stay atomic against writers: a running
-// Query delays any Upsert or Delete until it returns. The two argument checks
+// Query delays any Upsert or Delete until it returns. The argument checks
 // are outside the lock for the reason given in the comment on Upsert. The price
 // of that atomicity is declared in doc.go.
 func (c *Collection) Query(data []float32, k int) ([]vector.Neighbor, error) {
 	if len(data) != c.dim {
 		return nil, fmt.Errorf("naylamp: query has dim %d, collection requires %d", len(data), c.dim)
+	}
+	if err := (vector.Vector{Data: data}).Validate(); err != nil {
+		return nil, fmt.Errorf("naylamp: query: %w", err)
 	}
 	if k <= 0 {
 		return nil, fmt.Errorf("naylamp: k must be positive, got %d", k)

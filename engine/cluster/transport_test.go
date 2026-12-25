@@ -279,7 +279,7 @@ func TestMessage_CodecRoundTrip(t *testing.T) {
 		t.Fatalf("zero From accepted: %v", eerr)
 	}
 
-	big := make([]byte, maxMessagePayload+1)
+	big := make([]byte, MaxMessagePayload+1)
 	if _, eerr := EncodeMessage(Envelope{From: 1, To: 2, Payload: big}); !errors.Is(eerr, ErrPayloadTooLarge) {
 		t.Fatalf("oversize payload accepted: %v", eerr)
 	}

@@ -155,3 +155,16 @@ func TestClientWire_MalformedFailsLoudly(t *testing.T) {
 		t.Fatalf("response-kind fed to the request decoder: got %v, want ErrWrongClientKind", err)
 	}
 }
+
+// TestClientWire_MaxNeighborsFitInAMessage frames the largest response that a
+// search can have, and one with a neighbor more.
+func TestClientWire_MaxNeighborsFitInAMessage(t *testing.T) {
+	resp := ClientResponse{ReqID: 1, Status: StatusOK, Neighbors: make([]vector.Neighbor, MaxNeighbors)}
+	if _, err := EncodeClientResponse(1, 2, resp); err != nil {
+		t.Errorf("%d neighbors: %v", len(resp.Neighbors), err)
+	}
+	resp.Neighbors = append(resp.Neighbors, vector.Neighbor{})
+	if _, err := EncodeClientResponse(1, 2, resp); !errors.Is(err, cluster.ErrPayloadTooLarge) {
+		t.Errorf("%d neighbors: got %v, want ErrPayloadTooLarge", len(resp.Neighbors), err)
+	}
+}
