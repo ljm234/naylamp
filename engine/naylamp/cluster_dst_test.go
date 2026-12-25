@@ -3,6 +3,7 @@ package naylamp
 import (
 	"math"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"testing"
@@ -43,6 +44,9 @@ type clusterSeedOutcome struct {
 	crashes      int
 	acked        int
 	readsChecked int
+	together     int // writes that were acknowledged while another one was in flight
+	restarted    int // clients that were started again with writes in flight
+	installs     int // snapshots that a leader sent and a follower took
 	stats        cluster.SimStats
 }
 
@@ -94,6 +98,9 @@ func runClusterSeed(t *testing.T, seed uint64) clusterSeedOutcome {
 	for _, id := range allIDs {
 		dirs[id] = t.TempDir() // saved per id so a restart recovers from the same store
 	}
+	// Two seeds of three compact the log, every two or every five entries, so a
+	// follower that was away needs a snapshot of the leader.
+	compactEvery := []uint64{0, 2, 5}[(seed/12)%3]
 	restarts := map[cluster.NodeID]uint64{}
 	hosts := map[cluster.NodeID]*Host{}
 	var rh *RouterHost
@@ -118,7 +125,7 @@ func runClusterSeed(t *testing.T, seed uint64) clusterSeedOutcome {
 		return seed*0x9E3779B97F4A7C15 + uint64(id)*0x100000001B3 + gen
 	}
 	open := func(id cluster.NodeID) {
-		node, err := OpenNode(dirs[id], id, groupCfg[id], 3, testRNG(nodeSeed(id, restarts[id])), NodeOptions{ApplyLater: true})
+		node, err := OpenNode(dirs[id], id, groupCfg[id], 3, testRNG(nodeSeed(id, restarts[id])), NodeOptions{ApplyLater: true, CompactEvery: compactEvery})
 		if err != nil {
 			t.Fatalf("seed %d: open %d: %v", seed, id, err)
 		}
@@ -144,23 +151,31 @@ func runClusterSeed(t *testing.T, seed uint64) clusterSeedOutcome {
 	// produces by the To in the envelope (RouterHost.deliver does exactly this).
 	// Under SimNet the fabric routes by endpoint id, so AddPeer does not apply
 	// and a restarted node is reachable again the instant it re-registers.
-	router, err := NewRouter(routerID, sm)
-	if err != nil {
-		t.Fatalf("seed %d: new router: %v", seed, err)
-	}
-	rh, err = NewRouterHost(router, func(h cluster.Handler) cluster.Transport {
-		tr, terr := net.Endpoint(routerID, h)
-		if terr != nil {
-			t.Fatalf("seed %d: router endpoint: %v", seed, terr)
+	//
+	// The client can be started again with operations in flight. The answers to the
+	// one before reach the new one, because it has the same id, so each begins its
+	// request ids at a number of its own, as the commands do.
+	clients := testRNG(seed ^ 0xC11E47C11E47C11E)
+	openRouter := func() {
+		router, err := NewRouterWithOptions(routerID, sm, RouterOptions{FirstRequest: clients.Uint64()>>1 + 1})
+		if err != nil {
+			t.Fatalf("seed %d: new router: %v", seed, err)
 		}
-		return tr
-	})
-	if err != nil {
-		t.Fatalf("seed %d: router host: %v", seed, err)
+		rh, err = NewRouterHost(router, func(h cluster.Handler) cluster.Transport {
+			tr, terr := net.Endpoint(routerID, h)
+			if terr != nil {
+				t.Fatalf("seed %d: router endpoint: %v", seed, terr)
+			}
+			return tr
+		})
+		if err != nil {
+			t.Fatalf("seed %d: router host: %v", seed, err)
+		}
 	}
+	openRouter()
 
 	// Schedule counters, read back for the coverage gate and the replay.
-	var elections, reelections, partitions, crashes, acked, readsChecked int
+	var elections, reelections, partitions, crashes, acked, readsChecked, together, installs, clientRestarts int
 	lastLeader := [2]cluster.NodeID{cluster.None, cluster.None}
 	// seated[sh] records that shard sh has already had one leader, so the next
 	// change is a re-election rather than the initial seating the init loop
@@ -251,6 +266,7 @@ func runClusterSeed(t *testing.T, seed uint64) clusterSeedOutcome {
 		return partitioned && shardOfNode(partNode) == s
 	}
 	crashNode := func(v cluster.NodeID) {
+		installs += hosts[v].node.installs
 		_ = hosts[v].Close() // Close detaches the endpoint: a crashed node
 		delete(hosts, v)     // vanishes from the fabric and stops ticking
 		downNode = v
@@ -270,6 +286,9 @@ func runClusterSeed(t *testing.T, seed uint64) clusterSeedOutcome {
 	// chaos schedule's fault decisions for a seed exactly as they were, so a seed
 	// exercises the same fault history with the probe on or off.
 	readGen := testRNG(seed ^ 0x5EAD5EAD5EAD5EAD)
+	// others draws how many more writes go out together with one, and to which
+	// ids, from a stream of its own for the same reason.
+	others := testRNG(seed ^ 0x07E425707E425707)
 
 	// First bring both shards to an initial leader, then run the bounded
 	// chaos loop. Each round advances once, then with the higher probability
@@ -299,24 +318,100 @@ func runClusterSeed(t *testing.T, seed uint64) clusterSeedOutcome {
 	const readCheckBudget = 60
 	const readCheckProb = 0.5
 
+	// write is one write of the client. A new attempt sends it again.
+	type write struct {
+		id   uint64
+		send func() (uint64, error)
+	}
+
+	// checkAll is the first thing that a client does after it was started again:
+	// it asks for every vector there is. If it took an answer to the client before
+	// it for its own, some would be missing. The ids being written can be there or
+	// not, and all the others have to be as the oracle says. Like the reads
+	// below, a search that does not complete asserts nothing.
+	checkAll := func(writing []write) {
+		opID, err := rh.Search([]float32{1, 0, 0}, clusterIDRange)
+		if err != nil {
+			t.Fatalf("seed %d: search of the new client: %v", seed, err)
+		}
+		res, done := drivePoll(opID, readCheckBudget)
+		if !done || res.Status != StatusOK || res.Exhausted {
+			return
+		}
+		sure := func(id uint64) bool {
+			return !slices.ContainsFunc(writing, func(w write) bool { return w.id == id })
+		}
+		var got, want []uint64
+		for _, nb := range res.Neighbors {
+			if sure(nb.ID) {
+				got = append(got, nb.ID)
+			}
+		}
+		for id := range oracle {
+			if sure(id) {
+				want = append(want, id)
+			}
+		}
+		slices.Sort(got)
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			t.Fatalf("seed %d: the new client finds the ids %v, want %v", seed, got, want)
+		}
+		readsChecked++
+	}
+
 	// reissueUntilOK drives a write to an OK, with a new operation for each
 	// attempt. That is what a caller of the RouterHost is expected to do,
 	// since nothing is sent again here. It is called only when the target
 	// shard has no fault, and faults do not change during the call, so the
 	// shard keeps its full quorum and the write commits. A new attempt only
 	// makes up for a lost request or a lost ack. It returns true once the
-	// write is known to be committed.
-	reissueUntilOK := func(issue func() (uint64, error)) bool {
-		for attempt := 0; attempt < opReissues; attempt++ {
-			opID, err := issue()
-			if err != nil {
-				t.Fatalf("seed %d: router op: %v", seed, err)
+	// write is known to be committed. With several writes, all of them are in
+	// flight at once, and it returns true when that holds for every one.
+	reissueUntilOK := func(writes ...write) bool {
+		pending := writes
+		for attempt := 0; attempt < opReissues && len(pending) > 0; attempt++ {
+			ops := make([]uint64, len(pending))
+			for i := range pending {
+				opID, err := pending[i].send()
+				if err != nil {
+					t.Fatalf("seed %d: router op: %v", seed, err)
+				}
+				ops[i] = opID
 			}
-			if res, done := drivePoll(opID, opBudget); done && res.Status == StatusOK && !res.Exhausted && res.Index != 0 {
-				return true
+			acks := make([]bool, len(pending))
+			waiting := len(pending)
+			// One attempt in eight does not live to its answers: the client is
+			// started again a few ticks after it sent the writes.
+			dies := opBudget
+			if clients.IntN(8) == 0 {
+				dies = 1 + clients.IntN(8)
 			}
+			for i := 0; i < opBudget && waiting > 0; i++ {
+				advance()
+				for j, opID := range ops {
+					if res, done := rh.Result(opID); done {
+						waiting--
+						acks[j] = res.Status == StatusOK && !res.Exhausted && res.Index != 0
+					}
+				}
+				if i == dies {
+					_ = rh.Close()
+					openRouter()
+					clientRestarts++
+					checkAll(writes)
+					break
+				}
+			}
+			var again []write
+			for i, ok := range acks {
+				if !ok {
+					again = append(again, pending[i])
+				}
+			}
+			pending = again
 		}
-		return false
+		return len(pending) == 0
 	}
 
 	// checkReadYourWrite searches for the vector of id right after a write or a
@@ -376,10 +471,27 @@ func runClusterSeed(t *testing.T, seed uint64) clusterSeedOutcome {
 			if shardImpaired(sm.ShardFor(id)) {
 				return
 			}
-			vec := vecFor(id)
-			if reissueUntilOK(func() (uint64, error) { return rh.Upsert(id, vec) }) {
-				oracle[id] = vec
-				acked++
+			// Up to three more ids are written at the same time, each one once, so
+			// the order in which they commit does not matter.
+			ids := []uint64{id}
+			for i := others.IntN(4); i > 0; i-- {
+				other := uint64(1 + others.IntN(clusterIDRange)) //nolint:gosec // 1+IntN(range) is a small positive int
+				if !slices.Contains(ids, other) && !shardImpaired(sm.ShardFor(other)) {
+					ids = append(ids, other)
+				}
+			}
+			writes := make([]write, len(ids))
+			for i, id := range ids {
+				writes[i] = write{id, func() (uint64, error) { return rh.Upsert(id, vecFor(id)) }}
+			}
+			if reissueUntilOK(writes...) {
+				for _, id := range ids {
+					oracle[id] = vecFor(id)
+				}
+				acked += len(ids)
+				if len(ids) > 1 {
+					together += len(ids)
+				}
 				if readGen.Float64() < readCheckProb {
 					checkReadYourWrite(id, true)
 				}
@@ -389,7 +501,7 @@ func runClusterSeed(t *testing.T, seed uint64) clusterSeedOutcome {
 			if shardImpaired(sm.ShardFor(id)) {
 				return
 			}
-			if reissueUntilOK(func() (uint64, error) { return rh.Delete(id) }) {
+			if reissueUntilOK(write{id, func() (uint64, error) { return rh.Delete(id) }}) {
 				delete(oracle, id)
 				acked++
 				if readGen.Float64() < readCheckProb {
@@ -615,7 +727,13 @@ func runClusterSeed(t *testing.T, seed uint64) clusterSeedOutcome {
 		crashes:      crashes,
 		acked:        acked,
 		readsChecked: readsChecked,
+		together:     together,
+		restarted:    clientRestarts,
+		installs:     installs,
 		stats:        net.Stats(),
+	}
+	for _, id := range allIDs {
+		out.installs += hosts[id].node.installs
 	}
 	for sh := range shardIDs {
 		out.shardHash[sh] = hosts[shardIDs[sh][0]].StateHash()
@@ -650,7 +768,7 @@ func TestClusterDST_Seeded(t *testing.T) {
 	}
 	start, end := 1, seeds
 
-	var elections, reelections, partitions, crashes, acked, readsChecked int
+	var elections, reelections, partitions, crashes, acked, readsChecked, together, installs, restarted int
 	var stats cluster.SimStats
 	for s := start; s <= end; s++ {
 		oc := runClusterSeed(t, uint64(s)) //nolint:gosec // s ranges over positive seed numbers
@@ -660,6 +778,9 @@ func TestClusterDST_Seeded(t *testing.T) {
 		crashes += oc.crashes
 		acked += oc.acked
 		readsChecked += oc.readsChecked
+		together += oc.together
+		installs += oc.installs
+		restarted += oc.restarted
 		stats.Sent += oc.stats.Sent
 		stats.DroppedByFault += oc.stats.DroppedByFault
 		stats.Duplicated += oc.stats.Duplicated
@@ -670,8 +791,8 @@ func TestClusterDST_Seeded(t *testing.T) {
 
 	// The summary prints before the check, so that a run that falls below a
 	// floor still shows every counter.
-	t.Logf("cluster DST: seeds=%d elections=%d reelections=%d partitions=%d crashes=%d acked=%d readsChecked=%d sent=%d dropped=%d dup=%d partitionDrops=%d noReceiver=%d",
-		nseeds, elections, reelections, partitions, crashes, acked, readsChecked,
+	t.Logf("cluster DST: seeds=%d elections=%d reelections=%d partitions=%d crashes=%d acked=%d together=%d readsChecked=%d installs=%d clientRestarts=%d sent=%d dropped=%d dup=%d partitionDrops=%d noReceiver=%d",
+		nseeds, elections, reelections, partitions, crashes, acked, together, readsChecked, installs, restarted,
 		stats.Sent, stats.DroppedByFault, stats.Duplicated, stats.DroppedByPartition, stats.DroppedNoReceiver)
 
 	// The coverage check. A sweep in which the faults did not happen proves
@@ -696,7 +817,10 @@ func TestClusterDST_Seeded(t *testing.T) {
 		{"partitions", partitions, 1, 4},
 		{"crashes", crashes, 1, 2},
 		{"acked writes", acked, 2, 1},
+		{"writes in flight together", together, 1, 1},
 		{"linearizable reads verified", readsChecked, 1, 2},
+		{"snapshots installed", installs, 1, 10},
+		{"clients started again", restarted, 1, 4},
 		{"frames dropped by fault", int(stats.DroppedByFault), 10, 1},        //nolint:gosec // bounded by the frames a bounded seed budget emits
 		{"frames duplicated", int(stats.Duplicated), 10, 1},                  //nolint:gosec // bounded the same way
 		{"frames dropped by partition", int(stats.DroppedByPartition), 2, 1}, //nolint:gosec // bounded the same way
@@ -730,8 +854,8 @@ func TestClusterDST_SeededReplay(t *testing.T) {
 		t.Fatalf("NAYLAMP_CLUSTER_SEED=%q invalid", env)
 	}
 	oc := runClusterSeed(t, uint64(v)) //nolint:gosec // v is a positive seed number, checked above
-	t.Logf("cluster DST replay: seed=%d elections=%d reelections=%d partitions=%d crashes=%d acked=%d readsChecked=%d sent=%d dropped=%d dup=%d partitionDrops=%d noReceiver=%d",
-		v, oc.elections, oc.reelections, oc.partitions, oc.crashes, oc.acked, oc.readsChecked,
+	t.Logf("cluster DST replay: seed=%d elections=%d reelections=%d partitions=%d crashes=%d acked=%d together=%d readsChecked=%d installs=%d clientRestarts=%d sent=%d dropped=%d dup=%d partitionDrops=%d noReceiver=%d",
+		v, oc.elections, oc.reelections, oc.partitions, oc.crashes, oc.acked, oc.together, oc.readsChecked, oc.installs, oc.restarted,
 		oc.stats.Sent, oc.stats.DroppedByFault, oc.stats.Duplicated, oc.stats.DroppedByPartition, oc.stats.DroppedNoReceiver)
 }
 

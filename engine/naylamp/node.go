@@ -139,6 +139,10 @@ type Node struct {
 	// applyLater is NodeOptions.ApplyLater, once the node is open.
 	applyLater bool
 
+	// installs counts the snapshots that a leader sent and that replaced the
+	// state of this node since it opened.
+	installs int
+
 	// droppedKind counts envelopes of a family this node does not serve. It is
 	// zero in a healthy cluster. Another value means that a peer runs a version
 	// that frames something this one does not know, or that someone is probing.
@@ -659,6 +663,7 @@ func (n *Node) processReady(rd raft.Ready) ([][]byte, error) {
 		n.appliedIndex = rd.Snapshot.Index
 		n.appliedTerm = rd.Snapshot.Term
 		n.lastSnapIndex = rd.Snapshot.Index
+		n.installs++
 		// The core installs a snapshot only when it is past everything it has
 		// committed, so the image has what was waiting here.
 		n.unapplied = nil

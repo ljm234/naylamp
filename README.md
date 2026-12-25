@@ -50,8 +50,11 @@ under delay, loss, duplication, partitions, crashes and restarts, and checks tha
   messages for its seed count, so a quiet run cannot pass.
 
 The sweep sends writes only to a shard whose three replicas are up and connected,
-which keeps the oracle exact. Partitions and crashes hit the other shard or fall
-between writes; delay, loss and duplication never stop.
+which keeps the oracle exact, and up to four of them at once. Partitions and
+crashes hit the other shard or fall between writes; delay, loss and duplication
+never stop. Two seeds of three fold the log into snapshots every few entries, so
+a replica that was away takes one from its leader. The client is also started
+again while it waits for answers, and the new one must not take them for its own.
 
 The Raft sweep, `TestRaft_SafetyInvariants_Seeded`, checks four safety properties
 from the Raft paper (election safety, log matching, leader completeness and
