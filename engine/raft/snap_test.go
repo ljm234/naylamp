@@ -180,30 +180,51 @@ func TestSnap_LossAndDuplicationResyncViaOffset(t *testing.T) {
 	}
 }
 
-// TestSnap_StaleChunkAfterInstallIsAckedSemantically: a retransmitted chunk
-// arriving after the follower already installed that snapshot is answered
-// with a semantic ack instead of restarting the finished transfer.
-func TestSnap_StaleChunkAfterInstallIsAckedSemantically(t *testing.T) {
+// TestSnap_ALateSnapshotIsNotInstalled gives a follower a snapshot whose position
+// it has committed already, after installing that snapshot and after going past
+// it with entries. It keeps its state and says how far it is, which ends the
+// transfer on the leader.
+func TestSnap_ALateSnapshotIsNotInstalled(t *testing.T) {
 	leader := makeSnapLeader(t, 41, 4, 3, 10)
 	follower, err := New(2, leader.cfg, testRNG(42), DefaultOptions())
 	if err != nil {
 		t.Fatalf("new follower: %v", err)
 	}
 	pump(t, leader, follower, 200, nil)
-	base := follower.log.baseIndex
-	if base != 3 {
-		t.Fatalf("follower base not at snapshot: %d", base)
+	if follower.log.baseIndex != 3 || follower.applied != 5 {
+		t.Fatalf("the follower is at %d with its base at %d, want 5 and 3", follower.applied, follower.log.baseIndex)
 	}
-	rd := follower.Step(Message{Kind: MsgSnap, From: 1, To: 2, Term: follower.Term(),
-		LogIndex: 3, LogTerm: 1, Offset: 0, Chunk: []byte("stale-echo"), Done: false})
-	if rd.Snapshot != nil {
-		t.Fatalf("stale chunk reinstalled a snapshot")
+	for _, index := range []uint64{3, 4, 5} {
+		rd := follower.Step(Message{Kind: MsgSnap, From: 1, To: 2, Term: follower.Term(),
+			LogIndex: index, LogTerm: 1, Chunk: []byte("late"), Done: true, Commit: 5})
+		if rd.Snapshot != nil || follower.inSnap != nil || follower.applied != 5 {
+			t.Fatalf("a snapshot at %d was taken by a follower that had applied 5: %+v, now at %d", index, rd.Snapshot, follower.applied)
+		}
+		if len(rd.Msgs) != 1 || rd.Msgs[0].Kind != MsgAppResp || !rd.Msgs[0].Granted || rd.Msgs[0].LastIndex != 5 {
+			t.Fatalf("the answer to a snapshot at %d is %+v, want that it has everything up to 5", index, rd.Msgs)
+		}
 	}
-	if len(rd.Msgs) != 1 || !rd.Msgs[0].Granted || rd.Msgs[0].Offset != 10 {
-		t.Fatalf("stale chunk not acked semantically: %+v", rd.Msgs)
+}
+
+// TestSnap_OnlyAnAppendCommitsPastTheSnapshot installs a snapshot on a follower
+// that has entries after it from an older leader. They were never committed,
+// and the commit index that comes with the snapshot does not make them so.
+func TestSnap_OnlyAnAppendCommitsPastTheSnapshot(t *testing.T) {
+	cfg := cluster.Config{Nodes: []cluster.NodeAddr{{ID: 1}, {ID: 2}, {ID: 3}}}
+	f, err := New(2, cfg, testRNG(43), DefaultOptions())
+	if err != nil {
+		t.Fatalf("new: %v", err)
 	}
-	if follower.inSnap != nil {
-		t.Fatalf("stale chunk opened a transfer buffer")
+	f.Step(Message{Kind: MsgApp, From: 3, To: 2, Term: 2, Commit: 3, Entries: []Entry{
+		ent(1, 1), ent(2, 1), ent(3, 1), ent(4, 1), ent(5, 1), dataEnt(6, 2, "old"), dataEnt(7, 2, "old")}})
+	rd := f.Step(Message{Kind: MsgSnap, From: 1, To: 2, Term: 3, LogIndex: 5, LogTerm: 1, Chunk: []byte("image"), Done: true, Commit: 9})
+	if rd.Snapshot == nil || f.hs.Commit != 5 || len(rd.Committed) != 0 {
+		t.Fatalf("after the snapshot at 5: commit %d, committed %+v", f.hs.Commit, rd.Committed)
+	}
+	rd = f.Step(Message{Kind: MsgApp, From: 1, To: 2, Term: 3, LogIndex: 5, LogTerm: 1, Commit: 9,
+		Entries: []Entry{dataEnt(6, 3, "new"), dataEnt(7, 3, "new")}})
+	if f.hs.Commit != 7 || len(rd.Committed) != 2 || string(rd.Committed[0].Data) != "new" || string(rd.Committed[1].Data) != "new" {
+		t.Fatalf("after the append: commit %d, committed %+v", f.hs.Commit, rd.Committed)
 	}
 }
 

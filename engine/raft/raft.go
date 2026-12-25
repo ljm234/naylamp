@@ -872,22 +872,29 @@ func (r *Raft) recognizeLeader(from cluster.NodeID) {
 // buffered length is the expected offset: a chunk landing exactly there is
 // appended and acknowledged, anything else is answered with the expected
 // offset so the sender resyncs, which covers loss, duplication and
-// reordering on an at-most-once transport. A chunk for a snapshot at or
-// below the log's base is history this node already holds, so it is
-// acknowledged semantically instead of restarting a finished transfer. The
-// final chunk installs: the log resets per section 7, applied jumps to the
-// snapshot position because the image is the applied state, commit takes it
-// as a floor, and the image is handed to the runtime exactly once through
-// Ready for durable saving before any message leaves.
+// reordering on an at-most-once transport. The final chunk installs: the log
+// resets per section 7, applied and commit move to the position of the
+// snapshot, because the image is the applied state, and the image is handed to
+// the runtime exactly once through Ready for durable saving before any message
+// leaves.
+//
+// A node that has committed up to the snapshot or beyond has nothing to gain
+// from it, and would go back to an older state if it installed it. Such a
+// snapshot is late. The answer is the one a batch would get, up to the commit
+// index, which every later leader has too, and it ends the transfer.
+//
+// The commit index does not follow the leader's past the snapshot here. The
+// log keeps what it had after that position, and those entries can come from
+// an older leader. Only an append says whether they agree.
 func (r *Raft) handleSnap(m Message) Message {
 	r.recognizeLeader(m.From)
-	resp := Message{Kind: MsgSnapResp, From: r.id, To: m.From, Term: r.hs.Term, LogIndex: m.LogIndex}
-
-	if m.LogIndex <= r.log.baseIndex {
-		resp.Granted = true
-		resp.Offset = m.Offset + uint64(len(m.Chunk))
-		return resp
+	if r.inSnap != nil && r.inSnap.Index <= r.hs.Commit {
+		r.inSnap = nil
 	}
+	if m.LogIndex <= r.hs.Commit {
+		return Message{Kind: MsgAppResp, From: r.id, To: m.From, Term: r.hs.Term, Granted: true, LastIndex: r.hs.Commit}
+	}
+	resp := Message{Kind: MsgSnapResp, From: r.id, To: m.From, Term: r.hs.Term, LogIndex: m.LogIndex}
 	if r.inSnap == nil || r.inSnap.Index != m.LogIndex || r.inSnap.Term != m.LogTerm {
 		r.inSnap = &Snapshot{Index: m.LogIndex, Term: m.LogTerm}
 	}
@@ -907,23 +914,10 @@ func (r *Raft) handleSnap(m Message) Message {
 	r.inSnap = nil
 	r.log.ResetToSnapshot(snap.Index, snap.Term)
 	r.snap = snap
-	if snap.Index > r.applied {
-		r.applied = snap.Index
-	}
-	if snap.Index > r.hs.Commit {
-		r.hs.Commit = snap.Index
-		r.dirty = true
-	}
-	if m.Commit > r.hs.Commit {
-		r.hs.Commit = min(m.Commit, r.log.LastIndex())
-		r.dirty = true
-	}
-	if r.stableTo < snap.Index {
-		r.stableTo = snap.Index
-	}
-	if r.stableTo > r.log.LastIndex() {
-		r.stableTo = r.log.LastIndex()
-	}
+	r.applied = snap.Index
+	r.hs.Commit = snap.Index
+	r.dirty = true
+	r.stableTo = min(max(r.stableTo, snap.Index), r.log.LastIndex())
 	r.pendingSnap = snap
 	return resp
 }
