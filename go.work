@@ -4,13 +4,12 @@ go 1.27.5
 //
 // The toolchain line is the one every build of this tree uses, local and CI
 // alike. In a workspace the go command ignores a module's toolchain line, so a
-// new version starts in this file. setup-go reads it through go-version-file.
+// new version starts in this file, and .github/install.sh then asks for its sums.
 //
 // The go line is the minimum, and it is kept level with the toolchain so that an
 // older one fails and says so. With GOTOOLCHAIN=local and an older go on the
 // path, the command stops with "go.work requires go >= 1.27.5" and does not
-// build against an older standard library. setup-go also falls back to this line
-// when GOTOOLCHAIN is already local.
+// build against an older standard library.
 //
 // The go command checks a toolchain it downloads against the checksum database,
 // sum.golang.org, whatever GONOSUMDB and GOPRIVATE say, and with GOSUMDB=off it

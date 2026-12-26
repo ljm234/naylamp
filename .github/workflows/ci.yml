@@ -6,9 +6,14 @@ on:
     branches: [main]
 permissions:
   contents: read
+
+# Each job says what it found even when another one fails. The tools come from
+# .github/install.sh, which checks the sum of each. The version of Go is the one
+# of go.work, so every job and a local build use the same.
 jobs:
-  build-test-lint:
+  engine:
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: engine
@@ -16,15 +21,9 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-      - name: Set up Go
-        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
-        # go.work names the toolchain of every local build: in a workspace, the
-        # toolchain line of a module is not read. Taking the version from
-        # go.work keeps this job and a local build on the same one. setup-go
-        # also sets GOTOOLCHAIN=local, so no later step switches to another.
-        with:
-          go-version-file: go.work
-          cache: false
+      - name: Go
+        working-directory: .
+        run: ./.github/install.sh go
       - name: Build
         run: go build ./...
       - name: Vet
@@ -46,18 +45,42 @@ jobs:
       # does not end before the timeout.
       - name: Recall floor at n=50000
         run: go test -run '^TestHNSW_RecallLargeScale$' -count=1 -timeout 600s ./hnsw/
+
+  # What reads the source and runs none of it.
+  source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: engine
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Go and the linter
+        working-directory: .
+        run: ./.github/install.sh go golangci-lint
+      - name: Lint
+        run: golangci-lint run ./...
       # Fails on a known vulnerability that the code reaches, in the standard
       # library or in the toolchain. The engine has no other dependencies. The
       # scanner is not pinned to a version, because its database changes and
       # the newest one is wanted.
       - name: Vulnerabilities
+        if: ${{ !cancelled() }}
         run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
-      - name: Lint
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+
+  # The tests of the scripts of gate/ that need no hosts. Every step runs, also
+  # after one that failed.
+  scripts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          version: v2.16.0
-          working-directory: engine
-          skip-cache: true
+          persist-credentials: false
+      - name: Go
+        run: ./.github/install.sh go
       # Tests that `make clean` refuses to delete the artifact of a real run
       # that has no seal, and keeps the ones that have it, with a red row for
       # each part of the recipe. It works on a copy of the Makefile in a
@@ -67,14 +90,14 @@ jobs:
       # gate/redrow-guard-test.sh is not run here. It reads the saved outputs of
       # two runs on real machines, and those are not in the repository.
       - name: Shell guard
-        working-directory: .
+        if: ${{ !cancelled() }}
         run: ./gate/clean-guard-test.sh
       # The message guard tests the three checks a commit message goes through
       # before it is signed: gate/msg-shas.sh, gate/msg-sitio.sh and
       # gate/msg-cifras.sh. It makes the repositories and folders it needs under
       # the system temporary directory, and reads nothing else of the tree.
       - name: Message guard
-        working-directory: .
+        if: ${{ !cancelled() }}
         run: ./gate/msg-guard-test.sh
       # Applies to two tests the mutations they are meant to catch, and
       # fails unless each one turns red. The tests are about the order of
@@ -86,7 +109,7 @@ jobs:
       # Rows 3, 4, 7 and 8 look for the text of an error. Rewording one of those
       # messages turns this step red.
       - name: Order guard
-        working-directory: .
+        if: ${{ !cancelled() }}
         run: ./gate/order-guard-test.sh
       # The TLS margin guard reads files of the tree and mints throwaway
       # certificates with openssl, which every runner has. It powers nothing on,
@@ -96,35 +119,33 @@ jobs:
       # With a number of its own in each one, gate/p2-preflight.sh could refuse
       # certificates that gate/build.sh would keep.
       - name: TLS margin guard
-        working-directory: .
+        if: ${{ !cancelled() }}
         run: ./gate/cert-margen-test.sh
-
       # Tests that gate/p1.sh finishes the seal of its artifact, so that a run
       # killed near the end can be told from a complete one. One of its rows
       # reads the seal of a real run, which is not in the repository. Here that
       # row says so and is not counted.
       - name: Seal completion guard
-        working-directory: .
+        if: ${{ !cancelled() }}
         run: ./gate/sello-test.sh
-
       # Tests the functions of gate/p2.sh that only a run on the hosts uses, one
       # by one, and reaches no host. It writes under gate/out, always removes the
       # artifact it makes, and removes its working folder when every row is
-      # green. The job below runs the script whole.
+      # green. The next job runs the script whole.
       - name: P2 iron path guard
-        working-directory: .
+        if: ${{ !cancelled() }}
         run: ./gate/p2-iron-test.sh
       # Tests gate/common.sh, and what the other gates do when a host answers
       # yes, answers no or does not answer. Its hosts are folders behind a stub
       # of ssh, under gate/out.
       - name: Shared scripts guard
-        working-directory: .
+        if: ${{ !cancelled() }}
         run: ./gate/common_red.sh
       # Tests that the scripts of gate/ read the same on every machine: the
       # patterns of grep, the files they load, and the benches for sh, which it
       # runs again under dash and under bash.
       - name: Portability guard
-        working-directory: .
+        if: ${{ !cancelled() }}
         run: ./gate/entorno-test.sh
 
   # The tests that run gate/p1.sh and gate/p2.sh whole. The two of p2.sh start
@@ -147,10 +168,34 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-      - name: Set up Go
-        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
-        with:
-          go-version-file: go.work
-          cache: false
+      - name: Go
+        run: ./.github/install.sh go
       - name: ${{ matrix.test }}
         run: ./gate/${{ matrix.test }}.sh
+
+  # The gates that cut no power, whole, on three hosts that are network namespaces
+  # of the runner, with the real ssh and the real iptables. The runner is arm64,
+  # which is what the gates build for.
+  #
+  # The last group runs some of them over something broken, and the verdict that
+  # has to see it must fail.
+  three-hosts:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        rows:
+          - omnibus readindex tls
+          - servicehealth checkquorum faithlog
+          - left-rule no-quorum no-round any-peer
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Go
+        run: ./.github/install.sh go
+      - name: What the hosts need
+        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends openssh-server iptables tcpdump netcat-openbsd openssl
+      - name: ${{ matrix.rows }}
+        run: ./gate/lab-test.sh ${{ matrix.rows }}

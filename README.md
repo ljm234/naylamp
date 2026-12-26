@@ -112,7 +112,9 @@ the random vectors, L2 distance for SIFT1M.
 Every push to main and every pull request to it runs `.github/workflows/ci.yml`:
 build, vet, the tests with `-short` under the race detector, the recall floor at
 50,000 vectors, govulncheck, golangci-lint, and the tests of the scripts in
-`gate/`, which [its README](gate/README.md) lists. Once a week,
+`gate/`, which [its README](gate/README.md) lists. In one of them, real nodes run
+on three network namespaces with a firewall each, and lose their leader by a kill
+and by a cut of the network. Once a week,
 `.github/workflows/weekly.yml` runs the tests without `-short`, except two that
 build an index of 1,500,000 vectors, and the cluster and Raft sweeps with many
 more seeds.
