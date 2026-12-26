@@ -18,9 +18,9 @@ if [ ! -r "${GATE_DIR}/cert-margin.sh" ]; then
 	exit 2
 fi
 . "${GATE_DIR}/cert-margin.sh"
-case "${CERT_MARGEN_SEG:-}" in
+case "${CERT_MARGIN_S:-}" in
 	''|*[!0-9]*)
-		echo "gate: CERT_MARGEN_SEG is not a number of seconds: '${CERT_MARGEN_SEG:-}'" >&2
+		echo "gate: CERT_MARGIN_S is not a number of seconds: '${CERT_MARGIN_S:-}'" >&2
 		exit 2
 		;;
 esac
@@ -91,7 +91,7 @@ else
 			missing="${missing} $(basename "${pem}")"
 			continue
 		fi
-		if ! openssl x509 -in "${pem}" -checkend "${CERT_MARGEN_SEG}" -noout >/dev/null 2>&1; then
+		if ! openssl x509 -in "${pem}" -checkend "${CERT_MARGIN_S}" -noout >/dev/null 2>&1; then
 			stale="${pem}"
 			break
 		fi
@@ -101,11 +101,11 @@ else
 		rm -rf "${CERT_DIR}"
 		mint_certs
 	elif [ -n "${stale}" ]; then
-		echo "gate: certificate ${stale} is expired or expires within ${CERT_MARGEN_SEG}s; re-minting the whole set into ${CERT_DIR}"
+		echo "gate: certificate ${stale} is expired or expires within ${CERT_MARGIN_S}s; re-minting the whole set into ${CERT_DIR}"
 		rm -rf "${CERT_DIR}"
 		mint_certs
 	else
-		echo "gate: the CA and one certificate per id (${CERT_IDS}) are present in ${CERT_DIR} and valid for at least ${CERT_MARGEN_SEG}s, keeping them"
+		echo "gate: the CA and one certificate per id (${CERT_IDS}) are present in ${CERT_DIR} and valid for at least ${CERT_MARGIN_S}s, keeping them"
 	fi
 fi
 

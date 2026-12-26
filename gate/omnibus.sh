@@ -960,10 +960,10 @@ phase_faithful() {
 
 	note "OM.faithful: the manifest this run wrote is"
 	cat "${MANIFEST_LOCAL}" || true
-	local nconf nunc
+	local nconf unconfirmed
 	nconf="$(grep -c ' confirmed$' "${MANIFEST_LOCAL}" || true)"
-	nunc="$(grep -c ' uncertain$' "${MANIFEST_LOCAL}" || true)"
-	note "OM.faithful: ${nconf} operations were answered and ${nunc} were not; each of these has an id of its own"
+	unconfirmed="$(grep -c ' uncertain$' "${MANIFEST_LOCAL}" || true)"
+	note "OM.faithful: ${nconf} operations were answered and ${unconfirmed} were not; each of these has an id of its own"
 
 	local n
 	for n in "${NODE_IDS[@]}"; do

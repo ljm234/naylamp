@@ -16,4 +16,4 @@
 # hour back for clocks that differ (engine/cluster/tlstest/tlstest.go). Six
 # hours of margin is longer than a run on the hosts. Raising it only means
 # minting more often. It must not go below the length of a run.
-CERT_MARGEN_SEG=21600
+CERT_MARGIN_S=21600

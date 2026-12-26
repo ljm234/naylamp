@@ -61,7 +61,7 @@ row() {
 # Linux, and a $ in the middle of an extended pattern also differs. A row that
 # asks with one of them could pass on one machine and fail on the other.
 row grep-1 'no script of gate/ has a pattern that POSIX leaves undefined' \
-	"" "$(entorno_escapes_sin_definir "${GATE}"/*.sh)"
+	"" "$(undefined_patterns "${GATE}"/*.sh)"
 
 # A set of lines with a known answer. The ones of `catch` have to be found, the
 # ones of `boundary` must not, and the one of `blind` cannot be seen, because
@@ -111,7 +111,7 @@ for kind, name, line, times in LINES:
         f.write(line + "\n")
     print(os.path.join(D, kind, name), times)
 PYTHON
-found="$(entorno_escapes_sin_definir "${BOX}"/lines/*/*.sh)"
+found="$(undefined_patterns "${BOX}"/lines/*/*.sh)"
 wrong=""
 total=0
 while read -r file times; do
@@ -127,12 +127,12 @@ row grep-2 'the check finds the lines that it should and no other' \
 # A script that loads a file git does not track runs here and fails in a clone.
 # A file that a script writes in its own work folder does not count.
 row load-1 'no script of gate/ loads a file that git does not track' \
-	"" "$(entorno_cargas_sin_trackear "${GATE}"/*.sh)"
+	"" "$(untracked_loads "${GATE}"/*.sh)"
 
 # The check takes the repository from the first file it is given, so a script of
 # gate/ goes before the one that was made here.
 printf '%s\n' '#!/bin/sh' '. "${GATE_DIR}/not-in-git.sh"' > "${BOX}/load.sh"
-( cd "${GATE}" && entorno_cargas_sin_trackear environment.sh "${BOX}/load.sh" ) > "${BOX}/load.txt"
+( cd "${GATE}" && untracked_loads environment.sh "${BOX}/load.sh" ) > "${BOX}/load.txt"
 row load-2 'a load of a file that is not in git is found' \
 	"1" "$(grep -cF 'load.sh:2: ' "${BOX}/load.txt" || true)"
 
@@ -141,10 +141,10 @@ row load-2 'a load of a file that is not in git is found' \
 # On Linux sh is often dash, and some things that bash accepts end a script
 # there.
 row sh-1 'no script for sh uses BASH_SOURCE' \
-	"" "$(entorno_resolucion_no_portable "${GATE}"/*.sh)"
+	"" "$(bash_source_in_sh "${GATE}"/*.sh)"
 printf '%s\n' '#!/bin/sh' '. "$(dirname "${BASH_SOURCE[0]}")/environment.sh"' > "${BOX}/source.sh"
 row sh-2 'one that uses it is found' \
-	"1" "$(entorno_resolucion_no_portable "${BOX}/source.sh" | grep -c . || true)"
+	"1" "$(bash_source_in_sh "${BOX}/source.sh" | grep -c . || true)"
 
 # The benches with #!/bin/sh in a folder that load gate/environment.sh, with `.`
 # or with `source`, one name per line. A line that only names the file, in a

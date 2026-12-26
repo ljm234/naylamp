@@ -23,7 +23,7 @@ echo "BENCH: common_red"
 
 GATE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 RED="${GATE_DIR}/out/common-red"
-AQUI_GATE="${GATE_DIR}"
+REAL_GATE_DIR="${GATE_DIR}"
 
 ROWS=0
 FAILURES=0
@@ -453,8 +453,8 @@ cp "${RED}/home/2/naylamp/logs/node.log" "${RED}/state/node2.log.f"
 cp "${RED}/home/3/naylamp/logs/node.log" "${RED}/state/node3.log.f"
 cp "${RED}/home/1/naylamp/naylampd.pid" "${RED}/state/node1.pid.f"
 for n in 1 2 3; do printf '%s' "$$" > "${RED}/home/${n}/naylamp/naylampd.pid"; done
-SEGUIDOR='2026-08-25T00:00:01Z role=follower leader=0 term=0\n2026-08-25T00:00:13Z role=follower leader=2 term=2\n'
-LIDER='2026-08-25T00:00:01Z role=follower leader=0 term=0\n2026-08-25T00:00:12Z role=leader leader=%s term=2\n'
+FOLLOWER_LINES='2026-08-25T00:00:01Z role=follower leader=0 term=0\n2026-08-25T00:00:13Z role=follower leader=2 term=2\n'
+LEADER_LINES='2026-08-25T00:00:01Z role=follower leader=0 term=0\n2026-08-25T00:00:12Z role=leader leader=%s term=2\n'
 
 fl_take "${GATE_DIR}/omnibus.sh" leader_role 4 read_on || exit 1
 eval "${fl_src}"
@@ -462,9 +462,9 @@ fl_take "${GATE_DIR}/omnibus.sh" find_leader 14 'unread=1' || exit 1
 eval "${fl_src}"
 
 # Node 2 is the leader and its log cannot be read; the other two are followers.
-printf "${SEGUIDOR}" > "${RED}/home/1/naylamp/logs/node.log"
-printf "${LIDER}" 2 > "${RED}/home/2/naylamp/logs/node.log"
-printf "${SEGUIDOR}" > "${RED}/home/3/naylamp/logs/node.log"
+printf "${FOLLOWER_LINES}" > "${RED}/home/1/naylamp/logs/node.log"
+printf "${LEADER_LINES}" 2 > "${RED}/home/2/naylamp/logs/node.log"
+printf "${FOLLOWER_LINES}" > "${RED}/home/3/naylamp/logs/node.log"
 printf 'nolog' > "${RED}/state/2.mode"
 lr=0; leader_role 2 >/dev/null || lr=$?
 row "F1" "2" "${lr}" "leader_role: a host whose log cannot be read: 2"
@@ -480,12 +480,12 @@ printf '' > "${RED}/state/2.mode"
 
 # And the case it must not be confused with: a dead node does not give the third
 # value, because a dead node is known not to lead.
-sleep 0 & muerto=$!
-wait "${muerto}" 2>/dev/null || true
-printf '%s' "${muerto}" > "${RED}/home/3/naylamp/naylampd.pid"
+sleep 0 & dead=$!
+wait "${dead}" 2>/dev/null || true
+printf '%s' "${dead}" > "${RED}/home/3/naylamp/naylampd.pid"
 # Node 2 becomes a follower. With a live leader the function returns 0 before it
 # looks at the dead node, and this row would test something else.
-printf "${SEGUIDOR}" > "${RED}/home/2/naylamp/logs/node.log"
+printf "${FOLLOWER_LINES}" > "${RED}/home/2/naylamp/logs/node.log"
 rc=0; out="$(find_leader 2>/dev/null)" || rc=$?
 row "F4" "1/" "${rc}/${out}" "find_leader of omnibus.sh: none leads and one is dead: 1"
 printf '%s' "$$" > "${RED}/home/3/naylamp/naylampd.pid"
@@ -493,7 +493,7 @@ printf '%s' "$$" > "${RED}/home/3/naylamp/naylampd.pid"
 # The form without that check, on the same state.
 fl_take "${GATE_DIR}/servicehealth.sh" find_leader 12 'unread=1' || exit 1
 eval "${fl_src}"
-printf "${LIDER}" 2 > "${RED}/home/2/naylamp/logs/node.log"
+printf "${LEADER_LINES}" 2 > "${RED}/home/2/naylamp/logs/node.log"
 printf 'nolog' > "${RED}/state/2.mode"
 rc=0; out="$(find_leader 2>/dev/null)" || rc=$?
 row "F5" "2/" "${rc}/${out}" "find_leader of servicehealth.sh: none leads and the log of one cannot be read: 2"
@@ -501,7 +501,7 @@ printf '' > "${RED}/state/2.mode"
 
 # 2 does not take the place of 1: with every host readable and no leader,
 # the answer is a plain no.
-printf "${SEGUIDOR}" > "${RED}/home/2/naylamp/logs/node.log"
+printf "${FOLLOWER_LINES}" > "${RED}/home/2/naylamp/logs/node.log"
 rc=0; out="$(find_leader 2>/dev/null)" || rc=$?
 row "F6" "1/" "${rc}/${out}" "find_leader of servicehealth.sh: none leads and the three are read: 1"
 
@@ -509,7 +509,7 @@ row "F6" "1/" "${rc}/${out}" "find_leader of servicehealth.sh: none leads and th
 # The unreadable one comes before the leader; after it, the function would
 # return before it got there.
 printf 'nolog' > "${RED}/state/1.mode"
-printf "${LIDER}" 3 > "${RED}/home/3/naylamp/logs/node.log"
+printf "${LEADER_LINES}" 3 > "${RED}/home/3/naylamp/logs/node.log"
 rc=0; out="$(find_leader 2>/dev/null)" || rc=$?
 row "F7" "0/3" "${rc}/${out}" "find_leader of servicehealth.sh: a leader found after a host that cannot be read is the leader"
 printf '' > "${RED}/state/1.mode"
@@ -538,11 +538,11 @@ eval "${fl_src}"
 
 # The three logs are set, not only the two this row looks at. F7 left node 3 as
 # the leader, and with a leader to be read the loop would not start.
-printf "${SEGUIDOR}" > "${RED}/home/1/naylamp/logs/node.log"
-printf "${LIDER}" 2 > "${RED}/home/2/naylamp/logs/node.log"
-printf "${SEGUIDOR}" > "${RED}/home/3/naylamp/logs/node.log"
+printf "${FOLLOWER_LINES}" > "${RED}/home/1/naylamp/logs/node.log"
+printf "${LEADER_LINES}" 2 > "${RED}/home/2/naylamp/logs/node.log"
+printf "${FOLLOWER_LINES}" > "${RED}/home/3/naylamp/logs/node.log"
 printf 'nolog' > "${RED}/state/2.mode"
-nota_out="$(
+note_out="$(
 	set +e
 	exec 2>&1
 	GATE_DIR="${RED}/fakegate"
@@ -550,15 +550,15 @@ nota_out="$(
 	RELOCATE_SETTLE_S=0
 	note() { echo "gate: $*"; }
 	wait_for_leader() { return 0; }
-	eval "$(awk '/^ensure_leader_off_1\(\) \{/{f=1} f{print} f&&/^\}$/{exit}' "${AQUI_GATE}/omnibus.sh")"
+	eval "$(awk '/^ensure_leader_off_1\(\) \{/{f=1} f{print} f&&/^\}$/{exit}' "${REAL_GATE_DIR}/omnibus.sh")"
 	ensure_leader_off_1
 	echo "rc=$?"
 )"
-dice="$(printf '%s\n' "${nota_out}" | grep -c 'could not be named' || true)"
-nombra="$(printf '%s\n' "${nota_out}" | grep -c 'find_leader: node 2 .*could not be read' || true)"
-miente="$(printf '%s\n' "${nota_out}" | grep -c 'leader is on node none' || true)"
-verde="$(printf '%s\n' "${nota_out}" | grep -c '^rc=0$' || true)"
-row "F8" "1/1/0/1" "${dice}/${nombra}/${miente}/${verde}" "ensure_leader_off_1 says that the leader could not be named, and why, and goes on to its end"
+says="$(printf '%s\n' "${note_out}" | grep -c 'could not be named' || true)"
+names_it="$(printf '%s\n' "${note_out}" | grep -c 'find_leader: node 2 .*could not be read' || true)"
+lies="$(printf '%s\n' "${note_out}" | grep -c 'leader is on node none' || true)"
+green="$(printf '%s\n' "${note_out}" | grep -c '^rc=0$' || true)"
+row "F8" "1/1/0/1" "${says}/${names_it}/${lies}/${green}" "ensure_leader_off_1 says that the leader could not be named, and why, and goes on to its end"
 printf '' > "${RED}/state/2.mode"
 cp "${RED}/state/node1.log.f" "${RED}/home/1/naylamp/logs/node.log"
 cp "${RED}/state/node2.log.f" "${RED}/home/2/naylamp/logs/node.log"
@@ -637,38 +637,38 @@ if [ "$(printf '%s\n' "${w_src}" | grep -c . || true)" -lt 20 ] || ! [[ ${w_src}
 	exit 1
 fi
 
-h_rama() { # $1 what wait_converged returns, $2 what find_leader returns
+h_branch() { # $1 what wait_converged returns, $2 what find_leader returns
 	(
 		set +e
 		CONVERGE_TIMEOUT_S=1
 		note() { echo "gate: $*"; }
 		eval "wait_converged() { return $1; }"
 		eval "find_leader() { [ ${2} -eq 0 ] && printf '1'; return ${2}; }"
-		eval "_h_bloque() {
+		eval "_h_block() {
 ${h_src}
 }"
-		_h_bloque
+		_h_block
 	)
 }
-got="$(h_rama 0 0 | grep -c 'reconverged after heal, leader is node 1' || true)"
+got="$(h_branch 0 0 | grep -c 'reconverged after heal, leader is node 1' || true)"
 row "H1" "1" "${got}" "f1_red: with a 0 from wait_converged the note names the leader"
-got="$(h_rama 2 0 | grep -c 'could not be told within' || true)"
-lie="$(h_rama 2 0 | grep -c 'did not reconverge' || true)"
+got="$(h_branch 2 0 | grep -c 'could not be told within' || true)"
+lie="$(h_branch 2 0 | grep -c 'did not reconverge' || true)"
 row "H2" "1/0" "${got}/${lie}" "f1_red: with a 2 it says that this could not be told"
-got="$(h_rama 1 0 | grep -c 'did not reconverge' || true)"
+got="$(h_branch 1 0 | grep -c 'did not reconverge' || true)"
 row "H3" "1" "${got}" "f1_red: with a 1 it says that the cluster did not reconverge"
 
 # H4 and H5: the other two branches of the inner `if`, the one of find_leader.
-got="$(h_rama 0 2 | grep -c 'could not be named because' || true)"
+got="$(h_branch 0 2 | grep -c 'could not be named because' || true)"
 row "H4" "1" "${got}" "f1_red: with a 2 from find_leader the note says that the leader could not be named"
-got="$(h_rama 0 1 | grep -c 'no node reports the leader role' || true)"
+got="$(h_branch 0 1 | grep -c 'no node reports the leader role' || true)"
 row "H5" "1" "${got}" "f1_red: with a 1 from find_leader it says that no node reports the role"
 
 # H6: wait_converged does not give up at the first unreadable answer. G1 to G3
 # call it with no time to wait, so they go through its loop once.
 # cluster_converged is replaced here, because the row is about the loop and
 # not about the reading.
-h_bucle() { # $1 the value of the first turn, $2 the one of the others, $3 the step of the clock
+h_loop() { # $1 the value of the first turn, $2 the one of the others, $3 the step of the clock
 	(
 		set +e
 		POLL_S=0
@@ -702,11 +702,11 @@ h_bucle() { # $1 the value of the first turn, $2 the one of the others, $3 the s
 		echo "rc=${r}"
 	)
 }
-got="$(h_bucle 2 1 | tail -1)"
+got="$(h_loop 2 1 | tail -1)"
 row "H6" "rc=1" "${got}" "wait_converged: the answer comes from its last look, and not from one before it"
-got="$(h_bucle 2 2 | tail -1)"
+got="$(h_loop 2 2 | tail -1)"
 row "H7" "rc=2" "${got}" "wait_converged: when time runs out and its last look could not read a host: 2"
-got="$(h_bucle 1 1 2 | tail -1)"
+got="$(h_loop 1 1 2 | tail -1)"
 row "H10" "rc=1" "${got}" "wait_converged: it also ends when the clock jumps over the second in which time runs out"
 
 # H8 and H9: the two branches of the precondition of F0.

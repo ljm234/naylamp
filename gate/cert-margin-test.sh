@@ -23,127 +23,127 @@ echo "BENCH: cert-margin-test"
 
 . "$(dirname "$0")/environment.sh"
 
-AQUI=$(cd "$(dirname "$0")" && pwd)
-RAIZ_REPO=$(cd "${AQUI}/.." && pwd)
+HERE=$(cd "$(dirname "$0")" && pwd)
+REPO_ROOT=$(cd "${HERE}/.." && pwd)
 
 # The rows run from the root of the repository, wherever the
 # script was called from.
-cd "${RAIZ_REPO}" || {
-	echo "test: cannot enter ${RAIZ_REPO}" >&2
+cd "${REPO_ROOT}" || {
+	echo "test: cannot enter ${REPO_ROOT}" >&2
 	exit 1
 }
 
-MARGEN_FICH="${AQUI}/cert-margin.sh"
-if [ ! -r "${MARGEN_FICH}" ]; then
-	echo "test: there is no ${MARGEN_FICH}" >&2
+MARGIN_FILE="${HERE}/cert-margin.sh"
+if [ ! -r "${MARGIN_FILE}" ]; then
+	echo "test: there is no ${MARGIN_FILE}" >&2
 	echo "test: the three scripts that load it refuse to run without it" >&2
 	exit 1
 fi
-. "${MARGEN_FICH}"
+. "${MARGIN_FILE}"
 
-CAJON=$(mktemp -d "${TMPDIR:-/tmp}/cert-margin-test.XXXXXX")
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/cert-margin-test.XXXXXX")
 # In bash 3.2 a script that stops under set -e or set -u exits through an EXIT
-# trap with status 0. COMPLETO says whether the run reached its total.
-COMPLETO=0
-limpia_y_cierra() {
-	if [ "${COMPLETO}" -ne 1 ]; then
+# trap with status 0. WHOLE says whether the run reached its total.
+WHOLE=0
+leave() {
+	if [ "${WHOLE}" -ne 1 ]; then
 		echo "test: stopped before its total, so the rows above are not a result" >&2
-		rm -rf -- "$CAJON" 2>/dev/null || true
+		rm -rf -- "$WORK" 2>/dev/null || true
 		exit 1
 	fi
-	rm -rf -- "$CAJON" 2>/dev/null || true
+	rm -rf -- "$WORK" 2>/dev/null || true
 }
-trap limpia_y_cierra EXIT
+trap leave EXIT
 
-fallos=0
-ROW_LOG="${CAJON}/bench-rows"
+failing=0
+ROW_LOG="${WORK}/bench-rows"
 : > "${ROW_LOG}"
 ok()  { echo "$1"; printf 'OK\n' >> "${ROW_LOG}"; }
-mal() { echo "$1" >&2; printf 'FAILING\n' >> "${ROW_LOG}"; fallos=$((fallos + 1)); }
+row_fails() { echo "$1" >&2; printf 'FAILING\n' >> "${ROW_LOG}"; failing=$((failing + 1)); }
 
 # The scripts that have to agree. The rows below go through this list, so a new
 # script is added in one place.
-USUARIOS="build.sh p2-preflight.sh p2.sh"
+USERS="build.sh p2-preflight.sh p2.sh"
 
 # ---- the margin is there, and it is a number ----
-case "${CERT_MARGEN_SEG:-}" in
+case "${CERT_MARGIN_S:-}" in
 	''|*[!0-9]*)
-		mal "value:    FAILING, CERT_MARGEN_SEG is not a number of seconds: '${CERT_MARGEN_SEG:-}'"
+		row_fails "value:    FAILING, CERT_MARGIN_S is not a number of seconds: '${CERT_MARGIN_S:-}'"
 		;;
 	*)
-		ok "value:    OK, CERT_MARGEN_SEG=${CERT_MARGEN_SEG} seconds, $((CERT_MARGEN_SEG / 3600)) hours"
+		ok "value:    OK, CERT_MARGIN_S=${CERT_MARGIN_S} seconds, $((CERT_MARGIN_S / 3600)) hours"
 		;;
 esac
 
 # ---- no script has the number written in it ----
-literales=0
-sueltos=""
-for g in ${USUARIOS}; do
+literals=0
+loose=""
+for g in ${USERS}; do
 	# The number can also come back in quotes, as in `-checkend "7200"`, or as a
-	# default, as in `-checkend ${CERT_MARGEN_SEG:-7200}`. Only lines with
+	# default, as in `-checkend ${CERT_MARGIN_S:-7200}`. Only lines with
 	# `checkend` are read, because a default of another variable is not this.
-	n=$(grep -cE 'checkend[[:space:]]*"?[0-9]|checkend.*:-[0-9]' "${RAIZ_REPO}/gate/${g}" 2>/dev/null || true)
+	n=$(grep -cE 'checkend[[:space:]]*"?[0-9]|checkend.*:-[0-9]' "${REPO_ROOT}/gate/${g}" 2>/dev/null || true)
 	case "${n}" in ''|*[!0-9]*) n=0 ;; esac
-	if [ "${n}" -gt 0 ]; then literales=$((literales + n)); sueltos="${sueltos} ${g}(${n})"; fi
+	if [ "${n}" -gt 0 ]; then literals=$((literals + n)); loose="${loose} ${g}(${n})"; fi
 done
-if [ "${literales}" -eq 0 ]; then
+if [ "${literals}" -eq 0 ]; then
 	ok "literal:  OK, no script has the number written in it"
 else
-	mal "literal:  FAILING, ${literales} written by hand:${sueltos}"
+	row_fails "literal:  FAILING, ${literals} written by hand:${loose}"
 fi
 
 # ---- all of them load gate/cert-margin.sh ----
-faltan=""
-for g in ${USUARIOS}; do
+missing=""
+for g in ${USERS}; do
 	# The command that loads it is what counts. The name of the file
 	# in a comment does not.
-	grep -qE '^[[:space:]]*(\.|source)[[:space:]]+"\$\{GATE_DIR\}/cert-margin\.sh"' "${RAIZ_REPO}/gate/${g}" \
-		|| faltan="${faltan} ${g}"
+	grep -qE '^[[:space:]]*(\.|source)[[:space:]]+"\$\{GATE_DIR\}/cert-margin\.sh"' "${REPO_ROOT}/gate/${g}" \
+		|| missing="${missing} ${g}"
 done
-if [ -z "${faltan}" ]; then
+if [ -z "${missing}" ]; then
 	ok "source:   OK, the three scripts load gate/cert-margin.sh"
 else
-	mal "source:   FAILING, these do not load it:${faltan}"
+	row_fails "source:   FAILING, these do not load it:${missing}"
 fi
 
 # ---- no message says the duration by hand ----
 # A number in an `echo` does not follow the margin when the margin changes.
-prosa=""
-for g in ${USUARIOS}; do
-	c=$(grep -cEi '(valid for at least|expir(es|ing) within)[^"]*[0-9]+[[:space:]]*(hours?|h\b)' "${RAIZ_REPO}/gate/${g}" 2>/dev/null || true)
+prose=""
+for g in ${USERS}; do
+	c=$(grep -cEi '(valid for at least|expir(es|ing) within)[^"]*[0-9]+[[:space:]]*(hours?|h\b)' "${REPO_ROOT}/gate/${g}" 2>/dev/null || true)
 	case "${c}" in ''|*[!0-9]*) c=0 ;; esac
-	[ "${c}" -gt 0 ] && prosa="${prosa} ${g}(${c})"
+	[ "${c}" -gt 0 ] && prose="${prose} ${g}(${c})"
 done
-if [ -z "${prosa}" ]; then
+if [ -z "${prose}" ]; then
 	ok "message:  OK, no message of the three scripts has the duration written by hand"
 else
-	mal "message:  FAILING, messages with the duration written by hand:${prosa}"
+	row_fails "message:  FAILING, messages with the duration written by hand:${prose}"
 fi
 
 # ---- no script changes the value after it loads it ----
-pisan=""
-for g in ${USUARIOS}; do
-	a=$(grep -cE '^[[:space:]]*(export[[:space:]]+)?CERT_MARGEN_SEG=' "${RAIZ_REPO}/gate/${g}" 2>/dev/null || true)
+overriding=""
+for g in ${USERS}; do
+	a=$(grep -cE '^[[:space:]]*(export[[:space:]]+)?CERT_MARGIN_S=' "${REPO_ROOT}/gate/${g}" 2>/dev/null || true)
 	case "${a}" in ''|*[!0-9]*) a=0 ;; esac
-	[ "${a}" -gt 0 ] && pisan="${pisan} ${g}(${a})"
+	[ "${a}" -gt 0 ] && overriding="${overriding} ${g}(${a})"
 done
-if [ -z "${pisan}" ]; then
-	ok "override: OK, no script sets CERT_MARGEN_SEG"
+if [ -z "${overriding}" ]; then
+	ok "override: OK, no script sets CERT_MARGIN_S"
 else
-	mal "override: FAILING, these set it after they load it:${pisan}"
+	row_fails "override: FAILING, these set it after they load it:${overriding}"
 fi
 
 # ---- the list was not empty ----
 # If a script changed its name, the rows above would go through nothing and
 # pass.
-vistos=0
-for g in ${USUARIOS}; do
-	[ -f "${RAIZ_REPO}/gate/${g}" ] && vistos=$((vistos + 1))
+seen=0
+for g in ${USERS}; do
+	[ -f "${REPO_ROOT}/gate/${g}" ] && seen=$((seen + 1))
 done
-if [ "${vistos}" -eq 3 ]; then
+if [ "${seen}" -eq 3 ]; then
 	ok "list:     OK, the three scripts are there"
 else
-	mal "list:     FAILING, only ${vistos} of the three scripts are there, so the rows above read too few"
+	row_fails "list:     FAILING, only ${seen} of the three scripts are there, so the rows above read too few"
 fi
 
 # ---- the check itself, from both sides ----
@@ -152,53 +152,53 @@ fi
 #
 # `-days` is the option that every version of openssl has. Its unit is a day, so
 # this cannot make a certificate that is shorter than the margin.
-MARGEN_LARGO=$(( CERT_MARGEN_SEG + 86400 ))
-openssl req -x509 -newkey rsa:2048 -keyout "${CAJON}/k.pem" -out "${CAJON}/un-dia.pem" \
-	-nodes -subj "/CN=margen" -days 1 >/dev/null 2>&1 || true
-if [ ! -s "${CAJON}/un-dia.pem" ]; then
+LONG_MARGIN=$(( CERT_MARGIN_S + 86400 ))
+openssl req -x509 -newkey rsa:2048 -keyout "${WORK}/k.pem" -out "${WORK}/one-day.pem" \
+	-nodes -subj "/CN=margin" -days 1 >/dev/null 2>&1 || true
+if [ ! -s "${WORK}/one-day.pem" ]; then
 	echo "test: openssl req -x509 -days 1 made no certificate, so the row of the limit cannot run" >&2
 	exit 1
 fi
-corto_rc=0; openssl x509 -in "${CAJON}/un-dia.pem" -noout -checkend "${MARGEN_LARGO}" >/dev/null 2>&1 || corto_rc=$?
-largo_rc=0; openssl x509 -in "${CAJON}/un-dia.pem" -noout -checkend "${CERT_MARGEN_SEG}" >/dev/null 2>&1 || largo_rc=$?
-if [ "${corto_rc}" -ne 0 ] && [ "${largo_rc}" -eq 0 ]; then
-	ok "limit:    OK, a certificate of one day passes a margin of ${CERT_MARGEN_SEG}s and fails one of ${MARGEN_LARGO}s"
+short_rc=0; openssl x509 -in "${WORK}/one-day.pem" -noout -checkend "${LONG_MARGIN}" >/dev/null 2>&1 || short_rc=$?
+long_rc=0; openssl x509 -in "${WORK}/one-day.pem" -noout -checkend "${CERT_MARGIN_S}" >/dev/null 2>&1 || long_rc=$?
+if [ "${short_rc}" -ne 0 ] && [ "${long_rc}" -eq 0 ]; then
+	ok "limit:    OK, a certificate of one day passes a margin of ${CERT_MARGIN_S}s and fails one of ${LONG_MARGIN}s"
 else
-	mal "limit:    FAILING, status ${largo_rc} with a margin of ${CERT_MARGEN_SEG}s and ${corto_rc} with one of ${MARGEN_LARGO}s"
+	row_fails "limit:    FAILING, status ${long_rc} with a margin of ${CERT_MARGIN_S}s and ${short_rc} with one of ${LONG_MARGIN}s"
 fi
 
 # ---- without gate/cert-margin.sh, each of the three refuses to run ----
 # Each script is run by its own first line. They are bash scripts, and under
 # another shell they would stop for another reason with the same status.
-faltan_cerrados=""
-for g in ${USUARIOS}; do
-	COPIA="${CAJON}/repo-${g}"
-	mkdir -p "${COPIA}/gate"
-	cp "${RAIZ_REPO}/gate/${g}" "${COPIA}/gate/${g}"
-	chmod +x "${COPIA}/gate/${g}"
-	sin_rc=0
-	"${COPIA}/gate/${g}" > "${CAJON}/sin-${g}.out" 2>&1 || sin_rc=$?
-	if [ "${sin_rc}" -ne 2 ] || ! grep -q 'cert-margin.sh' "${CAJON}/sin-${g}.out"; then
-		faltan_cerrados="${faltan_cerrados} ${g}(rc=${sin_rc})"
+missing_closed=""
+for g in ${USERS}; do
+	COPY="${WORK}/repo-${g}"
+	mkdir -p "${COPY}/gate"
+	cp "${REPO_ROOT}/gate/${g}" "${COPY}/gate/${g}"
+	chmod +x "${COPY}/gate/${g}"
+	without_rc=0
+	"${COPY}/gate/${g}" > "${WORK}/without-${g}.out" 2>&1 || without_rc=$?
+	if [ "${without_rc}" -ne 2 ] || ! grep -q 'cert-margin.sh' "${WORK}/without-${g}.out"; then
+		missing_closed="${missing_closed} ${g}(rc=${without_rc})"
 	fi
 done
-if [ -z "${faltan_cerrados}" ]; then
+if [ -z "${missing_closed}" ]; then
 	ok "absent:   OK, without gate/cert-margin.sh the three scripts exit 2 and name it"
 else
-	mal "absent:   FAILING, these do not refuse as they should:${faltan_cerrados}"
+	row_fails "absent:   FAILING, these do not refuse as they should:${missing_closed}"
 fi
 
-n_filas=$(grep -c . "${ROW_LOG}" || true)
-n_falla=$(grep -c '^FAILING$' "${ROW_LOG}" || true)
-COMPLETO=1
-echo "RESULT: ${n_filas} rows, ${n_falla} failing"
-if [ "${n_filas}" -eq 0 ]; then
+n_rows=$(grep -c . "${ROW_LOG}" || true)
+n_failing=$(grep -c '^FAILING$' "${ROW_LOG}" || true)
+WHOLE=1
+echo "RESULT: ${n_rows} rows, ${n_failing} failing"
+if [ "${n_rows}" -eq 0 ]; then
 	echo "test: no row ran, so nothing was tested" >&2
 	exit 1
 fi
-if [ "${n_falla}" -ne "${fallos}" ]; then
-	echo "test: the log has ${n_falla} failures and the counter ${fallos}" >&2
+if [ "${n_failing}" -ne "${failing}" ]; then
+	echo "test: the log has ${n_failing} failures and the counter ${failing}" >&2
 	exit 1
 fi
-[ "${fallos}" -eq 0 ] || { echo "test: ${fallos} failed" >&2; exit 1; }
+[ "${failing}" -eq 0 ] || { echo "test: ${failing} failed" >&2; exit 1; }
 echo "test: the margin is written in one place and the three scripts use it"

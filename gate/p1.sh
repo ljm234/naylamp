@@ -179,7 +179,7 @@ SEALED_THIS_RUN=0
 # one already. This one is 1 only when this run wrote it. `p1.sh hygiene <run
 # id>` works in the folder of another run, and finishing that seal would
 # replace its verdicts.
-SELLO_ESCRITO_AQUI=0
+SEAL_WRITTEN_HERE=0
 CHECK_FAILED=0
 RUN_STARTED=0
 HOSTS_REACHABLE=0
@@ -274,7 +274,7 @@ is_iron_artifact() {
 # A file RUNNING in the folder of the output keeps `make clean` from removing it
 # while the run is alive. It holds the pid, because the Makefile looks at the
 # process and not only at the file, and it is removed at the end.
-escribe_running() {
+write_running() {
 	# Not in the folder of another run. `p1.sh hygiene <run id>` works in it,
 	# and if that call were killed, its marker would stay in a sealed folder
 	# that `make clean` never removes, and would be reported from then on.
@@ -291,7 +291,7 @@ escribe_running() {
 		"gate/p1.sh" "$(hostname)" > "${OUT_LOCAL}/RUNNING"
 }
 
-retira_running() {
+remove_running() {
 	# The folder has two forms of name, and each one is written out here with
 	# the run id added. Any other name is reported and nothing is removed.
 	case "${OUT_LOCAL}" in
@@ -345,7 +345,7 @@ seal_artifact() {
 		echo "that expected the same checks and passed them all, and removes nothing."
 	} > "${OUT_LOCAL}/SEALED"
 	SEALED_THIS_RUN=1
-	SELLO_ESCRITO_AQUI=1
+	SEAL_WRITTEN_HERE=1
 	note "sealed the artifact: ${OUT_LOCAL}/SEALED"
 }
 
@@ -353,10 +353,10 @@ seal_artifact() {
 # its own verdict, so a complete run would show one verdict less than it
 # expected, the same as one that was killed there. Finished here, a complete run
 # has both counts equal and a killed one is short.
-completa_el_sello() {
+finish_seal() {
 	# Only when this run wrote it. SEALED_THIS_RUN is also 1 for a seal that was
 	# already there.
-	[ "${SELLO_ESCRITO_AQUI}" -eq 1 ] || return 0
+	[ "${SEAL_WRITTEN_HERE}" -eq 1 ] || return 0
 	[ -f "${OUT_LOCAL}/SEALED" ] || return 0
 	# One form of name only. A rehearsal never gets here, because seal_artifact
 	# returns at once with NAYLAMP_P1_LOCAL=1.
@@ -366,13 +366,13 @@ completa_el_sello() {
 			echo "gate: the seal was written but NOT completed: ${OUT_LOCAL} is not p1-${RUN_ID}" >&2
 			return 0 ;;
 	esac
-	local esperada marca linea vistas
-	# A SEALED.a-medias left by a process that died while it wrote is
+	local wanted mark line seen
+	# A SEALED.part left by a process that died while it wrote is
 	# removed first. The seal keeps make clean away from this folder, so
 	# nobody else would remove it.
-	rm -f -- "${OUT_DIR}/p1-${RUN_ID}/SEALED.a-medias"
-	esperada="$(grep -m1 '^expected:' "${OUT_DIR}/p1-${RUN_ID}/SEALED" 2>/dev/null)"
-	marca="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+	rm -f -- "${OUT_DIR}/p1-${RUN_ID}/SEALED.part"
+	wanted="$(grep -m1 '^expected:' "${OUT_DIR}/p1-${RUN_ID}/SEALED" 2>/dev/null)"
+	mark="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
 	# The new text is written beside the seal, checked, and then moved over it
 	# in one step. An edit in place that died half way would leave a seal that
 	# still stops make clean and has lost what it said.
@@ -381,22 +381,22 @@ completa_el_sello() {
 	# syntax error that `bash -n` does not see, and the script goes on with the
 	# wrong text and status 0.
 	#
-	# `|| [ -n "${linea}" ]` keeps a last line that has no line feed. `read`
+	# `|| [ -n "${line}" ]` keeps a last line that has no line feed. `read`
 	# returns false on it, and the count of lines below would not show the loss,
 	# because the line `closed:` makes up for it.
-	vistas=0
+	seen=0
 	{
-		while IFS= read -r linea || [ -n "${linea}" ]; do
-			case "${linea}" in
+		while IFS= read -r line || [ -n "${line}" ]; do
+			case "${line}" in
 				verdicts:*)
-					vistas=$((vistas + 1))
+					seen=$((seen + 1))
 					printf 'verdicts:    %s\n' "${VERDICTS# }"
-					printf 'closed:      %s\n' "${marca}" ;;
+					printf 'closed:      %s\n' "${mark}" ;;
 				closed:*) ;;
-				*) printf '%s\n' "${linea}" ;;
+				*) printf '%s\n' "${line}" ;;
 			esac
 		done < "${OUT_DIR}/p1-${RUN_ID}/SEALED"
-	} > "${OUT_DIR}/p1-${RUN_ID}/SEALED.a-medias"
+	} > "${OUT_DIR}/p1-${RUN_ID}/SEALED.part"
 	# A seal with no line `verdicts:` is left as it was, and a message says so.
 	#
 	# The order matters. First, whether the new file was written at all: with a
@@ -404,22 +404,22 @@ completa_el_sello() {
 	# verdicts first would blame the seal. Then what it holds, and last whether
 	# it agrees. The line `expected:` has to stay byte for byte the same,
 	# because `seals` compares it between two seals.
-	if [ ! -s "${OUT_DIR}/p1-${RUN_ID}/SEALED.a-medias" ]; then
+	if [ ! -s "${OUT_DIR}/p1-${RUN_ID}/SEALED.part" ]; then
 		# The seal stays as it was, with no line `closed:`, and no
-		# SEALED.a-medias is left. Row 12 of gate/seal-test.sh checks both.
-		rm -f -- "${OUT_DIR}/p1-${RUN_ID}/SEALED.a-medias"
+		# SEALED.part is left. Row 12 of gate/seal-test.sh checks both.
+		rm -f -- "${OUT_DIR}/p1-${RUN_ID}/SEALED.part"
 		echo "gate: the seal could not be completed; it keeps the verdicts phase_hygiene wrote" >&2
 		echo "gate: nothing could be written beside it, so that seal now looks like one of an older version, which did not finish them" >&2
-	elif [ "${vistas}" -eq 0 ]; then
+	elif [ "${seen}" -eq 0 ]; then
 		# No line `verdicts:`, so there is nothing to finish. Row 13 of
 		# gate/seal-test.sh.
-		rm -f -- "${OUT_DIR}/p1-${RUN_ID}/SEALED.a-medias"
+		rm -f -- "${OUT_DIR}/p1-${RUN_ID}/SEALED.part"
 		echo "gate: the seal has no verdicts line, so it was left as it was" >&2
-	elif [ "$(grep -m1 '^expected:' "${OUT_DIR}/p1-${RUN_ID}/SEALED.a-medias" 2>/dev/null)" = "${esperada}" ] \
-		&& [ "$(grep -c '' "${OUT_DIR}/p1-${RUN_ID}/SEALED.a-medias" 2>/dev/null)" -ge "$(grep -c '' "${OUT_DIR}/p1-${RUN_ID}/SEALED" 2>/dev/null)" ]; then
-		mv -f -- "${OUT_DIR}/p1-${RUN_ID}/SEALED.a-medias" "${OUT_DIR}/p1-${RUN_ID}/SEALED"
+	elif [ "$(grep -m1 '^expected:' "${OUT_DIR}/p1-${RUN_ID}/SEALED.part" 2>/dev/null)" = "${wanted}" ] \
+		&& [ "$(grep -c '' "${OUT_DIR}/p1-${RUN_ID}/SEALED.part" 2>/dev/null)" -ge "$(grep -c '' "${OUT_DIR}/p1-${RUN_ID}/SEALED" 2>/dev/null)" ]; then
+		mv -f -- "${OUT_DIR}/p1-${RUN_ID}/SEALED.part" "${OUT_DIR}/p1-${RUN_ID}/SEALED"
 	else
-		rm -f -- "${OUT_DIR}/p1-${RUN_ID}/SEALED.a-medias"
+		rm -f -- "${OUT_DIR}/p1-${RUN_ID}/SEALED.part"
 		echo "gate: the seal could not be completed; it keeps the verdicts phase_hygiene wrote" >&2
 		echo "gate: the rewrite did not match the seal it came from, so it was not used" >&2
 	fi
@@ -490,8 +490,8 @@ cleanup() {
 	# This one is for the runs that do not get that far, so that they keep
 	# what they wrote.
 	seal_artifact
-	completa_el_sello
-	retira_running
+	finish_seal
+	remove_running
 	if ! emit_final_verdict; then
 		[ "${rc}" -eq 0 ] && rc=1
 	fi
@@ -1092,17 +1092,17 @@ def sub(path, old, new, n=1):
     open(path, 'w', encoding='utf-8').write(s.replace(old, new))
 hnsw = os.path.join(root, 'hnsw')
 nay = os.path.join(root, 'naylamp')
-if mut == 'sinreparar':
+if mut == 'norepair':
     sub(os.path.join(hnsw, 'delete.go'), '\t\tidx.repairNeighborhood(neighbors, layer)\n', '')
-elif mut == 'fuga':
+elif mut == 'leak':
     sub(os.path.join(nay, 'operations.go'),
         '\tif err := c.store.Delete(id); err != nil {\n\t\treturn err\n\t}\n\tc.index.Delete(id)\n\treturn nil',
         '\tc.index.Delete(id)\n\treturn nil')
-elif mut == 'fantasma':
+elif mut == 'ghost':
     sub(os.path.join(nay, 'operations.go'), '\tc.index.Delete(id)\n', '')
 elif mut == 'ef18':
     sub(os.path.join(hnsw, 'hnsw.go'), '\tDefaultEfSearch = 300', '\tDefaultEfSearch = 18')
-elif mut == 'relleno':
+elif mut == 'padding':
     sub(os.path.join(hnsw, 'search.go'),
         '\tif k < len(found) {\n\t\tfound = found[:k]\n\t}\n',
         '\tif k < len(found) {\n\t\tfound = found[:k]\n\t}\n'
@@ -1271,17 +1271,17 @@ phase_red() {
 
 	# Row 1, clause (ii). It removes the repair that deleteLocked makes. Without
 	# it a node can lose every neighbor and no search reaches it.
-	red_row P1.red.reach sinreparar dst "${RUN_SWEEP}" "${SWEEP_TIMEOUT}" \
+	red_row P1.red.reach norepair dst "${RUN_SWEEP}" "${SWEEP_TIMEOUT}" \
 		"$(failure_re P1.reach)" none
 
 	# Row 2, the store. It skips the delete in the store and leaves the ids of
 	# the index right, so clause (i) still holds.
-	red_row P1.red.ledger fuga dst "${RUN_SWEEP}" "${SWEEP_TIMEOUT}" \
+	red_row P1.red.ledger leak dst "${RUN_SWEEP}" "${SWEEP_TIMEOUT}" \
 		"$(failure_re P1.ledger)" cut "$(failure_re P1.exact)"
 
 	# Row 3, clause (i). It skips the delete in the index, which keeps a node
 	# for an id that was deleted.
-	red_row P1.red.ghost fantasma dst "${RUN_SWEEP}" "${SWEEP_TIMEOUT}" \
+	red_row P1.red.ghost ghost dst "${RUN_SWEEP}" "${SWEEP_TIMEOUT}" \
 		"$(failure_re P1.exact)" cut "$(failure_re P1.ledger)"
 
 	# Row 4, clause (iii), the recall. It lowers a default of the search
@@ -1300,7 +1300,7 @@ phase_red() {
 	# Row 5, clause (iii), the shape of the answer. With 50,000 live ids a query
 	# for ten always finds ten, so this mutation shows only in the query that
 	# asks for more ids than there are.
-	red_row P1.red.shape relleno dst "${RUN_POINT}" "${POINT_TIMEOUT}" \
+	red_row P1.red.shape padding dst "${RUN_POINT}" "${POINT_TIMEOUT}" \
 		"P1\.point\.shape: .*$(failure_re P1.point.shape)" \
 		runs "P1\.point\.floor: .*$(failure_re P1.point.floor)" \
 		'P1\.point\.floor: recall@[0-9]+ = [0-9.]+ over'
@@ -1546,11 +1546,11 @@ if [ "${cmd}" = seals ]; then
 		# line `closed:` comes from an older version, which did not finish them,
 		# and is reported as that.
 		n_esp="$(seal_line "${d}" expected | tr ' ' '\n' | grep -c . || true)"
-		n_ver="$(seal_line "${d}" verdicts | tr ' ' '\n' | grep -c . || true)"
+		n_verdicts="$(seal_line "${d}" verdicts | tr ' ' '\n' | grep -c . || true)"
 		if ! grep -q '^closed:' "${d}/SEALED" 2>/dev/null; then
-			echo "gate:         seal of an older version, which did not finish them: ${n_ver} verdicts of ${n_esp} expected"
-		elif [ "${n_esp}" -ne "${n_ver}" ]; then
-			echo "gate:         SHORT: ${n_ver} verdicts of ${n_esp} expected; the file does not say why"
+			echo "gate:         seal of an older version, which did not finish them: ${n_verdicts} verdicts of ${n_esp} expected"
+		elif [ "${n_esp}" -ne "${n_verdicts}" ]; then
+			echo "gate:         SHORT: ${n_verdicts} verdicts of ${n_esp} expected; the file does not say why"
 		fi
 	done
 	# A run replaces an older one that expected the same checks, and only when it
@@ -1600,7 +1600,7 @@ not checked by this gate:
 NOTCHECKED
 
 mkdir -p "${OUT_LOCAL}"
-escribe_running
+write_running
 
 if [ "${cmd}" != pre ]; then
 	require_hosts_reachable

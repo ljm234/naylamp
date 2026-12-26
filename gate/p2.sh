@@ -36,9 +36,9 @@ if [ ! -r "${GATE_DIR}/cert-margin.sh" ]; then
 	exit 2
 fi
 . "${GATE_DIR}/cert-margin.sh"
-case "${CERT_MARGEN_SEG:-}" in
+case "${CERT_MARGIN_S:-}" in
 	''|*[!0-9]*)
-		echo "gate: CERT_MARGEN_SEG is not a number of seconds: '${CERT_MARGEN_SEG:-}'" >&2
+		echo "gate: CERT_MARGIN_S is not a number of seconds: '${CERT_MARGIN_S:-}'" >&2
 		exit 2
 		;;
 esac
@@ -85,14 +85,14 @@ REHEARSAL="${NAYLAMP_P2_LOCAL:-}"
 
 # ---- hosts or rehearsal ----
 #
-# ES_FIERRO=1 drives the three hosts over ssh, and ES_FIERRO=0 is the rehearsal
+# IS_IRON=1 drives the three hosts over ssh, and IS_IRON=0 is the rehearsal
 # on loopback.
-ES_FIERRO=0
+IS_IRON=0
 if [ "${REHEARSAL}" != 1 ]; then
-	ES_FIERRO=1
+	IS_IRON=1
 fi
 
-if [ "${ES_FIERRO}" -eq 1 ]; then
+if [ "${IS_IRON}" -eq 1 ]; then
 	# common.sh brings run_on, ask_on, read_on, copy_to, the hosts, the ids and
 	# the ports. It refuses to go on without NAYLAMP_GATE_HOSTS,
 	# NAYLAMP_GATE_PRIVATE or NAYLAMP_GATE_KEY.
@@ -108,15 +108,15 @@ if [ "${ES_FIERRO}" -eq 1 ]; then
 	# The mutant goes to a path of its own. gate/deploy.sh puts the real build
 	# in naylamp/bin/naylampd, and gate/omnibus.sh compares the sha256 of that
 	# file on the three hosts.
-	MUT_REMOTO="naylamp/bin/naylampd-mutante"
-	MUT_PORT_FIERRO=9411
-	MUT_CLIENT_PORT_FIERRO=9500
+	MUT_REMOTE="naylamp/bin/naylampd-mutant"
+	MUT_PORT_IRON=9411
+	MUT_CLIENT_PORT_IRON=9500
 	# gate/cluster.sh starts the nodes on the hosts, and takes their extra flags
 	# from this variable. What it held before is not used.
 	export NAYLAMP_GATE_NODE_FLAGS="${P2_NODE_FLAGS}"
 	# How long a query, or an operation of the workload, may wait for a leader,
 	# in seconds. Here each try is an ssh connection of its own.
-	LIDER_MAX=30
+	LEADER_MAX=30
 else
 	# ---- the nodes of the rehearsal ----
 	#
@@ -130,22 +130,22 @@ else
 	CLIENT_PORT="${P2_CLIENT_PORT}"
 	MUT_PORTS=("${P2_MUT_PORTS[@]}")
 	MUT_CLIENT_PORT="${P2_MUT_CLIENT_PORT}"
-	LIDER_MAX=10
+	LEADER_MAX=10
 fi
 
-# NOMBRE_CORRIDA is the name of the run, made once for the banner, the marker
+# RUN_NAME is the name of the run, made once for the banner, the marker
 # and timings.txt.
-if [ "${ES_FIERRO}" -eq 1 ]; then
-	NOMBRE_CORRIDA="p2-${RUN_ID}"
+if [ "${IS_IRON}" -eq 1 ]; then
+	RUN_NAME="p2-${RUN_ID}"
 else
-	NOMBRE_CORRIDA="p2-local-${RUN_ID}"
+	RUN_NAME="p2-local-${RUN_ID}"
 fi
 
 # The name decides what `make clean` does. The Makefile goes by its form:
 # p2-local-<run id> is the output of a rehearsal and is removed. p2-<run id> is
 # the output of a run on the hosts. It is kept when it holds SEALED, and without
 # that file make refuses to clean unless UNSEALED_OK=1 is given.
-if [ "${ES_FIERRO}" -eq 1 ]; then
+if [ "${IS_IRON}" -eq 1 ]; then
 	FLEET="${OUT_DIR}/p2-fleet-${RUN_ID}"
 	OUT_LOCAL="${OUT_DIR}/p2-${RUN_ID}"
 else
@@ -154,12 +154,13 @@ else
 fi
 MANIFEST="${OUT_LOCAL}/manifest.txt"
 BIN="${OUT_DIR}/p2-naylampd"   # one for every run, so that a rehearsal does not copy it
-# BIN_NODOS is what the nodes run. On the hosts it is the build for linux/arm64
-# that gate/build.sh leaves, and BIN only reads the copies of their data.
-if [ "${ES_FIERRO}" -eq 1 ]; then
-	BIN_NODOS="${OUT_DIR}/naylampd"
+# NODE_BINARY is what the nodes run. On the hosts it is the build for
+# linux/arm64 that gate/build.sh leaves, and BIN only reads the copies of their
+# data.
+if [ "${IS_IRON}" -eq 1 ]; then
+	NODE_BINARY="${OUT_DIR}/naylampd"
 else
-	BIN_NODOS="${BIN}"
+	NODE_BINARY="${BIN}"
 fi
 CERT_DIR="${OUT_DIR}/certs"
 
@@ -168,20 +169,20 @@ EXPECTED=""
 COMPLETED=0
 RUN_STARTED=0
 CHECK_FAILED=0
-EMITIDO=0
+EMITTED=0
 # What the seal says about the run. It is here because the seal is written in
-# phase_hygiene_fierro and finished in al_salir, and neither one calls the
-# other. SELLO_ESCRITO_AQUI is 1 only when this run wrote the seal.
-SELLO_ESCRITO_AQUI=0
-SUBCOMANDO=""
-ARRANCO_A=""
+# phase_hygiene_iron and finished in on_exit, and neither one calls the
+# other. SEAL_WRITTEN_HERE is 1 only when this run wrote the seal.
+SEAL_WRITTEN_HERE=0
+SUBCOMMAND=""
+STARTED_AT=""
 PROV_HEAD=""
 PROV_DIRTY=""
 PROV_SHA=""
-PID_EN_VUELO=""
-# HOSTS_EN_USO is 1 once this run has begun to use the hosts and until their logs
-# are in its output.
-HOSTS_EN_USO=0
+IN_FLIGHT_PID=""
+# HOSTS_IN_USE is 1 once this run has begun to use the hosts and until their
+# logs are in its output.
+HOSTS_IN_USE=0
 
 note() { printf 'gate: %s\n' "$*" >&2; }
 pass() { printf 'gate: PASS %s\n' "$*" >&2; }
@@ -216,7 +217,7 @@ not_run() {
 }
 
 emit_final_verdict() {
-	EMITIDO=1
+	EMITTED=1
 	if [ -z "${EXPECTED}" ]; then
 		[ "${RUN_STARTED}" -eq 0 ] && return 0
 		echo "gate: NOT A SUCCESS; the run ended before its first check" >&2
@@ -231,7 +232,7 @@ emit_final_verdict() {
 	if [ "${COMPLETED}" -eq 1 ] && [ -z "${bad}" ]; then
 		# The last line of a run on the hosts says that it was one. The text of
 		# the rehearsal is matched by gate/p2-guard-test.sh.
-		if [ "${ES_FIERRO}" -eq 1 ]; then
+		if [ "${IS_IRON}" -eq 1 ]; then
 			echo "gate: all IRON checks passed (${EXPECTED})"
 		else
 			echo "gate: all rehearsal checks passed (${EXPECTED})"
@@ -253,7 +254,7 @@ emit_final_verdict() {
 T_WORKLOAD=""
 T_RECOVER=""
 T_OVERHEAD=""
-ahora() { /usr/bin/python3 -c 'import time; print("%.3f" % time.time())'; }
+now() { /usr/bin/python3 -c 'import time; print("%.3f" % time.time())'; }
 delta() { /usr/bin/python3 -c "print('%.2f' % ($2 - $1))"; }
 
 # ---- the banner ----
@@ -268,19 +269,19 @@ banner() {
 	#
 	# A run on the hosts has a text of its own. Its output cannot be made again,
 	# so it has to say what it was.
-	if [ "${ES_FIERRO}" -eq 1 ]; then
-		banner_fierro
-		banner_fierro >&2
+	if [ "${IS_IRON}" -eq 1 ]; then
+		banner_iron
+		banner_iron >&2
 	else
-		banner_ensayo
-		banner_ensayo >&2
+		banner_rehearsal
+		banner_rehearsal >&2
 	fi
 }
 
-banner_fierro() {
+banner_iron() {
 	cat <<BANNER
 ================================================================================
-NAYLAMP PHASE 2 GATE, IRON. run id ${NOMBRE_CORRIDA}
+NAYLAMP PHASE 2 GATE, IRON. run id ${RUN_NAME}
 THIS IS GATE EVIDENCE. The artifact of this run is sealed when it ends.
 
 WHAT IT TESTS: that an acknowledged write survives a power cut. Three real
@@ -305,10 +306,10 @@ WITNESS: the list of acknowledged writes, kept on this machine, which is not cut
 BANNER
 }
 
-banner_ensayo() {
+banner_rehearsal() {
 	cat <<BANNER
 ================================================================================
-NAYLAMP PHASE 2 GATE. run id ${NOMBRE_CORRIDA}
+NAYLAMP PHASE 2 GATE. run id ${RUN_NAME}
 This is NOT gate evidence, and it seals nothing.
 
 WHAT THIS REHEARSAL TESTS: this script. Three folders on 127.0.0.1 stand for the
@@ -317,7 +318,7 @@ three hosts, and the binaries are built for this machine.
 WHAT IT DOES NOT TEST: that an acknowledged write survives a power cut. Its cut is
 kill -9, which ends the process and leaves the page cache alone, so a write
 survives it whether or not it was synced. Five verdicts are NOT RUN for that
-reason: P2.pre.sysrq, P2.cut.bytes, P2.cut.envuelo, P2.red.barrier and
+reason: P2.pre.sysrq, P2.cut.bytes, P2.cut.inflight, P2.red.barrier and
 P2.red.fires.
 
 WHAT IT CUTS: the Raft log of naylampd (engine/raft/storage.go), which syncs its
@@ -345,22 +346,22 @@ vec_for() {
 
 # ---- the nodes ----
 
-# addr_de <n>: where node n listens. In the rehearsal it is loopback with a port
+# addr_of <n>: where node n listens. In the rehearsal it is loopback with a port
 # for each node, and on the hosts the private address with one port for all, as
 # in gate/cluster.sh.
-addr_de() {
-	if [ "${ES_FIERRO}" -eq 1 ]; then
+addr_of() {
+	if [ "${IS_IRON}" -eq 1 ]; then
 		printf '%s:%s' "${PRIV[$1]}" "${NODE_PORT}"
 	else
 		printf '%s:%s' "${HOSTADDR}" "${NODE_PORTS[$1]}"
 	fi
 }
 
-# addr_cliente: where the client listens in the rehearsal. On the hosts the
+# client_addr: where the client listens in the rehearsal. On the hosts the
 # client runs inside host 1, because PRIV[1] is the address of that host and
 # this machine cannot bind it.
-addr_cliente() {
-	if [ "${ES_FIERRO}" -eq 1 ]; then
+client_addr() {
+	if [ "${IS_IRON}" -eq 1 ]; then
 		printf '%s:%s' "${PRIV[1]}" "${CLIENT_PORT}"
 	else
 		printf '%s:%s' "${HOSTADDR}" "${CLIENT_PORT}"
@@ -372,7 +373,7 @@ peers_of() {
 	for j in "${NODE_IDS[@]}"; do
 		if [ "$j" != "$n" ]; then
 			[ -n "$peers" ] && peers="${peers},"
-			peers="${peers}${j}=$(addr_de "$j")"
+			peers="${peers}${j}=$(addr_of "$j")"
 		fi
 	done
 	printf '%s' "${peers}"
@@ -382,7 +383,7 @@ group_spec() {
 	local g="" j
 	for j in "${NODE_IDS[@]}"; do
 		[ -n "$g" ] && g="${g},"
-		g="${g}${j}=$(addr_de "$j")"
+		g="${g}${j}=$(addr_of "$j")"
 	done
 	printf '%s' "${g}"
 }
@@ -418,14 +419,14 @@ launch_node() {
 node_pid() { cat "${OUT_LOCAL}/node$1.pid" 2>/dev/null || true; }
 node_alive() { local p; p="$(node_pid "$1")"; [ -n "${p}" ] && kill -0 "${p}" 2>/dev/null; }
 
-# lineas_listening counts how many times a node has said that it is listening.
+# listening_lines counts how many times a node has said that it is listening.
 # The log is appended to across starts, so what says that a node started again
 # is that the count went up, and not that the line is there.
 #
 # It gives one number. With `grep -c ... || echo 0` a log that exists without
 # the line would give two, because grep prints 0 and also exits 1, and the
 # comparison of the caller would fail. Anything that is not a number becomes 0.
-lineas_listening() {
+listening_lines() {
 	local n
 	n="$(head -1 <<< "$(grep -c 'listening' "${FLEET}/node$1.log" 2>/dev/null)")"
 	case "${n}" in
@@ -438,9 +439,9 @@ lineas_listening() {
 # pid is alive. The line says that it happened, and the pid that it belongs to a
 # process that is still there.
 wait_listening() {
-	local n="$1" antes="${2:-0}" i
+	local n="$1" before="${2:-0}" i
 	for i in $(seq 1 100); do
-		if [ "$(lineas_listening "$n")" -gt "${antes}" ] && node_alive "$n"; then
+		if [ "$(listening_lines "$n")" -gt "${before}" ] && node_alive "$n"; then
 			return 0
 		fi
 		sleep 0.1
@@ -457,16 +458,16 @@ wait_listening() {
 client_op() {
 	local out rc
 	set +e
-	if [ "${ES_FIERRO}" -eq 1 ]; then
+	if [ "${IS_IRON}" -eq 1 ]; then
 		out="$(run_on 1 "cd naylamp && NAYLAMP_TLS_CERT=certs/node-${CLIENT_ID}.pem NAYLAMP_TLS_KEY=certs/node-${CLIENT_ID}-key.pem NAYLAMP_TLS_CA=certs/ca.pem ./bin/naylampd client -listen ${PRIV[1]}:${CLIENT_PORT} -group '$(group_spec)' -dim ${DIM} $* ; echo __RC__=\$?" 2>&1)"
-		rc="$(estado_del_cliente "${out}")"
+		rc="$(client_status "${out}")"
 		out="$(printf '%s' "${out}" | sed '$d')"
 	else
 		out="$(NAYLAMP_TLS_CERT="${CERT_DIR}/node-${CLIENT_ID}.pem" \
 			NAYLAMP_TLS_KEY="${CERT_DIR}/node-${CLIENT_ID}-key.pem" \
 			NAYLAMP_TLS_CA="${CERT_DIR}/ca.pem" \
 			"${BIN}" client \
-				-listen "$(addr_cliente)" \
+				-listen "$(client_addr)" \
 				-group "$(group_spec)" \
 				-dim "${DIM}" \
 				"$@" </dev/null 2>&1)"
@@ -477,11 +478,11 @@ client_op() {
 }
 committed() { [[ ${1##*$'\n'} == 'exit=0' ]]; }
 
-# estado_del_cliente <output>: the status of a client that ran inside host 1. It
+# client_status <output>: the status of a client that ran inside host 1. It
 # comes back as the last line, whole. Looked for anywhere in the output, a text
 # printed by the client could pass for it. An output without that line gives 2,
 # so an answer that cannot be read is not a success.
-estado_del_cliente() {
+client_status() {
 	case "$(printf '%s' "$1" | tail -1)" in
 		__RC__=0) printf 0 ;;
 		__RC__=[0-9]*) printf 1 ;;
@@ -489,42 +490,43 @@ estado_del_cliente() {
 	esac
 }
 
-# espera_consulta <k> [id]: asks for the k points nearest to the one of that id,
-# or of id 1, until the cluster answers, for LIDER_MAX seconds. A search needs a
-# leader, and unlike a write it leaves no entry that the manifest does not name.
-# What the client said last stays in RESPUESTA, so that a failure can say why.
-RESPUESTA=""
-espera_consulta() {
-	local fin=$(( SECONDS + LIDER_MAX )) vec
+# wait_for_query <k> [id]: asks for the k points nearest to the one of that id,
+# or of id 1, until the cluster answers, for LEADER_MAX seconds. A search needs
+# a leader, and unlike a write it leaves no entry that the manifest does not
+# name. What the client said last stays in ANSWER, so that a failure can say
+# why.
+ANSWER=""
+wait_for_query() {
+	local deadline=$(( SECONDS + LEADER_MAX )) vec
 	vec="$(vec_for "${2:-1}")"
 	while :; do
-		RESPUESTA="$(client_op -op search -vec "${vec}" -k "$1")"
-		committed "${RESPUESTA}" && return 0
-		[ "${SECONDS}" -ge "${fin}" ] && return 1
+		ANSWER="$(client_op -op search -vec "${vec}" -k "$1")"
+		committed "${ANSWER}" && return 0
+		[ "${SECONDS}" -ge "${deadline}" ] && return 1
 		sleep 0.25
 	done
 }
-en_una_linea() { printf '%s' "$1" | tr '\n' ' ' | cut -c1-200; }
+on_one_line() { printf '%s' "$1" | tr '\n' ' ' | cut -c1-200; }
 
 # manifest_op put <id> <vector>, or manifest_op del <id>: one operation of the
 # workload, and its line in the manifest. While it has no answer it is sent
-# again, for LIDER_MAX seconds. A try with no answer leaves a line that ends with
-# `uncertain`: it was sent, so it may be in the log or not, and it is not one
-# that the cut can lose. Without that line its id would read as one that nobody
-# wrote.
+# again, for LEADER_MAX seconds. A try with no answer leaves a line that ends
+# with `uncertain`: it was sent, so it may be in the log or not, and it is not
+# one that the cut can lose. Without that line its id would read as one that
+# nobody wrote.
 manifest_op() {
-	local fin=$(( SECONDS + LIDER_MAX )) out
-	local -a orden=(-op "$1" -id "$2")
-	[ $# -lt 3 ] || orden+=(-vec "$3")
+	local deadline=$(( SECONDS + LEADER_MAX )) out
+	local -a command=(-op "$1" -id "$2")
+	[ $# -lt 3 ] || command+=(-vec "$3")
 	while :; do
-		out="$(client_op "${orden[@]}")"
+		out="$(client_op "${command[@]}")"
 		if committed "${out}"; then
 			echo "$*" >> "${MANIFEST}"
 			return 0
 		fi
 		echo "$* uncertain" >> "${MANIFEST}"
 		printf '%s\n' "${out}" >> "${OUT_LOCAL}/client-failures.txt"
-		[ "${SECONDS}" -lt "${fin}" ] || return 1
+		[ "${SECONDS}" -lt "${deadline}" ] || return 1
 		sleep 0.25
 	done
 }
@@ -560,17 +562,17 @@ entry_log_bytes() {
 # Every question goes through ask_on or read_on, so a host that cannot be read
 # is an answer of its own and not a clean one.
 
-# boot_id_de <n>: the boot id of the kernel. It changes if the machine restarted
+# boot_id_of <n>: the boot id of the kernel. It changes if the machine restarted
 # and only then, so it does not take a daemon that died for a restart, or miss a
 # machine that came back at once.
-boot_id_de() {
+boot_id_of() {
 	local v
 	v="$(read_on "$1" "0" 'cat /proc/sys/kernel/random/boot_id')" || return 2
 	printf '%s' "$(printf '%s' "${v}" | tr -d '[:space:]')"
 }
 
-# sysrq_de <n>: the value of /proc/sys/kernel/sysrq on that host.
-sysrq_de() {
+# sysrq_of <n>: the value of /proc/sys/kernel/sysrq on that host.
+sysrq_of() {
 	local v
 	v="$(read_on "$1" "0" 'cat /proc/sys/kernel/sysrq')" || return 2
 	printf '%s' "$(printf '%s' "${v}" | tr -d '[:space:]')"
@@ -581,42 +583,42 @@ sysrq_de() {
 # They are functions so that gate/p2-iron-test.sh can run the real ones. A test
 # that wrote the comparison again would stay green after a change here.
 
-# mayoria_de <total>: the size of a majority, as cluster.Config.Quorum()
+# majority_of <total>: the size of a majority, as cluster.Config.Quorum()
 # computes it in engine/cluster/config.go.
-mayoria_de() { printf '%s' "$(( $1 / 2 + 1 ))"; }
+majority_of() { printf '%s' "$(( $1 / 2 + 1 ))"; }
 
-# corte_completo <restarted> <total>: whether the cut counts. All three have to
+# cut_whole <restarted> <total>: whether the cut counts. All three have to
 # restart. If one stays up, Raft repairs the others from it, and what the checks
 # below would see is replication and not durability.
-corte_completo() { [ "$1" -eq "$2" ]; }
+cut_whole() { [ "$1" -eq "$2" ]; }
 
-# faithful_suficiente <faithful> <total>: whether enough copies verified. A
+# faithful_enough <faithful> <total>: whether enough copies verified. A
 # majority is enough, because a write is acknowledged once a majority has it on
 # disk, and the third replica may not have it yet.
 #
 # It holds for a write that was acknowledged just before the cut too. If a
 # majority does not have that one, an acknowledged write was lost, which is what
 # this gate looks for.
-faithful_suficiente() { [ "$1" -ge "$(mayoria_de "$2")" ]; }
+faithful_enough() { [ "$1" -ge "$(majority_of "$2")" ]; }
 
-# identidad_confirmada <running sha> <mutant sha> <real sha>: whether the binary
-# that runs is the mutant. That it differs from the real one would not be enough,
-# because any other file differs from it too.
-identidad_confirmada() { [ -n "$1" ] && [ "$1" = "$2" ] && [ "$1" != "$3" ]; }
+# identity_confirmed <running sha> <mutant sha> <real sha>: whether the binary
+# that runs is the mutant. That it differs from the real one would not be
+# enough, because any other file differs from it too.
+identity_confirmed() { [ -n "$1" ] && [ "$1" = "$2" ] && [ "$1" != "$3" ]; }
 
-# ventana_dentro <seconds>: whether the time between a write and the cut is
-# within VENTANA_MAX.
-ventana_dentro() { [ "$(/usr/bin/python3 -c "print(1 if $1 > ${VENTANA_MAX} else 0)")" = 0 ]; }
+# window_within <seconds>: whether the time between a write and the cut is
+# within WINDOW_MAX.
+window_within() { [ "$(/usr/bin/python3 -c "print(1 if $1 > ${WINDOW_MAX} else 0)")" = 0 ]; }
 
-# testigo_veredicto <size> <seed> <tail>: what the size of the canary file means
+# canary_verdict <size> <seed> <tail>: what the size of the canary file means
 # after the cut.
-testigo_veredicto() {
-	local d="$1" sem="$2" col="$3"
-	case "${d}" in ''|*[!0-9]*) printf 'ilegible'; return ;; esac
-	if [ "${d}" -lt "${sem}" ]; then printf 'bajo-semilla'
-	elif [ "${d}" -eq "${sem}" ]; then printf 'seco'
-	elif [ "${d}" -ge $(( sem + col )) ]; then printf 'entero'
-	else printf 'parcial'
+canary_verdict() {
+	local d="$1" seed="$2" tail="$3"
+	case "${d}" in ''|*[!0-9]*) printf 'unreadable'; return ;; esac
+	if [ "${d}" -lt "${seed}" ]; then printf 'below-seed'
+	elif [ "${d}" -eq "${seed}" ]; then printf 'dry'
+	elif [ "${d}" -ge $(( seed + tail )) ]; then printf 'whole'
+	else printf 'partial'
 	fi
 }
 
@@ -626,25 +628,25 @@ testigo_veredicto() {
 # nothing to show that the power really went out. This file does. It is written
 # in two steps:
 #
-#   testigo_siembra  makes the file with SEMILLA bytes and syncs it and its
-#                    folder, so that part is there after any restart
-#   testigo_cola     adds COLA bytes and syncs nothing
+#   canary_plant  makes the file with SEED bytes and syncs it and its
+#                 folder, so that part is there after any restart
+#   canary_grow   adds TAIL bytes and syncs nothing
 #
-# After the cut, a size of SEMILLA means that the bytes that were not synced are
-# gone, and the power went. SEMILLA+COLA means that nothing was cut, or that the
+# After the cut, a size of SEED means that the bytes that were not synced are
+# gone, and the power went. SEED+TAIL means that nothing was cut, or that the
 # filesystem had written them by itself, which ext4 does about every 30 seconds
 # on these hosts.
 #
 # So a tail that is gone is proof, however long it waited, and one that is there
-# says nothing when it waited more than VENTANA_MAX seconds. A restart that is
+# says nothing when it waited more than WINDOW_MAX seconds. A restart that is
 # not a power cut changes the boot id too, and the system syncs before it. This
 # file is what tells the two apart, so it is looked at on each of the three.
-TESTIGO_REMOTO="naylamp/testigo-corte.bin"
-TESTIGO_SEMILLA=4096
-TESTIGO_COLA=65536
-VENTANA_MAX=5
+CANARY_REMOTE="naylamp/canary.bin"
+CANARY_SEED=4096
+CANARY_TAIL=65536
+WINDOW_MAX=5
 
-testigo_siembra() {
+canary_plant() {
 	local n="$1"
 	# Only the file and its folder are synced. A plain `sync` writes the whole
 	# page cache of the host, with the Raft log in it, and would do by itself
@@ -655,9 +657,9 @@ testigo_siembra() {
 	# does not fall back to `sync`.
 	ask_on "${n}" "python3 -c \"
 import os
-d = os.path.dirname('${TESTIGO_REMOTO}') or '.'
-f = os.open('${TESTIGO_REMOTO}', os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
-os.write(f, b'\\0' * ${TESTIGO_SEMILLA})
+d = os.path.dirname('${CANARY_REMOTE}') or '.'
+f = os.open('${CANARY_REMOTE}', os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+os.write(f, b'\\0' * ${CANARY_SEED})
 os.fsync(f)
 os.close(f)
 h = os.open(d, os.O_RDONLY)
@@ -666,15 +668,16 @@ os.close(h)
 \""
 }
 
-# testigo_cola: the command that adds the tail. It travels with the cut, in the
-# same connection, so what passes between the two does not depend on the network.
-testigo_cola() { printf 'head -c %s /dev/zero >> %s' "${TESTIGO_COLA}" "${TESTIGO_REMOTO}"; }
+# canary_grow: the command that adds the tail. It travels with the cut, in the
+# same connection, so what passes between the two does not depend on the
+# network.
+canary_grow() { printf 'head -c %s /dev/zero >> %s' "${CANARY_TAIL}" "${CANARY_REMOTE}"; }
 
-# testigo_tamano <n>: the size of the canary as a plain number. `wc -c` puts
+# canary_size <n>: the size of the canary as a plain number. `wc -c` puts
 # spaces before it on BSD and macOS, and the comparisons need the digits alone.
-testigo_tamano() {
+canary_size() {
 	local n="$1" v
-	v="$(read_on "${n}" "0" "wc -c < ${TESTIGO_REMOTO}")" || return 2
+	v="$(read_on "${n}" "0" "wc -c < ${CANARY_REMOTE}")" || return 2
 	v="$(printf '%s' "${v}" | tr -d '[:space:]')"
 	case "${v}" in
 		''|*[!0-9]*) return 2 ;;
@@ -682,111 +685,112 @@ testigo_tamano() {
 	printf '%s' "${v}"
 }
 
-# corta_en <n> [<command>]: the cut. The host runs the command if there is one,
+# cut_on <n> [<command>]: the cut. The host runs the command if there is one,
 # says that it is about to cut, waits a moment so that the word gets out, and
-# restarts without syncing. The instant when the word arrives goes to a file. The
-# cut comes CORTE_ESPERA seconds after the host said it, so never later than that
-# instant and CORTE_ESPERA together.
+# restarts without syncing. The instant when the word arrives goes to a file.
+# The cut comes CUT_WAIT seconds after the host said it, so never later than
+# that instant and CUT_WAIT together.
 #
 # Nothing closes the connection of a host that lost power. ssh ends by itself
 # when ServerAlive finds no answer, and its status says nothing.
-CORTE_ESPERA=0.2
-corta_en() {
-	local n="$1" antes="${2:-true}" palabra
+CUT_WAIT=0.2
+cut_on() {
+	local n="$1" before="${2:-true}" word
 	# -n makes sudo fail when it needs a password, instead of waiting for one.
-	run_on "${n}" "${antes} && sudo -n sh -c 'echo cutting; sleep ${CORTE_ESPERA}; echo b > /proc/sysrq-trigger'" 2>/dev/null \
-		| while IFS= read -r palabra; do
-			[ "${palabra}" = cutting ] && ahora > "${OUT_LOCAL}/corte-${n}.txt"
+	run_on "${n}" "${before} && sudo -n sh -c 'echo cutting; sleep ${CUT_WAIT}; echo b > /proc/sysrq-trigger'" 2>/dev/null \
+		| while IFS= read -r word; do
+			[ "${word}" = cutting ] && now > "${OUT_LOCAL}/cut-${n}.txt"
 		done || true
 }
 
-# dijo_que_cortaba <n>: whether that host got as far as the cut.
-dijo_que_cortaba() { [ -s "${OUT_LOCAL}/corte-$1.txt" ]; }
+# said_it_was_cutting <n>: whether that host got as far as the cut.
+said_it_was_cutting() { [ -s "${OUT_LOCAL}/cut-$1.txt" ]; }
 
-# corta_los_tres [<command>]: cuts the three at the same time, and waits until
+# cut_all_three [<command>]: cuts the three at the same time, and waits until
 # each one has said that it is about to, or its ssh has ended without the word.
-# T_CORTE is the instant of the last cut, and empty when no host said it.
+# T_CUT is the instant of the last cut, and empty when no host said it.
 #
-# The ssh of each cut stays in PIDS_CORTE and is not waited for here. It ends
+# The ssh of each cut stays in CUT_PIDS and is not waited for here. It ends
 # some seconds after the host is gone, and that time is not part of the window.
-T_CORTE=""
-PIDS_CORTE=""
-corta_los_tres() {
-	local antes="${1:-true}" n pid faltan
+T_CUT=""
+CUT_PIDS=""
+cut_all_three() {
+	local before="${1:-true}" n pid missing
 	declare -a pids=()
-	PIDS_CORTE=""
+	CUT_PIDS=""
 	for n in "${NODE_IDS[@]}"; do
-		rm -f -- "${OUT_LOCAL}/corte-${n}.txt"
-		corta_en "$n" "${antes}" &
+		rm -f -- "${OUT_LOCAL}/cut-${n}.txt"
+		cut_on "$n" "${before}" &
 		pids[$n]=$!
-		PIDS_CORTE="${PIDS_CORTE} $!"
+		CUT_PIDS="${CUT_PIDS} $!"
 	done
 	while :; do
-		faltan=0
+		missing=0
 		for n in "${NODE_IDS[@]}"; do
 			pid="${pids[$n]}"
-			if ! dijo_que_cortaba "$n" && kill -0 "${pid}" 2>/dev/null; then
-				faltan=$((faltan + 1))
+			if ! said_it_was_cutting "$n" && kill -0 "${pid}" 2>/dev/null; then
+				missing=$((missing + 1))
 			fi
 		done
-		[ "${faltan}" -eq 0 ] && break
+		[ "${missing}" -eq 0 ] && break
 		sleep 0.1
 	done
 	# `|| true`, because with no file at all cat fails, and set -e would end the
 	# run here.
-	T_CORTE="$({ cat "${OUT_LOCAL}"/corte-[0-9].txt 2>/dev/null || true; } \
-		| /usr/bin/python3 -c "import sys; t = [float(x) for x in sys.stdin.read().split()]; print('%.3f' % (max(t) + ${CORTE_ESPERA}) if t else '')")"
+	T_CUT="$({ cat "${OUT_LOCAL}"/cut-[0-9].txt 2>/dev/null || true; } \
+		| /usr/bin/python3 -c "import sys; t = [float(x) for x in sys.stdin.read().split()]; print('%.3f' % (max(t) + ${CUT_WAIT}) if t else '')")"
 }
 
-# espera_reinicio <n> <boot id before> <instant of the cut>: waits until the host
-# answers with another boot id, and prints the seconds since the cut. A host that
-# answers with the old one has not gone down yet, and one that cannot be read is
-# down or starting, so a restart too quick to be seen from here is not missed.
+# wait_for_restart <n> <boot id before> <instant of the cut>: waits until the
+# host answers with another boot id, and prints the seconds since the cut. A
+# host that answers with the old one has not gone down yet, and one that cannot
+# be read is down or starting, so a restart too quick to be seen from here is
+# not missed.
 #
-# It returns 1 when the host still has the old boot id after BAJADA_MAX seconds,
-# because then it was not cut, or when VUELTA_MAX seconds pass.
-BAJADA_MAX=60
-VUELTA_MAX=300
-espera_reinicio() {
-	local n="$1" antes="$2" t_corte="$3" ini="${SECONDS}" id
-	while [ $(( SECONDS - ini )) -lt "${VUELTA_MAX}" ]; do
-		if id="$(boot_id_de "${n}")"; then
-			if [ "${id}" != "${antes}" ]; then
-				delta "${t_corte}" "$(ahora)"
+# It returns 1 when the host still has the old boot id after DOWN_MAX seconds,
+# because then it was not cut, or when BACK_MAX seconds pass.
+DOWN_MAX=60
+BACK_MAX=300
+wait_for_restart() {
+	local n="$1" before="$2" t_cut="$3" began="${SECONDS}" id
+	while [ $(( SECONDS - began )) -lt "${BACK_MAX}" ]; do
+		if id="$(boot_id_of "${n}")"; then
+			if [ "${id}" != "${before}" ]; then
+				delta "${t_cut}" "$(now)"
 				return 0
 			fi
-			[ $(( SECONDS - ini )) -ge "${BAJADA_MAX}" ] && break
+			[ $(( SECONDS - began )) -ge "${DOWN_MAX}" ] && break
 		fi
 		sleep 1
 	done
-	delta "${t_corte}" "$(ahora)"
+	delta "${t_cut}" "$(now)"
 	return 1
 }
 
-# sha_del_binario_vivo <n> <pidfile>: the sha256 of the file that the process is
+# live_binary_sha <n> <pidfile>: the sha256 of the file that the process is
 # running, read through /proc/<pid>/exe. The path does not say it: another
 # binary may have been copied over it.
-sha_del_binario_vivo() {
+live_binary_sha() {
 	local n="$1" pidfile="$2"
 	# -n for the same reason as in the cut.
 	read_on "${n}" "0" "sudo -n sha256sum /proc/\$(cat ${pidfile})/exe 2>/dev/null | cut -d' ' -f1"
 }
 
-# copia_fria_de <n>: copies the data folder of a host to this machine. It has to
+# cold_copy_of <n>: copies the data folder of a host to this machine. It has to
 # be after the restart and before the node is started again. A node that has
 # started may have been repaired by the leader, and the copy would show what
 # replication gave back and not what was on disk.
-copia_fria_de() {
-	local n="$1" destino="$2"
+cold_copy_of() {
+	local n="$1" target="$2"
 	# The path comes from the caller, so it is removed only if it is one of the
 	# two forms this run makes, inside its own folder.
-	case "${destino}" in
-		"${OUT_LOCAL}/cold-node"[0-9]|"${OUT_LOCAL}/cold-mutante-node"[0-9]) ;;
-		*) echo "gate: refusing to remove ${destino}: it is not one of this run's cold copies" >&2; return 2 ;;
+	case "${target}" in
+		"${OUT_LOCAL}/cold-node"[0-9]|"${OUT_LOCAL}/cold-mutant-node"[0-9]) ;;
+		*) echo "gate: refusing to remove ${target}: it is not one of this run's cold copies" >&2; return 2 ;;
 	esac
-	rm -rf -- "${destino}"
-	mkdir -p "${destino}"
-	scp "${SSH_OPTS[@]}" -q -r "${NAYLAMP_GATE_USER}@${HOSTS[$n]}:naylamp/data/." "${destino}/" 2>/dev/null
+	rm -rf -- "${target}"
+	mkdir -p "${target}"
+	scp "${SSH_OPTS[@]}" -q -r "${NAYLAMP_GATE_USER}@${HOSTS[$n]}:naylamp/data/." "${target}/" 2>/dev/null
 }
 
 # ---- the marker of a live run ----
@@ -796,13 +800,13 @@ copia_fria_de() {
 # alive. After a kill -9 the process is gone, and the folder can be removed. If
 # the system gives the same pid to another process, the folder stays until the
 # file is removed by hand.
-escribe_running() {
+write_running() {
 	printf 'pid: %s\nrun: %s\nstarted: %s\nscript: %s\nhost: %s\n' \
-		"$$" "${NOMBRE_CORRIDA}" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "gate/p2.sh" "$(hostname)" \
+		"$$" "${RUN_NAME}" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "gate/p2.sh" "$(hostname)" \
 		> "${OUT_LOCAL}/RUNNING"
 }
 
-retira_running() {
+remove_running() {
 	# Both names are written out, with the run id added. The marker is removed
 	# only if it holds the pid of this process, and a folder with any other
 	# name is refused. If the name were taken from somewhere else and did not
@@ -830,16 +834,16 @@ retira_running() {
 # refuses to remove one that does not have it. The output of a run on the hosts
 # cannot be made again, so the script writes the seal by itself.
 #
-# The seal is written while the run is alive and finished in al_salir,
+# The seal is written while the run is alive and finished in on_exit,
 # when it ends. It holds the checks the run expected and the verdicts it
 # gave: a complete run has as many of one as of the other, and one that
 # was killed is short.
 #
-# One flag is enough, SELLO_ESCRITO_AQUI. No subcommand takes the run id of
+# One flag is enough, SEAL_WRITTEN_HERE. No subcommand takes the run id of
 # another run, so this script never works in the folder of another.
-# seal_artifact is called twice in a run, in phase_hygiene_fierro and in
-# al_salir, and the second call finds the seal there.
-es_artefacto_de_fierro() {
+# seal_artifact is called twice in a run, in phase_hygiene_iron and in
+# on_exit, and the second call finds the seal there.
+is_iron_artifact() {
 	# $1 is the name of the folder. The name of a rehearsal is ruled out
 	# first: a seal says that the output is worth keeping, and a rehearsal
 	# must not have one.
@@ -856,9 +860,9 @@ es_artefacto_de_fierro() {
 
 seal_artifact() {
 	# A rehearsal never seals. `make clean` removes its folder.
-	[ "${ES_FIERRO}" -eq 1 ] || return 0
+	[ "${IS_IRON}" -eq 1 ] || return 0
 	[ "${RUN_STARTED}" -eq 1 ] || return 0
-	es_artefacto_de_fierro "$(basename "${OUT_LOCAL}")" || return 0
+	is_iron_artifact "$(basename "${OUT_LOCAL}")" || return 0
 	[ -d "${OUT_LOCAL}" ] || return 0
 	# An empty folder gets no seal, because `make clean` would then keep it for
 	# good. Some phases make the folder and write nothing in it.
@@ -866,14 +870,14 @@ seal_artifact() {
 	# RUNNING does not count as content. The seal is written while the run is
 	# alive, so the marker is there, and it goes away at the end. Every place
 	# that asks whether a folder is empty has to leave it out: here,
-	# artefactos_de_fierro_sin_sello, veredicto_del_sello and the Makefile. If
+	# iron_artifacts_without_seal, verdict_of_the_seal and the Makefile. If
 	# they did not agree, a folder with only that file could be neither sealed
 	# nor removed.
 	[ -n "$(ls -A "${OUT_LOCAL}" 2>/dev/null | grep -vx RUNNING)" ] || return 0
 	if [ -e "${OUT_LOCAL}/SEALED" ]; then
 		# The second call of a run finds the seal of the first one and ends
 		# here. A seal that this run did not write is not touched.
-		[ "${SELLO_ESCRITO_AQUI}" -eq 1 ] && return 0
+		[ "${SEAL_WRITTEN_HERE}" -eq 1 ] && return 0
 		echo "gate: ${OUT_LOCAL}/SEALED exists and this run did not write it, so it is left as it is" >&2
 		return 0
 	fi
@@ -881,8 +885,8 @@ seal_artifact() {
 		echo "Phase 2 iron gate artifact, sealed by gate/p2.sh."
 		echo
 		echo "run id:      ${RUN_ID}"
-		echo "subcommand:  ${SUBCOMANDO:-unknown}"
-		echo "started:     ${ARRANCO_A:-not recorded}"
+		echo "subcommand:  ${SUBCOMMAND:-unknown}"
+		echo "started:     ${STARTED_AT:-not recorded}"
 		echo "sealed:      $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
 		echo "HEAD:        ${PROV_HEAD:-not recorded}"
 		echo "uncommitted: ${PROV_DIRTY:-not recorded}"
@@ -909,15 +913,15 @@ seal_artifact() {
 		echo "gate: the seal could not be written at ${OUT_LOCAL}/SEALED, and make clean refuses while an artifact has none" >&2
 		return 0
 	fi
-	SELLO_ESCRITO_AQUI=1
+	SEAL_WRITTEN_HERE=1
 	note "sealed the artifact: ${OUT_LOCAL}/SEALED"
 }
 
-# The seal is finished in al_salir. A kill -9 between the seal and the exit
+# The seal is finished in on_exit. A kill -9 between the seal and the exit
 # trap leaves it short, with the marker RUNNING beside it, and that can be read
 # from the folder.
-completa_el_sello() {
-	[ "${SELLO_ESCRITO_AQUI}" -eq 1 ] || return 0
+finish_seal() {
+	[ "${SEAL_WRITTEN_HERE}" -eq 1 ] || return 0
 	[ -f "${OUT_LOCAL}/SEALED" ] || return 0
 	# One form of name only. A rehearsal never gets here, because seal_artifact
 	# returns at once and the flag stays at 0.
@@ -927,13 +931,13 @@ completa_el_sello() {
 			echo "gate: the seal was written but NOT completed: ${OUT_LOCAL} is not p2-${RUN_ID}" >&2
 			return 0 ;;
 	esac
-	local esperada marca linea vistas
-	# A SEALED.a-medias left by a process that died while it wrote is removed
+	local wanted mark line seen
+	# A SEALED.part left by a process that died while it wrote is removed
 	# first. The seal keeps `make clean` away from this folder, so nobody else
 	# would remove it.
-	rm -f -- "${OUT_DIR}/p2-${RUN_ID}/SEALED.a-medias"
-	esperada="$(grep -m1 '^expected:' "${OUT_DIR}/p2-${RUN_ID}/SEALED" 2>/dev/null)"
-	marca="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+	rm -f -- "${OUT_DIR}/p2-${RUN_ID}/SEALED.part"
+	wanted="$(grep -m1 '^expected:' "${OUT_DIR}/p2-${RUN_ID}/SEALED" 2>/dev/null)"
+	mark="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
 	# The new text is written beside the seal, checked, and then moved over it
 	# in one step. An edit in place that died half way would leave a seal that
 	# still stops `make clean` and has lost what it said.
@@ -942,22 +946,22 @@ completa_el_sello() {
 	# syntax error that `bash -n` does not see, and the script goes on with the
 	# wrong text and status 0.
 	#
-	# `|| [ -n "${linea}" ]` keeps a last line that has no line feed. `read`
+	# `|| [ -n "${line}" ]` keeps a last line that has no line feed. `read`
 	# returns false on it, and the count of lines below would not show the loss,
 	# because the line `closed:` makes up for it.
-	vistas=0
+	seen=0
 	{
-		while IFS= read -r linea || [ -n "${linea}" ]; do
-			case "${linea}" in
+		while IFS= read -r line || [ -n "${line}" ]; do
+			case "${line}" in
 				verdicts:*)
-					vistas=$((vistas + 1))
+					seen=$((seen + 1))
 					printf 'verdicts:    %s\n' "${VERDICTS# }"
-					printf 'closed:      %s\n' "${marca}" ;;
+					printf 'closed:      %s\n' "${mark}" ;;
 				closed:*) ;;
-				*) printf '%s\n' "${linea}" ;;
+				*) printf '%s\n' "${line}" ;;
 			esac
 		done < "${OUT_DIR}/p2-${RUN_ID}/SEALED"
-	} > "${OUT_DIR}/p2-${RUN_ID}/SEALED.a-medias" || true
+	} > "${OUT_DIR}/p2-${RUN_ID}/SEALED.part" || true
 	# `|| true` as in seal_artifact.
 	#
 	# The order of these questions matters. First, whether the new file was
@@ -965,30 +969,30 @@ completa_el_sello() {
 	# run, and asking for the verdicts first would blame the seal. Then what it
 	# holds, and last whether it agrees. The line `expected:` has to stay byte
 	# for byte the same, because it is what two seals are compared by.
-	if [ ! -s "${OUT_DIR}/p2-${RUN_ID}/SEALED.a-medias" ]; then
-		rm -f -- "${OUT_DIR}/p2-${RUN_ID}/SEALED.a-medias"
+	if [ ! -s "${OUT_DIR}/p2-${RUN_ID}/SEALED.part" ]; then
+		rm -f -- "${OUT_DIR}/p2-${RUN_ID}/SEALED.part"
 		echo "gate: the seal could not be completed; it keeps the verdicts the hygiene phase wrote" >&2
 		echo "gate: nothing could be written beside it, so that seal now looks like one of a run that did not reach its end" >&2
-	elif [ "${vistas}" -eq 0 ]; then
-		rm -f -- "${OUT_DIR}/p2-${RUN_ID}/SEALED.a-medias"
+	elif [ "${seen}" -eq 0 ]; then
+		rm -f -- "${OUT_DIR}/p2-${RUN_ID}/SEALED.part"
 		echo "gate: the seal has no verdicts line, so it was left as it was" >&2
-	elif [ "$(grep -m1 '^expected:' "${OUT_DIR}/p2-${RUN_ID}/SEALED.a-medias" 2>/dev/null)" = "${esperada}" ] \
-		&& [ "$(grep -c '' "${OUT_DIR}/p2-${RUN_ID}/SEALED.a-medias" 2>/dev/null)" -ge "$(grep -c '' "${OUT_DIR}/p2-${RUN_ID}/SEALED" 2>/dev/null)" ]; then
-		# The move is checked too. If it failed, SEALED.a-medias would stay
+	elif [ "$(grep -m1 '^expected:' "${OUT_DIR}/p2-${RUN_ID}/SEALED.part" 2>/dev/null)" = "${wanted}" ] \
+		&& [ "$(grep -c '' "${OUT_DIR}/p2-${RUN_ID}/SEALED.part" 2>/dev/null)" -ge "$(grep -c '' "${OUT_DIR}/p2-${RUN_ID}/SEALED" 2>/dev/null)" ]; then
+		# The move is checked too. If it failed, SEALED.part would stay
 		# in a folder that `make clean` does not touch, and no later run
 		# would remove it.
-		if ! mv -f -- "${OUT_DIR}/p2-${RUN_ID}/SEALED.a-medias" "${OUT_DIR}/p2-${RUN_ID}/SEALED"; then
-			rm -f -- "${OUT_DIR}/p2-${RUN_ID}/SEALED.a-medias"
+		if ! mv -f -- "${OUT_DIR}/p2-${RUN_ID}/SEALED.part" "${OUT_DIR}/p2-${RUN_ID}/SEALED"; then
+			rm -f -- "${OUT_DIR}/p2-${RUN_ID}/SEALED.part"
 			echo "gate: the seal could not be completed; the rewrite could not be moved on top of it, and was removed" >&2
 		fi
 	else
-		rm -f -- "${OUT_DIR}/p2-${RUN_ID}/SEALED.a-medias"
+		rm -f -- "${OUT_DIR}/p2-${RUN_ID}/SEALED.part"
 		echo "gate: the seal could not be completed; it keeps the verdicts the hygiene phase wrote" >&2
 		echo "gate: the rewrite did not match the seal it came from, so it was not used" >&2
 	fi
 }
 
-# artefactos_de_fierro_sin_sello looks for outputs of this script without a
+# iron_artifacts_without_seal looks for outputs of this script without a
 # seal. It leaves the ones of other scripts alone, so that the verdict of this
 # run does not depend on them. gate/p1.sh looks for its own.
 #
@@ -997,24 +1001,24 @@ completa_el_sello() {
 # sealed" over an empty folder would read as the real thing. It comes through
 # the output because the caller uses a command substitution, where a variable
 # would be lost.
-artefactos_de_fierro_sin_sello() {
-	local d b out="" vistos=0
+iron_artifacts_without_seal() {
+	local d b out="" seen=0
 	if [ -d "${OUT_DIR}" ]; then
 		for d in "${OUT_DIR}"/*; do
 			[ -d "${d}" ] || continue
 			b="$(basename "${d}")"
-			es_artefacto_de_fierro "${b}" || continue
+			is_iron_artifact "${b}" || continue
 			# RUNNING is left out, as in seal_artifact.
 			[ -n "$(ls -A "${d}" 2>/dev/null | grep -vx RUNNING)" ] || continue
-			vistos=$((vistos + 1))
+			seen=$((seen + 1))
 			[ -e "${d}/SEALED" ] && continue
 			out="${out} ${b}"
 		done
 	fi
-	printf '%s%s' "${vistos}" "${out}"
+	printf '%s%s' "${seen}" "${out}"
 }
 
-# veredicto_del_sello seals first and looks afterwards, so the search includes
+# verdict_of_the_seal seals first and looks afterwards, so the search includes
 # the output of this run. If it could not seal itself, it fails here and not
 # when somebody looks for the seal. Both forms of hygiene call it. In a
 # rehearsal seal_artifact does nothing, and only the search runs.
@@ -1028,7 +1032,7 @@ artefactos_de_fierro_sin_sello() {
 #
 # ---- a run that is still alive ----
 #
-# marcador_de says whether the run of a folder is alive, dead, or left no
+# marker_of says whether the run of a folder is alive, dead, or left no
 # marker. A folder whose run is alive is never removed, however old it is.
 #
 # It looks at the process and not only at the file, as the Makefile does. A
@@ -1036,99 +1040,99 @@ artefactos_de_fierro_sin_sello() {
 # kill -9 would stay for good, and a message says that it is being removed. kill
 # -0 also fails for a process of another user, so ps is asked as well, and only
 # a pid that neither of them sees is dead.
-marcador_de() {
+marker_of() {
 	local d="$1" pid
-	[ -f "${d}/RUNNING" ] || { printf 'sin-marcador'; return 0; }
+	[ -f "${d}/RUNNING" ] || { printf 'no-marker'; return 0; }
 	pid="$(head -n1 <<< "$(sed -n 's/^pid: //p' "${d}/RUNNING" 2>/dev/null)")"
 	case "${pid}" in
-		''|0|*[!0-9]*) printf 'ilegible'; return 0 ;;
+		''|0|*[!0-9]*) printf 'unreadable'; return 0 ;;
 	esac
 	if kill -0 "${pid}" 2>/dev/null || ps -p "${pid}" >/dev/null 2>&1; then
-		printf 'vivo'
+		printf 'alive'
 	else
-		printf 'muerto'
+		printf 'dead'
 	fi
 }
 
-CONSERVA_ENSAYOS=5
+KEEP_REHEARSALS=5
 
-barre_ensayos_viejos() {
+sweep_old_rehearsals() {
 	# Only in a rehearsal. A run on the hosts removes nothing here.
 	#
 	# It prints its zero too, so that the caller always gets a number.
-	[ "${ES_FIERRO}" -eq 1 ] && { printf '0'; return 0; }
-	local nombre d n=0 retirados=0 propio
-	propio="$(basename "${OUT_LOCAL}")"
+	[ "${IS_IRON}" -eq 1 ] && { printf '0'; return 0; }
+	local name d n=0 removed=0 own
+	own="$(basename "${OUT_LOCAL}")"
 	# The loop goes over names and not over paths, so a space in the path does
 	# not matter. The form of the names is the one this script makes.
-	for nombre in $(cd "${OUT_DIR}" 2>/dev/null && ls -dt p2-local-[0-9]*Z-[0-9]* 2>/dev/null); do
-		d="${OUT_DIR}/${nombre}"
+	for name in $(cd "${OUT_DIR}" 2>/dev/null && ls -dt p2-local-[0-9]*Z-[0-9]* 2>/dev/null); do
+		d="${OUT_DIR}/${name}"
 		[ -d "${d}" ] || continue
 		# The folder of this run is left out by its name. It may not be the
 		# newest when two runs overlap.
-		[ "${nombre}" = "${propio}" ] && continue
+		[ "${name}" = "${own}" ] && continue
 		n=$((n + 1))
-		[ "${n}" -le "${CONSERVA_ENSAYOS}" ] && continue
+		[ "${n}" -le "${KEEP_REHEARSALS}" ] && continue
 		# A folder whose run is alive stays, and still counts among the five.
 		# One whose run died is removed, and a message says so.
-		case "$(marcador_de "${d}")" in
-			vivo)
+		case "$(marker_of "${d}")" in
+			alive)
 				echo "gate: not removing ${d}: its run is still alive" >&2
 				continue ;;
-			ilegible)
+			unreadable)
 				echo "gate: not removing ${d}: the pid in its marker cannot be read" >&2
 				continue ;;
-			muerto)
+			dead)
 				echo "gate: removing ${d}, which is one too many: it has the marker of an unfinished run" >&2 ;;
 		esac
 		# The path is OUT_DIR and a name of the exact form this script makes.
 		# Any other name is reported and nothing is removed.
-		case "${nombre}" in
+		case "${name}" in
 			p2-local-[0-9]*Z-[0-9]*)
-				rm -rf -- "${OUT_DIR}/${nombre}" && retirados=$((retirados + 1)) ;;
+				rm -rf -- "${OUT_DIR}/${name}" && removed=$((removed + 1)) ;;
 			*)
 				echo "gate: not removing ${d}: not a rehearsal artifact of this gate" >&2 ;;
 		esac
 	done
 	# The folders of nodes whose run has no output any more.
-	# limpia_flota removes the ones of the current run, so any other
+	# clean_fleet removes the ones of the current run, so any other
 	# comes from a run that died.
-	local flota id
-	for flota in $(cd "${OUT_DIR}" 2>/dev/null && ls -d p2-local-fleet-[0-9]*Z-[0-9]* 2>/dev/null); do
-		[ -d "${OUT_DIR}/${flota}" ] || continue
-		id="${flota#p2-local-fleet-}"
+	local fleet id
+	for fleet in $(cd "${OUT_DIR}" 2>/dev/null && ls -d p2-local-fleet-[0-9]*Z-[0-9]* 2>/dev/null); do
+		[ -d "${OUT_DIR}/${fleet}" ] || continue
+		id="${fleet#p2-local-fleet-}"
 		[ -d "${OUT_DIR}/p2-local-${id}" ] && continue
-		case "${flota}" in
+		case "${fleet}" in
 			p2-local-fleet-[0-9]*Z-[0-9]*)
-				rm -rf -- "${OUT_DIR}/${flota}" && retirados=$((retirados + 1)) ;;
+				rm -rf -- "${OUT_DIR}/${fleet}" && removed=$((removed + 1)) ;;
 			*)
-				echo "gate: not removing ${OUT_DIR}/${flota}: not a rehearsal fleet of this gate" >&2 ;;
+				echo "gate: not removing ${OUT_DIR}/${fleet}: not a rehearsal fleet of this gate" >&2 ;;
 		esac
 	done
-	printf '%s' "${retirados}"
+	printf '%s' "${removed}"
 }
 
-veredicto_del_sello() {
+verdict_of_the_seal() {
 	seal_artifact
 	# Only when there was something to seal. A run that wrote nothing gets none.
 	#
 	# It looks at the file and not at the flag. With a seal that was
 	# already there the flag is 0, and this would report as unsealed an
 	# output that is sealed.
-	if [ "${ES_FIERRO}" -eq 1 ] && [ ! -e "${OUT_LOCAL}/SEALED" ] \
+	if [ "${IS_IRON}" -eq 1 ] && [ ! -e "${OUT_LOCAL}/SEALED" ] \
 		&& [ -d "${OUT_LOCAL}" ] && [ -n "$(ls -A "${OUT_LOCAL}" 2>/dev/null | grep -vx RUNNING)" ]; then
 		fail "P2.hygiene: this run wrote an artifact and did not seal it"
 	fi
-	local sin vistos
-	sin="$(artefactos_de_fierro_sin_sello)"
-	vistos="${sin%% *}"
-	sin="${sin#"${vistos}"}"
-	if [ -n "${sin}" ]; then
-		fail "P2.hygiene: p2 iron artifacts under gate/out with no SEALED file:${sin}"
-	elif [ "${vistos}" -eq 0 ]; then
+	local unsealed seen
+	unsealed="$(iron_artifacts_without_seal)"
+	seen="${unsealed%% *}"
+	unsealed="${unsealed#"${seen}"}"
+	if [ -n "${unsealed}" ]; then
+		fail "P2.hygiene: p2 iron artifacts under gate/out with no SEALED file:${unsealed}"
+	elif [ "${seen}" -eq 0 ]; then
 		note "P2.hygiene: there is no p2 iron artifact under gate/out, so there are no seals to look at"
 	else
-		note "P2.hygiene: all ${vistos} p2 iron artifacts under gate/out are sealed"
+		note "P2.hygiene: all ${seen} p2 iron artifacts under gate/out are sealed"
 	fi
 }
 
@@ -1137,8 +1141,8 @@ veredicto_del_sello() {
 phase_build() {
 	begin_check
 	mkdir -p "${OUT_DIR}" "${OUT_LOCAL}" "${FLEET}"
-	escribe_running
-	if [ "${ES_FIERRO}" -eq 1 ]; then
+	write_running
+	if [ "${IS_IRON}" -eq 1 ]; then
 		# The hosts run linux/arm64, so their binary comes from gate/build.sh,
 		# which has the flags and the rule for renewing the certificates.
 		note "iron: cross compiling through gate/build.sh, linux/arm64 static"
@@ -1163,18 +1167,18 @@ phase_build() {
 		# The key is checked too. With valid certificates and no
 		# node-<id>-key.pem the handshake breaks in the same way.
 		if [ ! -f "${CERT_DIR}/node-${id}.pem" ] || [ ! -f "${CERT_DIR}/node-${id}-key.pem" ] || \
-		   ! openssl x509 -in "${CERT_DIR}/node-${id}.pem" -noout -checkend "${CERT_MARGEN_SEG}" >/dev/null 2>&1; then
+		   ! openssl x509 -in "${CERT_DIR}/node-${id}.pem" -noout -checkend "${CERT_MARGIN_S}" >/dev/null 2>&1; then
 			stale=1
 		fi
 	done
-	if [ ! -f "${CERT_DIR}/ca.pem" ] || ! openssl x509 -in "${CERT_DIR}/ca.pem" -noout -checkend "${CERT_MARGEN_SEG}" >/dev/null 2>&1; then
+	if [ ! -f "${CERT_DIR}/ca.pem" ] || ! openssl x509 -in "${CERT_DIR}/ca.pem" -noout -checkend "${CERT_MARGIN_S}" >/dev/null 2>&1; then
 		stale=1
 	fi
 	if [ "${stale}" -eq 1 ]; then
-		note "certificates missing or within ${CERT_MARGEN_SEG}s of expiry: making new ones with gate/build.sh"
+		note "certificates missing or within ${CERT_MARGIN_S}s of expiry: making new ones with gate/build.sh"
 		( cd "${REPO_DIR}" && ./gate/build.sh ) >>"${OUT_LOCAL}/build.log" 2>&1 || stop "gate/build.sh failed while minting certificates"
 	else
-		note "certificates present and not expiring within ${CERT_MARGEN_SEG}s: reused"
+		note "certificates present and not expiring within ${CERT_MARGIN_S}s: reused"
 	fi
 	# P2.build is a verdict of its own, so that `p2.sh build` has one to give.
 	local id
@@ -1182,17 +1186,17 @@ phase_build() {
 	for id in "${NODE_IDS[@]}" "${CLIENT_ID}"; do
 		[ -f "${CERT_DIR}/node-${id}.pem" ] || fail "P2.build: no certificate for id ${id}"
 		[ -f "${CERT_DIR}/node-${id}-key.pem" ] || fail "P2.build: no private key for id ${id}"
-		openssl x509 -in "${CERT_DIR}/node-${id}.pem" -noout -checkend "${CERT_MARGEN_SEG}" >/dev/null 2>&1 \
-			|| fail "P2.build: the certificate for id ${id} is expired or expires within ${CERT_MARGEN_SEG}s"
+		openssl x509 -in "${CERT_DIR}/node-${id}.pem" -noout -checkend "${CERT_MARGIN_S}" >/dev/null 2>&1 \
+			|| fail "P2.build: the certificate for id ${id} is expired or expires within ${CERT_MARGIN_S}s"
 	done
 	[ -f "${CERT_DIR}/ca.pem" ] || fail "P2.build: no CA certificate"
-	[ "${CHECK_FAILED}" -eq 0 ] && pass "P2.build: naylampd built and the TLS material for ${#NODE_IDS[@]} nodes plus the client is present and not expiring within ${CERT_MARGEN_SEG}s"
+	[ "${CHECK_FAILED}" -eq 0 ] && pass "P2.build: naylampd built and the TLS material for ${#NODE_IDS[@]} nodes plus the client is present and not expiring within ${CERT_MARGIN_S}s"
 	end_check P2.build
 }
 
 phase_pre() {
-	if [ "${ES_FIERRO}" -eq 1 ]; then
-		phase_pre_fierro
+	if [ "${IS_IRON}" -eq 1 ]; then
+		phase_pre_iron
 		return
 	fi
 	begin_check
@@ -1208,10 +1212,10 @@ phase_pre() {
 		fi
 	done
 	# A leader has to be there before anything is written.
-	if espera_consulta 1; then
+	if wait_for_query 1; then
 		[ "${CHECK_FAILED}" -eq 0 ] && pass "P2.pre.fleet: the three replicas reported listening and a query was served, so there is a leader"
 	else
-		fail "P2.pre.fleet: no query was served in ${LIDER_MAX} seconds; the client said last: $(en_una_linea "${RESPUESTA}")"
+		fail "P2.pre.fleet: no query was served in ${LEADER_MAX} seconds; the client said last: $(on_one_line "${ANSWER}")"
 	fi
 	end_check P2.pre.fleet
 
@@ -1220,20 +1224,20 @@ phase_pre() {
 	# was called and whole, so another binary shows. A second run could have built
 	# the shared file in gate/out again.
 	begin_check
-	local n args vistos=0
+	local n args seen=0
 	for n in "${NODE_IDS[@]}"; do
 		node_alive "$n" || { fail "P2.pre.identity: node ${n} is not running, so its binary cannot be read"; continue; }
 		args="$(ps -ww -p "$(node_pid "$n")" -o args= 2>/dev/null || true)"
 		case "${args}" in
-			"${BIN} node"*) vistos=$((vistos + 1)) ;;
+			"${BIN} node"*) seen=$((seen + 1)) ;;
 			"") fail "P2.pre.identity: node ${n} did not answer with its command line" ;;
 			*) fail "P2.pre.identity: node ${n} is executing [${args%% *}] and this run built [${BIN}]" ;;
 		esac
 	done
-	if [ "${vistos}" -ne "${#NODE_IDS[@]}" ]; then
-		fail "P2.pre.identity: ${vistos} of ${#NODE_IDS[@]} replicas confirmed against the binary this run built"
+	if [ "${seen}" -ne "${#NODE_IDS[@]}" ]; then
+		fail "P2.pre.identity: ${seen} of ${#NODE_IDS[@]} replicas confirmed against the binary this run built"
 	fi
-	[ "${CHECK_FAILED}" -eq 0 ] && pass "P2.pre.identity: the ${vistos} replicas are executing ${BIN}, sha256 $(shasum -a 256 "${BIN}" | cut -c1-16) (on iron this compares three uploads by digest)"
+	[ "${CHECK_FAILED}" -eq 0 ] && pass "P2.pre.identity: the ${seen} replicas are executing ${BIN}, sha256 $(shasum -a 256 "${BIN}" | cut -c1-16) (on iron this compares three uploads by digest)"
 	end_check P2.pre.identity
 
 	not_run P2.pre.sysrq "a rehearsal does not use sysrq; an iron run reads the value on the three hosts and fails if the bit of the reboot is off"
@@ -1244,9 +1248,9 @@ phase_pre() {
 # It starts nothing: gate/p2-preflight.sh leaves the nodes running. It asks
 # three things: whether every host answers, whether every one runs the binary of
 # this run, and whether every one allows the restart by sysrq.
-phase_pre_fierro() {
-	local n sha_local sha_remoto vistos=0 v permiten=0
-	HOSTS_EN_USO=1
+phase_pre_iron() {
+	local n sha_local remote_sha seen=0 v allowing=0
+	HOSTS_IN_USE=1
 	begin_check
 	for n in "${NODE_IDS[@]}"; do
 		case "$(ask_on "$n" 'true'; echo $?)" in
@@ -1255,10 +1259,10 @@ phase_pre_fierro() {
 			*) fail "P2.pre.fleet: node ${n} at ${HOSTS[$n]} could not be read" ;;
 		esac
 	done
-	if espera_consulta 1; then
+	if wait_for_query 1; then
 		[ "${CHECK_FAILED}" -eq 0 ] && pass "P2.pre.fleet: the three hosts answer and a query was served, so there is a leader and the nodes take vectors of ${DIM} coordinates"
 	else
-		fail "P2.pre.fleet: no query was served in ${LIDER_MAX} seconds; the client said last: $(en_una_linea "${RESPUESTA}")"
+		fail "P2.pre.fleet: no query was served in ${LEADER_MAX} seconds; the client said last: $(on_one_line "${ANSWER}")"
 	fi
 	end_check P2.pre.fleet
 
@@ -1270,21 +1274,21 @@ phase_pre_fierro() {
 		fail "P2.pre.identity: there is no cross compiled naylampd in gate/out to compare against"
 	else
 		for n in "${NODE_IDS[@]}"; do
-			sha_remoto="$(read_on "$n" "0" 'sha256sum naylamp/bin/naylampd | cut -d" " -f1')" || {
+			remote_sha="$(read_on "$n" "0" 'sha256sum naylamp/bin/naylampd | cut -d" " -f1')" || {
 				fail "P2.pre.identity: node ${n} binary digest could not be read"
 				continue
 			}
-			if [ "${sha_remoto}" = "${sha_local}" ]; then
-				vistos=$((vistos + 1))
+			if [ "${remote_sha}" = "${sha_local}" ]; then
+				seen=$((seen + 1))
 			else
-				fail "P2.pre.identity: node ${n} carries ${sha_remoto:0:16} and this run cross compiled ${sha_local:0:16}"
+				fail "P2.pre.identity: node ${n} carries ${remote_sha:0:16} and this run cross compiled ${sha_local:0:16}"
 			fi
 		done
-		if [ "${vistos}" -ne "${#NODE_IDS[@]}" ]; then
-			fail "P2.pre.identity: ${vistos} of ${#NODE_IDS[@]} hosts carry the binary this run built"
+		if [ "${seen}" -ne "${#NODE_IDS[@]}" ]; then
+			fail "P2.pre.identity: ${seen} of ${#NODE_IDS[@]} hosts carry the binary this run built"
 		fi
 	fi
-	[ "${CHECK_FAILED}" -eq 0 ] && pass "P2.pre.identity: the ${vistos} hosts carry ${sha_local:0:16}, byte identical to the cross compiled build"
+	[ "${CHECK_FAILED}" -eq 0 ] && pass "P2.pre.identity: the ${seen} hosts carry ${sha_local:0:16}, byte identical to the cross compiled build"
 	end_check P2.pre.identity
 
 	# Without this permission the cut would do nothing and the checks below
@@ -1292,18 +1296,18 @@ phase_pre_fierro() {
 	# everything, and above 1 it is a mask whose bit 128 is the restart.
 	begin_check
 	for n in "${NODE_IDS[@]}"; do
-		v="$(sysrq_de "$n")" || { fail "P2.pre.sysrq: node ${n} /proc/sys/kernel/sysrq could not be read"; continue; }
-		if sysrq_permite_reinicio "${v}"; then
-			permiten=$((permiten + 1))
+		v="$(sysrq_of "$n")" || { fail "P2.pre.sysrq: node ${n} /proc/sys/kernel/sysrq could not be read"; continue; }
+		if sysrq_allows_reboot "${v}"; then
+			allowing=$((allowing + 1))
 			note "node ${n} sysrq=${v}, the reboot bit is on"
 		else
 			fail "P2.pre.sysrq: node ${n} sysrq=${v}, which does not permit the reboot key, so the cut would do nothing"
 		fi
 	done
-	if [ "${permiten}" -ne "${#NODE_IDS[@]}" ]; then
-		fail "P2.pre.sysrq: ${permiten} of ${#NODE_IDS[@]} hosts permit the reboot key, and the cut needs the three"
+	if [ "${allowing}" -ne "${#NODE_IDS[@]}" ]; then
+		fail "P2.pre.sysrq: ${allowing} of ${#NODE_IDS[@]} hosts permit the reboot key, and the cut needs the three"
 	fi
-	[ "${CHECK_FAILED}" -eq 0 ] && pass "P2.pre.sysrq: the ${permiten} hosts permit the reboot key"
+	[ "${CHECK_FAILED}" -eq 0 ] && pass "P2.pre.sysrq: the ${allowing} hosts permit the reboot key"
 	end_check P2.pre.sysrq
 }
 
@@ -1323,15 +1327,15 @@ phase_provenance() {
 	note "HEAD ${head}"
 	note "uncommitted entries: ${dirty}"
 	note "toolchain $(go version)"
-	note "run id ${NOMBRE_CORRIDA}"
+	note "run id ${RUN_NAME}"
 	# The digest is computed once, for the output and for the seal, so that both
 	# say the same. `|| true`, because under pipefail and set -e a shasum that
 	# fails would end the run with no verdict.
 	#
 	# It is the one of what the nodes run, which on the hosts is not BIN.
-	PROV_SHA="$(shasum -a 256 "${BIN_NODOS}" 2>/dev/null | cut -d' ' -f1 || true)"
+	PROV_SHA="$(shasum -a 256 "${NODE_BINARY}" 2>/dev/null | cut -d' ' -f1 || true)"
 	{
-		echo "run: ${NOMBRE_CORRIDA}"
+		echo "run: ${RUN_NAME}"
 		echo "head: ${head}"
 		echo "uncommitted: ${dirty}"
 		echo "toolchain: $(go version)"
@@ -1358,7 +1362,7 @@ phase_workload() {
 	begin_check
 	local t0 t1 i n_ok=0 n_try=0
 	: > "${MANIFEST}"
-	t0="$(ahora)"
+	t0="$(now)"
 	for i in $(seq 1 30); do
 		n_try=$((n_try + 1))
 		manifest_op put "${i}" "$(vec_for "${i}")" || break
@@ -1371,12 +1375,12 @@ phase_workload() {
 		manifest_op del "${i}" || break
 		n_ok=$((n_ok + 1))
 	done
-	t1="$(ahora)"
+	t1="$(now)"
 	T_WORKLOAD="$(delta "${t0}" "${t1}")"
-	local lines repetidas
+	local lines repeated
 	lines="$(grep -vc ' uncertain$' "${MANIFEST}" || true)"
-	repetidas="$(grep -c ' uncertain$' "${MANIFEST}" || true)"
-	note "workload: ${n_ok} of ${n_try} operations acked, manifest holds ${lines} lines, ${T_WORKLOAD}s, ${repetidas} tries with no answer"
+	repeated="$(grep -c ' uncertain$' "${MANIFEST}" || true)"
+	note "workload: ${n_ok} of ${n_try} operations acked, manifest holds ${lines} lines, ${T_WORKLOAD}s, ${repeated} tries with no answer"
 	# The manifest must have a line for each operation that exited 0. An empty
 	# one, or one that lost a line, would make every later check easier to pass.
 	if [ "${lines}" -eq 0 ]; then
@@ -1384,7 +1388,7 @@ phase_workload() {
 	elif [ "${lines}" -ne "${n_ok}" ]; then
 		fail "P2.workload.acked: ${n_ok} operations exited 0 and the manifest holds ${lines} lines"
 	elif [ "${n_ok}" -ne "${n_try}" ]; then
-		fail "P2.workload.acked: ${n_ok} operations were acked, and the next one got no answer in ${LIDER_MAX} seconds"
+		fail "P2.workload.acked: ${n_ok} operations were acked, and the next one got no answer in ${LEADER_MAX} seconds"
 	else
 		pass "P2.workload.acked: ${n_ok} of ${n_try} acked and the manifest holds exactly those ${lines}"
 	fi
@@ -1398,12 +1402,12 @@ phase_workload() {
 # nothing. For the same reason the mutant would not lose anything. P2.cut.fired
 # asks for the three to have restarted, by their boot id.
 phase_cut() {
-	if [ "${ES_FIERRO}" -eq 1 ]; then
-		phase_cut_fierro
+	if [ "${IS_IRON}" -eq 1 ]; then
+		phase_cut_iron
 		return
 	fi
 	begin_check
-	local n before after cut_any=0 rc_b rc_a ilegibles=0
+	local n before after cut_any=0 rc_b rc_a unreadable=0
 	declare -a PID_BEFORE=() BYTES_BEFORE=()
 	for n in "${NODE_IDS[@]}"; do
 		PID_BEFORE[$n]="$(node_pid "$n")"
@@ -1411,7 +1415,7 @@ phase_cut() {
 		# below. Counting it in both loops would give more unreadable logs
 		# than replicas.
 		BYTES_BEFORE[$n]="$(entry_log_bytes "$n")" && rc_b=0 || rc_b=$?
-		[ "${rc_b}" -ne 0 ] && BYTES_BEFORE[$n]="ilegible"
+		[ "${rc_b}" -ne 0 ] && BYTES_BEFORE[$n]="unreadable"
 	done
 	note "cutting nodes 1 and 2 with kill -9; an iron run cuts the three hosts with echo b > /proc/sysrq-trigger"
 	for n in 1 2; do
@@ -1431,19 +1435,19 @@ phase_cut() {
 	for n in 1 2; do
 		after="$(entry_log_bytes "$n")" && rc_a=0 || rc_a=$?
 		before="${BYTES_BEFORE[$n]}"
-		if [ "${rc_a}" -ne 0 ] || [ "${before}" = "ilegible" ]; then
+		if [ "${rc_a}" -ne 0 ] || [ "${before}" = "unreadable" ]; then
 			note "node ${n} entry log: it could not be read before or after the cut, so this replica does not count"
-			ilegibles=$((ilegibles + 1))
+			unreadable=$((unreadable + 1))
 			continue
 		fi
 		note "node ${n} entry log: ${before} bytes before the cut, ${after} after"
 		[ "${after}" -lt "${before}" ] && cut_any=$((cut_any + 1))
 	done
-	not_run P2.cut.bytes "kill -9 leaves the page cache alone, so nothing on disk can be lost here. In this run ${cut_any} of 2 replicas lost bytes and ${ilegibles} could not be read. An iron run looks at a canary instead, a file with a tail that was not synced"
-	not_run P2.cut.envuelo "nothing is written while the nodes are cut here; the writer that does it runs on the hosts"
+	not_run P2.cut.bytes "kill -9 leaves the page cache alone, so nothing on disk can be lost here. In this run ${cut_any} of 2 replicas lost bytes and ${unreadable} could not be read. An iron run looks at a canary instead, a file with a tail that was not synced"
+	not_run P2.cut.inflight "nothing is written while the nodes are cut here; the writer that does it runs on the hosts"
 }
 
-# phase_cut_fierro prepares the canary, arms it, cuts the three hosts and checks
+# phase_cut_iron prepares the canary, arms it, cuts the three hosts and checks
 # by the boot id that they went down. It does not read the Raft log to know
 # whether the cut removed something, because with a working fsync no
 # acknowledged write is lost. The canary says it.
@@ -1459,21 +1463,21 @@ phase_cut() {
 # The ids of those writes. vec_for uses only the lowest eight bits of an id, and
 # P2.recover.acked searches by vector, so two ids that share those bits would be
 # the same point. The range is above the 30 ids of the workload and below 256,
-# and comprueba_rango_en_vuelo checks it before anything is written.
-ID_EN_VUELO_DESDE=100
+# and check_range_in_flight checks it before anything is written.
+IN_FLIGHT_FIRST_ID=100
 # The writer stops after so many ids, or after so many failures in a row. The
 # second is what ends it when the hosts go down.
-EN_VUELO_MAX=120
-EN_VUELO_FALLOS_SEGUIDOS=3
+IN_FLIGHT_MAX=120
+IN_FLIGHT_FAILURES_MAX=3
 # The name of its files in the output of the run. The red arm has a writer too.
-EN_VUELO=en-vuelo
+IN_FLIGHT=in-flight
 # How long to wait for the first acknowledgement, in seconds. The canary is not
 # armed yet, so this is not part of the window.
-EN_VUELO_ESPERA_MAX=30
+IN_FLIGHT_WAIT_MAX=30
 
-# veredicto_en_vuelo is a function so that gate/p2-iron-test.sh can call it
+# verdict_in_flight is a function so that gate/p2-iron-test.sh can call it
 # without hosts.
-veredicto_en_vuelo() {
+verdict_in_flight() {
 	# It opens its own check, and begin_check clears the flag of failures. So it
 	# is called after `end_check P2.cut.fired`, and never inside that check,
 	# where it would erase what had already failed.
@@ -1481,36 +1485,36 @@ veredicto_en_vuelo() {
 	#
 	# A write with no answer has to be there too. It is what shows that the
 	# writer was still sending when the power went.
-	local acks_en_vuelo sin_ack
-	acks_en_vuelo="$(grep -c '^ack ' "${OUT_LOCAL}/${EN_VUELO}.txt" 2>/dev/null || true)"
-	sin_ack="$(grep -c '^sin-ack ' "${OUT_LOCAL}/${EN_VUELO}.txt" 2>/dev/null || true)"
-	if [ "${acks_en_vuelo:-0}" -gt 0 ] && [ "${sin_ack:-0}" -gt 0 ]; then
-		pass "P2.cut.envuelo: ${acks_en_vuelo} write(s) were acknowledged in flight, the last one $(antes_del_corte) s before the last cut, and the next one got no answer because the power went"
-		end_check P2.cut.envuelo
-	elif [ "${acks_en_vuelo:-0}" -gt 0 ]; then
-		not_run P2.cut.envuelo "the writer ended before the cut, so its ${acks_en_vuelo} acknowledged writes may have been written by the file system on its own by then"
+	local acks_in_flight unacked
+	acks_in_flight="$(grep -c '^ack ' "${OUT_LOCAL}/${IN_FLIGHT}.txt" 2>/dev/null || true)"
+	unacked="$(grep -c '^unacked ' "${OUT_LOCAL}/${IN_FLIGHT}.txt" 2>/dev/null || true)"
+	if [ "${acks_in_flight:-0}" -gt 0 ] && [ "${unacked:-0}" -gt 0 ]; then
+		pass "P2.cut.inflight: ${acks_in_flight} write(s) were acknowledged in flight, the last one $(before_the_cut) s before the last cut, and the next one got no answer because the power went"
+		end_check P2.cut.inflight
+	elif [ "${acks_in_flight:-0}" -gt 0 ]; then
+		not_run P2.cut.inflight "the writer ended before the cut, so its ${acks_in_flight} acknowledged writes may have been written by the file system on its own by then"
 	else
-		not_run P2.cut.envuelo "no write was acknowledged just before the cut. The ones of the workload are older, and the file system may have written them on its own by then"
+		not_run P2.cut.inflight "no write was acknowledged just before the cut. The ones of the workload are older, and the file system may have written them on its own by then"
 	fi
 }
 
-# pliega_en_vuelo_sin_ack adds to the manifest, as uncertain, every id that was
+# fold_unacked_in_flight adds to the manifest, as uncertain, every id that was
 # sent and has no confirmed line. It can run twice. The writer calls it when it
 # ends and the exit trap calls it too, so that no id that was committed is
 # missing from the manifest.
-pliega_en_vuelo_sin_ack() {
-	local enviados="${OUT_LOCAL}/${EN_VUELO}-enviados.txt"
-	[ -f "${enviados}" ] || return 0
+fold_unacked_in_flight() {
+	local sent="${OUT_LOCAL}/${IN_FLIGHT}-sent.txt"
+	[ -f "${sent}" ] || return 0
 	local id vec
 	while read -r id vec; do
 		[ -n "${id}" ] || continue
 		grep -q "^put ${id} ${vec} confirmed\$" "${MANIFEST}" 2>/dev/null && continue
 		grep -q "^put ${id} ${vec} uncertain\$" "${MANIFEST}" 2>/dev/null && continue
 		echo "put ${id} ${vec} uncertain" >> "${MANIFEST}"
-	done < "${enviados}"
+	done < "${sent}"
 }
 
-# escritor_en_vuelo writes to the cluster without stopping until the connection
+# writer_in_flight writes to the cluster without stopping until the connection
 # dies, which is what the cut does. It runs on this machine.
 #
 # Each operation leaves one line in the manifest:
@@ -1525,131 +1529,131 @@ pliega_en_vuelo_sin_ack() {
 # The line is written after the operation. The loop runs here and survives the
 # cut, so it always gets to write it.
 #
-# comprueba_rango_en_vuelo checks that no vector of this range is one of the
+# check_range_in_flight checks that no vector of this range is one of the
 # workload or the zero vector, before anything is written. The range could stop
 # being good if DIM, the limit or the ids of the workload changed.
-comprueba_rango_en_vuelo() {
-	local id v choques=0 cero=0
-	local -a carga=()
+check_range_in_flight() {
+	local id v clashes=0 zeros=0
+	local -a batch=()
 	local c
-	for c in $(seq 1 30); do carga+=("$(vec_for "${c}")"); done
-	id="${ID_EN_VUELO_DESDE}"
-	while [ "${id}" -lt $(( ID_EN_VUELO_DESDE + EN_VUELO_MAX )) ]; do
+	for c in $(seq 1 30); do batch+=("$(vec_for "${c}")"); done
+	id="${IN_FLIGHT_FIRST_ID}"
+	while [ "${id}" -lt $(( IN_FLIGHT_FIRST_ID + IN_FLIGHT_MAX )) ]; do
 		v="$(vec_for "${id}")"
 		case "${v}" in
 			*[1-9]*) ;;
-			*) cero=$(( cero + 1 )) ;;
+			*) zeros=$(( zeros + 1 )) ;;
 		esac
-		for c in "${carga[@]}"; do
-			[ "${v}" = "${c}" ] && choques=$(( choques + 1 ))
+		for c in "${batch[@]}"; do
+			[ "${v}" = "${c}" ] && clashes=$(( clashes + 1 ))
 		done
 		id=$(( id + 1 ))
 	done
-	printf '%s %s' "${choques}" "${cero}"
+	printf '%s %s' "${clashes}" "${zeros}"
 }
 
-escritor_en_vuelo() {
-	local id="${ID_EN_VUELO_DESDE}" tope=$(( ID_EN_VUELO_DESDE + EN_VUELO_MAX ))
-	local out vec seguidos=0 choques
+writer_in_flight() {
+	local id="${IN_FLIGHT_FIRST_ID}" limit=$(( IN_FLIGHT_FIRST_ID + IN_FLIGHT_MAX ))
+	local out vec in_a_row=0 clashes
 	# The range is checked before anything is written.
-	choques="$(comprueba_rango_en_vuelo)"
-	if [ "${choques}" != "0 0" ]; then
-		echo "gate: refusing to write in flight: the id range ${ID_EN_VUELO_DESDE}..$(( ID_EN_VUELO_DESDE + EN_VUELO_MAX - 1 )) gives [${choques}] vectors that repeat one of the workload and zero vectors, and a search would answer with the wrong id" >&2
-		: > "${OUT_LOCAL}/${EN_VUELO}.txt"
+	clashes="$(check_range_in_flight)"
+	if [ "${clashes}" != "0 0" ]; then
+		echo "gate: refusing to write in flight: the id range ${IN_FLIGHT_FIRST_ID}..$(( IN_FLIGHT_FIRST_ID + IN_FLIGHT_MAX - 1 )) gives [${clashes}] vectors that repeat one of the workload and zero vectors, and a search would answer with the wrong id" >&2
+		: > "${OUT_LOCAL}/${IN_FLIGHT}.txt"
 		return 0
 	fi
-	: > "${OUT_LOCAL}/${EN_VUELO}.txt"
+	: > "${OUT_LOCAL}/${IN_FLIGHT}.txt"
 	# Each id is noted before it is sent, in a file apart from the manifest. If
 	# the run is stopped between the answer and its line, the id is still known,
-	# and pliega_en_vuelo_sin_ack adds it as uncertain.
-	: > "${OUT_LOCAL}/${EN_VUELO}-enviados.txt"
-	while [ "${id}" -lt "${tope}" ]; do
+	# and fold_unacked_in_flight adds it as uncertain.
+	: > "${OUT_LOCAL}/${IN_FLIGHT}-sent.txt"
+	while [ "${id}" -lt "${limit}" ]; do
 		vec="$(vec_for "${id}")"
-		printf '%s %s\n' "${id}" "${vec}" >> "${OUT_LOCAL}/${EN_VUELO}-enviados.txt"
+		printf '%s %s\n' "${id}" "${vec}" >> "${OUT_LOCAL}/${IN_FLIGHT}-sent.txt"
 		out="$(client_op -op put -id "${id}" -vec "${vec}")"
 		if committed "${out}"; then
 			echo "put ${id} ${vec} confirmed" >> "${MANIFEST}"
-			printf 'ack %s %s %s\n' "${id}" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$(ahora)" >> "${OUT_LOCAL}/${EN_VUELO}.txt"
-			seguidos=0
+			printf 'ack %s %s %s\n' "${id}" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$(now)" >> "${OUT_LOCAL}/${IN_FLIGHT}.txt"
+			in_a_row=0
 		else
-			printf 'sin-ack %s %s\n' "${id}" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" >> "${OUT_LOCAL}/${EN_VUELO}.txt"
-			seguidos=$(( seguidos + 1 ))
-			[ "${seguidos}" -ge "${EN_VUELO_FALLOS_SEGUIDOS}" ] && break
+			printf 'unacked %s %s\n' "${id}" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" >> "${OUT_LOCAL}/${IN_FLIGHT}.txt"
+			in_a_row=$(( in_a_row + 1 ))
+			[ "${in_a_row}" -ge "${IN_FLIGHT_FAILURES_MAX}" ] && break
 		fi
 		id=$(( id + 1 ))
 	done
-	pliega_en_vuelo_sin_ack
+	fold_unacked_in_flight
 	# The last acknowledgement before the cut goes to a file of the run.
 	# Every write up to that line has to survive, and nothing is asked of the
 	# ones after it.
 	{
 		echo "the writes at the moment of the cut, up to the last ack that arrived"
-		echo "last ack:        $(grep '^ack ' "${OUT_LOCAL}/${EN_VUELO}.txt" | tail -1)"
-		echo "first unacked:   $(head -1 <<< "$(grep '^sin-ack ' "${OUT_LOCAL}/${EN_VUELO}.txt")")"
-		echo "acks:            $(grep -c '^ack ' "${OUT_LOCAL}/${EN_VUELO}.txt" || true)"
-		echo "no acks:         $(grep -c '^sin-ack ' "${OUT_LOCAL}/${EN_VUELO}.txt" || true)"
-	} > "${OUT_LOCAL}/${EN_VUELO}-frontera.txt"
+		echo "last ack:        $(grep '^ack ' "${OUT_LOCAL}/${IN_FLIGHT}.txt" | tail -1)"
+		echo "first unacked:   $(head -1 <<< "$(grep '^unacked ' "${OUT_LOCAL}/${IN_FLIGHT}.txt")")"
+		echo "acks:            $(grep -c '^ack ' "${OUT_LOCAL}/${IN_FLIGHT}.txt" || true)"
+		echo "no acks:         $(grep -c '^unacked ' "${OUT_LOCAL}/${IN_FLIGHT}.txt" || true)"
+	} > "${OUT_LOCAL}/${IN_FLIGHT}-boundary.txt"
 }
 
-# empieza_a_escribir starts the writer in the background and waits for its first
-# acknowledged write, up to EN_VUELO_ESPERA_MAX seconds. It returns 1 when none
-# came. The first one takes the start of the client and a TLS handshake, and a cut
-# that came sooner would find none.
-empieza_a_escribir() {
-	escritor_en_vuelo &
-	PID_EN_VUELO=$!
-	local fin=$(( SECONDS + EN_VUELO_ESPERA_MAX ))
-	while [ "${SECONDS}" -lt "${fin}" ]; do
-		grep -q '^ack ' "${OUT_LOCAL}/${EN_VUELO}.txt" 2>/dev/null && return 0
-		kill -0 "${PID_EN_VUELO}" 2>/dev/null || break
+# start_writing starts the writer in the background and waits for its first
+# acknowledged write, up to IN_FLIGHT_WAIT_MAX seconds. It returns 1 when none
+# came. The first one takes the start of the client and a TLS handshake, and a
+# cut that came sooner would find none.
+start_writing() {
+	writer_in_flight &
+	IN_FLIGHT_PID=$!
+	local deadline=$(( SECONDS + IN_FLIGHT_WAIT_MAX ))
+	while [ "${SECONDS}" -lt "${deadline}" ]; do
+		grep -q '^ack ' "${OUT_LOCAL}/${IN_FLIGHT}.txt" 2>/dev/null && return 0
+		kill -0 "${IN_FLIGHT_PID}" 2>/dev/null || break
 		sleep 0.25
 	done
-	grep -q '^ack ' "${OUT_LOCAL}/${EN_VUELO}.txt" 2>/dev/null
+	grep -q '^ack ' "${OUT_LOCAL}/${IN_FLIGHT}.txt" 2>/dev/null
 }
 
-# termina_de_escribir [<signal>]: waits until the writer ends, after its three
-# failures in a row, or stops it first when there was no cut to end it. What it had
-# sent goes to the manifest.
-termina_de_escribir() {
-	[ $# -gt 0 ] && kill "$1" "${PID_EN_VUELO}" 2>/dev/null || true
-	wait "${PID_EN_VUELO}" 2>/dev/null || true
-	PID_EN_VUELO=""
-	pliega_en_vuelo_sin_ack
+# stop_writing [<signal>]: waits until the writer ends, after its three failures
+# in a row, or stops it first when there was no cut to end it. What it had sent
+# goes to the manifest.
+stop_writing() {
+	[ $# -gt 0 ] && kill "$1" "${IN_FLIGHT_PID}" 2>/dev/null || true
+	wait "${IN_FLIGHT_PID}" 2>/dev/null || true
+	IN_FLIGHT_PID=""
+	fold_unacked_in_flight
 }
 
-# antes_del_corte: how many seconds before the last cut the last write was
+# before_the_cut: how many seconds before the last cut the last write was
 # acknowledged.
-antes_del_corte() { delta "$(grep '^ack ' "${OUT_LOCAL}/${EN_VUELO}.txt" | tail -1 | cut -d' ' -f4)" "${T_CORTE}"; }
+before_the_cut() { delta "$(grep '^ack ' "${OUT_LOCAL}/${IN_FLIGHT}.txt" | tail -1 | cut -d' ' -f4)" "${T_CUT}"; }
 
-phase_cut_fierro() {
-	local n antes despues rc t_arma ventana v id_antes linea_frontera
-	declare -a BOOT_ANTES=() TESTIGO_ANTES=()
+phase_cut_iron() {
+	local n before after rc t_armed window v id_before boundary_line
+	declare -a BOOT_BEFORE=() CANARY_BEFORE=()
 
 	# --- the boot ids before, which say later whether each host restarted ---
 	begin_check
 	for n in "${NODE_IDS[@]}"; do
-		id_antes="$(boot_id_de "$n")" || { fail "P2.cut.fired: node ${n} boot id could not be read before the cut"; continue; }
-		BOOT_ANTES[$n]="${id_antes}"
-		note "node ${n} boot id before: ${id_antes}"
+		id_before="$(boot_id_of "$n")" || { fail "P2.cut.fired: node ${n} boot id could not be read before the cut"; continue; }
+		BOOT_BEFORE[$n]="${id_before}"
+		note "node ${n} boot id before: ${id_before}"
 	done
 
 	# --- prepare the canary and check that it is on disk ---
 	for n in "${NODE_IDS[@]}"; do
-		if ! testigo_siembra "$n"; then
+		if ! canary_plant "$n"; then
 			fail "P2.cut.fired: node ${n} could not make its canary"
 			continue
 		fi
-		antes="$(testigo_tamano "$n")" || { fail "P2.cut.fired: node ${n} canary size unreadable after seeding"; continue; }
-		if [ "${antes}" != "${TESTIGO_SEMILLA}" ]; then
-			fail "P2.cut.fired: node ${n} canary seeded at ${antes} bytes and ${TESTIGO_SEMILLA} were asked for"
+		before="$(canary_size "$n")" || { fail "P2.cut.fired: node ${n} canary size unreadable after seeding"; continue; }
+		if [ "${before}" != "${CANARY_SEED}" ]; then
+			fail "P2.cut.fired: node ${n} canary seeded at ${before} bytes and ${CANARY_SEED} were asked for"
 		fi
-		TESTIGO_ANTES[$n]="${antes}"
+		CANARY_BEFORE[$n]="${before}"
 	done
 	if [ "${CHECK_FAILED}" -ne 0 ]; then
 		end_check P2.cut.fired
 		# Here the writer has not started, so its verdict says that, and not
 		# that nothing was acknowledged.
-		not_run P2.cut.envuelo "the canaries were not in place, so the writer did not start"
+		not_run P2.cut.inflight "the canaries were not in place, so the writer did not start"
 		not_run P2.cut.bytes "the canaries were not in place"
 		return
 	fi
@@ -1657,13 +1661,13 @@ phase_cut_fierro() {
 	# --- the writer ---
 	#
 	# It runs in the background and on this machine, so the cut falls while it
-	# writes. If no write is acknowledged the cut goes on, and P2.cut.envuelo
+	# writes. If no write is acknowledged the cut goes on, and P2.cut.inflight
 	# says so.
 	note "starting the in-flight writer against host 1"
-	if empieza_a_escribir; then
+	if start_writing; then
 		note "the in-flight writer has at least one acknowledged write; cutting now"
 	else
-		note "the in-flight writer got no acknowledgement within ${EN_VUELO_ESPERA_MAX} s; cutting anyway"
+		note "the in-flight writer got no acknowledgement within ${IN_FLIGHT_WAIT_MAX} s; cutting anyway"
 	fi
 
 	# --- arm and cut ---
@@ -1672,109 +1676,109 @@ phase_cut_fierro() {
 	# before the connections are opened, so the window that is printed is longer
 	# than the real one and never shorter.
 	note "arming the canaries and cutting the three hosts with echo b > /proc/sysrq-trigger, at the same time"
-	t_arma="$(ahora)"
-	corta_los_tres "$(testigo_cola)"
-	if [ -z "${T_CORTE}" ]; then
-		termina_de_escribir -TERM
+	t_armed="$(now)"
+	cut_all_three "$(canary_grow)"
+	if [ -z "${T_CUT}" ]; then
+		stop_writing -TERM
 		fail "P2.cut.fired: no host armed its canary and got as far as the cut"
 		end_check P2.cut.fired
-		not_run P2.cut.envuelo "no host was cut, and the writer was stopped"
+		not_run P2.cut.inflight "no host was cut, and the writer was stopped"
 		not_run P2.cut.bytes "no host was cut"
 		return
 	fi
-	ventana="$(delta "${t_arma}" "${T_CORTE}")"
-	note "window between arming the canaries and the last cut: ${ventana} s (bound ${VENTANA_MAX} s, root is mounted commit=30)"
+	window="$(delta "${t_armed}" "${T_CUT}")"
+	note "window between arming the canaries and the last cut: ${window} s (bound ${WINDOW_MAX} s, root is mounted commit=30)"
 
 	# --- they come back, each within a limit and with another boot id ---
-	local vueltas=0
+	local turns=0
 	for n in "${NODE_IDS[@]}"; do
-		if ! dijo_que_cortaba "$n"; then
+		if ! said_it_was_cutting "$n"; then
 			fail "P2.cut.fired: node ${n} did not arm its canary or did not get as far as the cut"
 			continue
 		fi
-		if v="$(espera_reinicio "$n" "${BOOT_ANTES[$n]}" "${T_CORTE}")"; then
-			vueltas=$((vueltas + 1))
+		if v="$(wait_for_restart "$n" "${BOOT_BEFORE[$n]}" "${T_CUT}")"; then
+			turns=$((turns + 1))
 			note "node ${n} answered with another boot id ${v} s after the cut"
 		else
 			fail "P2.cut.fired: node ${n} did not answer with another boot id, ${v} s after the cut"
 		fi
 	done
 	# shellcheck disable=SC2086
-	wait ${PIDS_CORTE} 2>/dev/null || true
+	wait ${CUT_PIDS} 2>/dev/null || true
 
-	termina_de_escribir
-	if [ -s "${OUT_LOCAL}/${EN_VUELO}-frontera.txt" ]; then
-		while IFS= read -r linea_frontera; do
-			note "in flight: ${linea_frontera}"
-		done < "${OUT_LOCAL}/${EN_VUELO}-frontera.txt"
+	stop_writing
+	if [ -s "${OUT_LOCAL}/${IN_FLIGHT}-boundary.txt" ]; then
+		while IFS= read -r boundary_line; do
+			note "in flight: ${boundary_line}"
+		done < "${OUT_LOCAL}/${IN_FLIGHT}-boundary.txt"
 	else
 		fail "P2.cut.fired: the in-flight writer did not write its summary, so it is not known which acks had arrived"
 	fi
 
-	if ! corte_completo "${vueltas}" "${#NODE_IDS[@]}"; then
-		fail "P2.cut.fired: ${vueltas} of ${#NODE_IDS[@]} replicas rebooted, and the three have to. With one still up, the others could take the data from it"
+	if ! cut_whole "${turns}" "${#NODE_IDS[@]}"; then
+		fail "P2.cut.fired: ${turns} of ${#NODE_IDS[@]} replicas rebooted, and the three have to. With one still up, the others could take the data from it"
 	fi
-	[ "${CHECK_FAILED}" -eq 0 ] && pass "P2.cut.fired: the ${vueltas} hosts rebooted, by their boot ids"
+	[ "${CHECK_FAILED}" -eq 0 ] && pass "P2.cut.fired: the ${turns} hosts rebooted, by their boot ids"
 	end_check P2.cut.fired
 
 	# After the end_check of P2.cut.fired, because it opens a check of its own.
-	veredicto_en_vuelo
+	verdict_in_flight
 
 	# --- P2.cut.bytes: what the canary says ---
 	begin_check
-	local secos=0 enteros=0 ilegibles=0 bajo_semilla=0
+	local dry_n=0 whole=0 unreadable=0 below_seed=0
 	for n in "${NODE_IDS[@]}"; do
 		# A host that was not cut has nothing to say about the cut, and counts
 		# as unreadable.
-		if ! dijo_que_cortaba "$n"; then
+		if ! said_it_was_cutting "$n"; then
 			note "node ${n} was not cut, so its canary says nothing"
-			ilegibles=$((ilegibles + 1))
+			unreadable=$((unreadable + 1))
 			continue
 		fi
-		despues="$(testigo_tamano "$n")" && rc=0 || rc=$?
+		after="$(canary_size "$n")" && rc=0 || rc=$?
 		if [ "${rc}" -ne 0 ]; then
 			note "node ${n} canary: it could not be read after the cut"
-			ilegibles=$((ilegibles + 1))
+			unreadable=$((unreadable + 1))
 			continue
 		fi
-		note "node ${n} canary: ${TESTIGO_ANTES[$n]} bytes synced, $(( TESTIGO_SEMILLA + TESTIGO_COLA )) expected if nothing was cut, ${despues} found"
-		case "$(testigo_veredicto "${despues}" "${TESTIGO_SEMILLA}" "${TESTIGO_COLA}")" in
-			bajo-semilla)
+		note "node ${n} canary: ${CANARY_BEFORE[$n]} bytes synced, $(( CANARY_SEED + CANARY_TAIL )) expected if nothing was cut, ${after} found"
+		case "$(canary_verdict "${after}" "${CANARY_SEED}" "${CANARY_TAIL}")" in
+			below-seed)
 				# Smaller than the part that was synced: the cut took bytes that
 				# had been fsynced, below the filesystem. It is a failure and
 				# never counts as a good cut.
-				bajo_semilla=$((bajo_semilla + 1))
-				fail "P2.cut.bytes: node ${n} came back with ${despues} of the ${TESTIGO_SEMILLA} bytes that were synced, so the cut lost bytes that fsync had confirmed"
+				below_seed=$((below_seed + 1))
+				fail "P2.cut.bytes: node ${n} came back with ${after} of the ${CANARY_SEED} bytes that were synced, so the cut lost bytes that fsync had confirmed"
 				;;
-			seco)    secos=$((secos + 1)) ;;
-			entero)  enteros=$((enteros + 1)) ;;
-			parcial) secos=$((secos + 1)); note "node ${n} canary came back with ${despues} bytes, a part of its tail, so it lost power" ;;
-			*)       ilegibles=$((ilegibles + 1)) ;;
+			dry)    dry_n=$((dry_n + 1)) ;;
+			whole)  whole=$((whole + 1)) ;;
+			partial) dry_n=$((dry_n + 1)); note "node ${n} canary came back with ${after} bytes, a part of its tail, so it lost power" ;;
+			*)       unreadable=$((unreadable + 1)) ;;
 		esac
 	done
-	if [ "${bajo_semilla}" -ne 0 ]; then
+	if [ "${below_seed}" -ne 0 ]; then
 		:   # the failure is already said, one line per host
-	elif [ "${ilegibles}" -ne 0 ]; then
-		not_run P2.cut.bytes "${ilegibles} of ${#NODE_IDS[@]} canaries could not be read after the cut"
-	elif [ "${secos}" -eq "${#NODE_IDS[@]}" ]; then
-		pass "P2.cut.bytes: the ${secos} canaries lost the tail that was not synced, so the three hosts lost power; window ${ventana} s"
-	elif ventana_dentro "${ventana}"; then
-		not_run P2.cut.bytes "${enteros} of ${#NODE_IDS[@]} canaries came back whole, so those hosts restarted and lost nothing that was not synced"
+	elif [ "${unreadable}" -ne 0 ]; then
+		not_run P2.cut.bytes "${unreadable} of ${#NODE_IDS[@]} canaries could not be read after the cut"
+	elif [ "${dry_n}" -eq "${#NODE_IDS[@]}" ]; then
+		pass "P2.cut.bytes: the ${dry_n} canaries lost the tail that was not synced, so the three hosts lost power; window ${window} s"
+	elif window_within "${window}"; then
+		not_run P2.cut.bytes "${whole} of ${#NODE_IDS[@]} canaries came back whole, so those hosts restarted and lost nothing that was not synced"
 	else
-		not_run P2.cut.bytes "${enteros} of ${#NODE_IDS[@]} canaries came back whole, ${ventana} s after they were armed; the bound is ${VENTANA_MAX} s, and with commit=30 the file system may have written the tail on its own"
+		not_run P2.cut.bytes "${whole} of ${#NODE_IDS[@]} canaries came back whole, ${window} s after they were armed; the bound is ${WINDOW_MAX} s, and with commit=30 the file system may have written the tail on its own"
 	fi
 	end_check P2.cut.bytes
 }
 
 phase_recover() {
 	local t0 t1
-	t0="$(ahora)"
-	if [ "${ES_FIERRO}" -eq 1 ]; then
-		phase_recover_arranque_fierro
+	t0="$(now)"
+	if [ "${IS_IRON}" -eq 1 ]; then
+		phase_recover_start_iron
 	else
-		phase_recover_arranque_local
+		phase_recover_start_local
 	fi
-	phase_recover_lecturas "${t0}"
+	phase_recover_reads "${t0}"
 }
 
 # The data folders are copied first, with the nodes stopped. After the cut
@@ -1782,26 +1786,26 @@ phase_recover() {
 # node starts, opening the storage cuts a torn tail (Storage.replaySegment)
 # and Raft brings back from the leader whatever is missing, and neither can be
 # told afterwards.
-phase_recover_arranque_fierro() {
-	local n v listo=0 t0 rc_l
-	declare -a ANTES_LISTEN_FIERRO=() ARRANCADO=()
+phase_recover_start_iron() {
+	local n v ready=0 t0 rc_l
+	declare -a LISTEN_BEFORE_IRON=() STARTED=()
 	begin_check
 	# How many times each one had said that it listens, before starting it. What
 	# shows that it started is that the number grew.
 	for n in "${NODE_IDS[@]}"; do
-		ANTES_LISTEN_FIERRO[$n]="$(lineas_listening_en "$n")" && rc_l=0 || rc_l=$?
+		LISTEN_BEFORE_IRON[$n]="$(listening_lines_on "$n")" && rc_l=0 || rc_l=$?
 		if [ "${rc_l}" -ne 0 ]; then
-			ANTES_LISTEN_FIERRO[$n]=""
+			LISTEN_BEFORE_IRON[$n]=""
 			fail "P2.recover.boots: node ${n} count of listening lines could not be read before the relaunch"
 		fi
 	done
 	for n in "${NODE_IDS[@]}"; do
 		# A node that the cut did not stop is still writing, and a copy of its
 		# folder would say nothing about what a cut leaves on disk.
-		rc_l=0; vivo_en "$n" naylamp/naylampd.pid || rc_l=$?
+		rc_l=0; alive_on "$n" naylamp/naylampd.pid || rc_l=$?
 		if [ "${rc_l}" -ne 1 ]; then
 			fail "P2.recover.boots: node ${n} is still running or could not be asked, so no copy of its folder was taken"
-		elif copia_fria_de "$n" "${OUT_LOCAL}/cold-node${n}"; then
+		elif cold_copy_of "$n" "${OUT_LOCAL}/cold-node${n}"; then
 			note "node ${n} cold copy taken with the node stopped, $(find "${OUT_LOCAL}/cold-node${n}" -type f 2>/dev/null | wc -l | tr -d ' ') files"
 		else
 			fail "P2.recover.boots: node ${n} cold copy could not be taken, and a later one would hold what the node gets back from the others"
@@ -1811,31 +1815,31 @@ phase_recover_arranque_fierro() {
 	for n in "${NODE_IDS[@]}"; do
 		if "${GATE_DIR}/cluster.sh" start-node "$n" >>"${OUT_LOCAL}/relaunch.log" 2>&1; then
 			note "node ${n} relaunched through gate/cluster.sh start-node"
-			ARRANCADO[$n]=1
+			STARTED[$n]=1
 		else
 			fail "P2.recover.boots: node ${n} did not relaunch; see relaunch.log"
 		fi
 	done
-	t0="$(ahora)"
+	t0="$(now)"
 	for n in "${NODE_IDS[@]}"; do
 		# One that did not start has failed already, and is not waited for.
-		[ "${ARRANCADO[$n]:-0}" -eq 1 ] || continue
-		if [ -z "${ANTES_LISTEN_FIERRO[$n]}" ]; then
+		[ "${STARTED[$n]:-0}" -eq 1 ] || continue
+		if [ -z "${LISTEN_BEFORE_IRON[$n]}" ]; then
 			fail "P2.recover.boots: node ${n} has no count from before, so it is not known whether it came back"
 			continue
 		fi
-		v="$(espera_vuelta_listening "$n" 120 "${ANTES_LISTEN_FIERRO[$n]}" "${t0}")" \
-			&& { listo=$((listo + 1)); note "node ${n} announced listening again ${v} s after the relaunch, count above ${ANTES_LISTEN_FIERRO[$n]}"; } \
-			|| fail "P2.recover.boots: node ${n} never announced listening above its earlier count of ${ANTES_LISTEN_FIERRO[$n]} within 120 s (${v} s elapsed)"
+		v="$(wait_for_listening "$n" 120 "${LISTEN_BEFORE_IRON[$n]}" "${t0}")" \
+			&& { ready=$((ready + 1)); note "node ${n} announced listening again ${v} s after the relaunch, count above ${LISTEN_BEFORE_IRON[$n]}"; } \
+			|| fail "P2.recover.boots: node ${n} never announced listening above its earlier count of ${LISTEN_BEFORE_IRON[$n]} within 120 s (${v} s elapsed)"
 	done
-	[ "${CHECK_FAILED}" -eq 0 ] && pass "P2.recover.boots: the ${listo} replicas started from their own directories, and their cold copies were taken before any of them did"
+	[ "${CHECK_FAILED}" -eq 0 ] && pass "P2.recover.boots: the ${ready} replicas started from their own directories, and their cold copies were taken before any of them did"
 	end_check P2.recover.boots
 }
 
-# lineas_listening_en <n>: how many times that host has said that it listens.
+# listening_lines_on <n>: how many times that host has said that it listens.
 # The log is appended to across starts, so the line alone does not say that the
 # node started again. A host that cannot be read is not a zero.
-lineas_listening_en() {
+listening_lines_on() {
 	local n="$1" v
 	v="$(read_on "${n}" "0 1" 'grep -c listening naylamp/logs/node.log 2>/dev/null')" || return 2
 	v="$(printf '%s' "${v}" | tr -d '[:space:]')"
@@ -1846,36 +1850,36 @@ lineas_listening_en() {
 	printf '%s' "${v}"
 }
 
-# espera_vuelta_listening <n> <seconds> <previous count> <starting instant>:
+# wait_for_listening <n> <seconds> <previous count> <starting instant>:
 # waits until that host says it listens more times than before and its pid file
 # names a live process, up to a limit. The time it prints counts from the
 # starting instant, which is the same for the three.
-espera_vuelta_listening() {
-	local n="$1" tope="$2" antes="$3" t0="$4" i=0 ahora_n
-	while [ "${i}" -lt "${tope}" ]; do
-		if ahora_n="$(lineas_listening_en "${n}")" && [ "${ahora_n}" -gt "${antes}" ] && alive_on "${n}"; then
-			delta "${t0}" "$(ahora)"
+wait_for_listening() {
+	local n="$1" limit="$2" before="$3" t0="$4" i=0 now_n
+	while [ "${i}" -lt "${limit}" ]; do
+		if now_n="$(listening_lines_on "${n}")" && [ "${now_n}" -gt "${before}" ] && alive_on "${n}"; then
+			delta "${t0}" "$(now)"
 			return 0
 		fi
 		sleep 1
 		i=$(( i + 1 ))
 	done
-	delta "${t0}" "$(ahora)"
+	delta "${t0}" "$(now)"
 	return 1
 }
 
-phase_recover_arranque_local() {
+phase_recover_start_local() {
 	begin_check
 	local n
-	declare -a ANTES_LISTEN=()
+	declare -a LISTEN_BEFORE=()
 	for n in 1 2; do
-		ANTES_LISTEN[$n]="$(lineas_listening "$n")"
+		LISTEN_BEFORE[$n]="$(listening_lines "$n")"
 	done
 	for n in 1 2; do
 		launch_node "${n}"
 	done
 	for n in 1 2; do
-		if wait_listening "${n}" "${ANTES_LISTEN[$n]}"; then
+		if wait_listening "${n}" "${LISTEN_BEFORE[$n]}"; then
 			note "node ${n} came back, pid $(node_pid "$n")"
 		else
 			fail "P2.recover.boots: node ${n} did not come back"
@@ -1885,7 +1889,7 @@ phase_recover_arranque_local() {
 	end_check P2.recover.boots
 }
 
-# verifica <n> <copy> <output>: whether the log in that copy holds every
+# verify <n> <copy> <output>: whether the log in that copy holds every
 # acknowledged write of the manifest and nothing that nobody wrote. It returns
 # the status of verify-log. The engine and the mutant are judged by it alike.
 #
@@ -1893,17 +1897,17 @@ phase_recover_arranque_local() {
 # state calls committed. A replica that is cut just after an acknowledgement has
 # the entry on disk and does not know yet that it is committed, so without the
 # flag a correct one would read as one that lost it.
-verifica() {
+verify() {
 	"${BIN}" verify-log -id "$1" -peers "$(peers_of "$1")" -dir "$2" -manifest "${MANIFEST}" -dim "${DIM}" -durable > "$3" 2>&1
 }
 
-phase_recover_lecturas() {
+phase_recover_reads() {
 	local t0="$1" t1 n rc
 	begin_check
-	if espera_consulta 3; then
+	if wait_for_query 3; then
 		pass "P2.recover.elects: a query was served after the cut, so there is a leader again"
 	else
-		fail "P2.recover.elects: no query was served in ${LIDER_MAX} seconds after the cut; the client said last: $(en_una_linea "${RESPUESTA}")"
+		fail "P2.recover.elects: no query was served in ${LEADER_MAX} seconds after the cut; the client said last: $(on_one_line "${ANSWER}")"
 	fi
 	end_check P2.recover.elects
 
@@ -1912,40 +1916,40 @@ phase_recover_lecturas() {
 	# from what the cluster says about itself. A search with no answer says
 	# nothing about its id, so it is asked again.
 	begin_check
-	local id total vivos=0 ausentes=0
+	local id total alive=0 absent=0
 	# The ids that were written and not deleted later, in the order of
 	# the manifest. A write with no answer does not count. An id with a delete that
 	# had none is left out, because nobody knows whether it is there.
 	/usr/bin/python3 - "${MANIFEST}" > "${OUT_LOCAL}/live-ids.txt" <<'PY'
 import sys
 # A line with no mark is a confirmed one, as in verifylog.go.
-CONFIRMADO, INCIERTO = 'confirmed', 'uncertain'
-vivos, dudosos = [], set()
-for renglon in open(sys.argv[1], encoding='utf-8'):
-    p = renglon.split()
+CONFIRMED, UNCERTAIN = 'confirmed', 'uncertain'
+alive, doubtful = [], set()
+for line in open(sys.argv[1], encoding='utf-8'):
+    p = line.split()
     if not p:
         continue
-    estado = CONFIRMADO
-    if p[-1] in (CONFIRMADO, INCIERTO):
-        estado, p = p[-1], p[:-1]
+    state = CONFIRMED
+    if p[-1] in (CONFIRMED, UNCERTAIN):
+        state, p = p[-1], p[:-1]
     if not p:
         continue
-    if estado == INCIERTO:
+    if state == UNCERTAIN:
         if p[0] == 'del':
-            dudosos.add(p[1])
-    elif p[0] == 'put' and p[1] not in vivos:
-        vivos.append(p[1])
-    elif p[0] == 'del' and p[1] in vivos:
-        vivos.remove(p[1])
-print('\n'.join(v for v in vivos if v not in dudosos))
+            doubtful.add(p[1])
+    elif p[0] == 'put' and p[1] not in alive:
+        alive.append(p[1])
+    elif p[0] == 'del' and p[1] in alive:
+        alive.remove(p[1])
+print('\n'.join(v for v in alive if v not in doubtful))
 PY
 	while read -r id; do
 		[ -z "${id}" ] && continue
-		if espera_consulta 1 "${id}" && grep -q "^id=${id} " <<< "${RESPUESTA}"; then
-			vivos=$((vivos + 1))
+		if wait_for_query 1 "${id}" && grep -q "^id=${id} " <<< "${ANSWER}"; then
+			alive=$((alive + 1))
 		else
-			ausentes=$((ausentes + 1))
-			fail "P2.recover.acked: acked id ${id} did not come back; the query answered: $(printf '%s' "${RESPUESTA}" | tr '\n' '|')"
+			absent=$((absent + 1))
+			fail "P2.recover.acked: acked id ${id} did not come back; the query answered: $(printf '%s' "${ANSWER}" | tr '\n' '|')"
 			break
 		fi
 	done < "${OUT_LOCAL}/live-ids.txt"
@@ -1953,42 +1957,42 @@ PY
 	total="$(grep -c . "${OUT_LOCAL}/live-ids.txt" || true)"
 	if [ "${total}" -eq 0 ]; then
 		fail "P2.recover.acked: there was no id to look for"
-	elif [ "${ausentes}" -eq 0 ] && [ "${vivos}" -ne "${total}" ]; then
-		fail "P2.recover.acked: the list has ${total} ids and only ${vivos} were looked for"
-	elif [ "${ausentes}" -eq 0 ]; then
+	elif [ "${absent}" -eq 0 ] && [ "${alive}" -ne "${total}" ]; then
+		fail "P2.recover.acked: the list has ${total} ids and only ${alive} were looked for"
+	elif [ "${absent}" -eq 0 ]; then
 		pass "P2.recover.acked: the ${total} live acked ids came back and are searchable"
 	fi
 	end_check P2.recover.acked
 
 	# verify-log and state-hash open the folder for writing, so they work on
 	# copies. On the hosts the copies were taken before the nodes started, in
-	# phase_recover_arranque_fierro, and this only reads them.
+	# phase_recover_start_iron, and this only reads them.
 	#
 	# A majority has to verify, and not the three. Raft acknowledges a write
 	# once a majority has it, so one replica may not have the last one. The
 	# mutant loses it on the three, so it does not reach a majority.
 	begin_check
-	local copia fieles=0 mayoria
-	mayoria="$(mayoria_de "${#NODE_IDS[@]}")"
+	local copy faithful=0 majority
+	majority="$(majority_of "${#NODE_IDS[@]}")"
 	for n in "${NODE_IDS[@]}"; do
-		copia="${OUT_LOCAL}/cold-node${n}"
-		if [ "${ES_FIERRO}" -eq 0 ]; then
+		copy="${OUT_LOCAL}/cold-node${n}"
+		if [ "${IS_IRON}" -eq 0 ]; then
 			rm -rf -- "${OUT_LOCAL}/cold-node${n}"
-			cp -R "${FLEET}/node${n}/data" "${copia}"
+			cp -R "${FLEET}/node${n}/data" "${copy}"
 		fi
-		if [ ! -d "${copia}" ]; then
-			fail "P2.recover.faithful: node ${n} has no cold copy at $(basename "${copia}"), so it cannot be verified"
+		if [ ! -d "${copy}" ]; then
+			fail "P2.recover.faithful: node ${n} has no cold copy at $(basename "${copy}"), so it cannot be verified"
 			continue
 		fi
 		# P2.recover.idem needs the copy of node 1 as the cut left it, and
 		# verify-log is about to open this one.
 		if [ "${n}" -eq 1 ]; then
 			rm -rf -- "${OUT_LOCAL}/idem-node1"
-			cp -R "${copia}" "${OUT_LOCAL}/idem-node1"
+			cp -R "${copy}" "${OUT_LOCAL}/idem-node1"
 		fi
-		verifica "${n}" "${copia}" "${OUT_LOCAL}/verify-node${n}.txt" && rc=0 || rc=$?
+		verify "${n}" "${copy}" "${OUT_LOCAL}/verify-node${n}.txt" && rc=0 || rc=$?
 		if [ "${rc}" -eq 0 ]; then
-			fieles=$((fieles + 1))
+			faithful=$((faithful + 1))
 			note "node ${n}: the log that its copy has on disk verifies faithful against the manifest"
 		else
 			note "node ${n} did not verify faithful (exit ${rc}); see verify-node${n}.txt"
@@ -1999,10 +2003,10 @@ PY
 	# operation of the client exited 0.
 	if [ ! -s "${MANIFEST}" ]; then
 		fail "P2.recover.faithful: the manifest is empty, so there is nothing to verify"
-	elif faithful_suficiente "${fieles}" "${#NODE_IDS[@]}"; then
-		pass "P2.recover.faithful: ${fieles} of ${#NODE_IDS[@]} cold copies verify faithful against a manifest of $(grep -vc ' uncertain$' "${MANIFEST}") acknowledged operations plus $(grep -c ' uncertain$' "${MANIFEST}" || true) sent without an answer, and a majority is ${mayoria}"
+	elif faithful_enough "${faithful}" "${#NODE_IDS[@]}"; then
+		pass "P2.recover.faithful: ${faithful} of ${#NODE_IDS[@]} cold copies verify faithful against a manifest of $(grep -vc ' uncertain$' "${MANIFEST}") acknowledged operations plus $(grep -c ' uncertain$' "${MANIFEST}" || true) sent without an answer, and a majority is ${majority}"
 	else
-		fail "P2.recover.faithful: only ${fieles} of ${#NODE_IDS[@]} cold copies verify faithful and a majority is ${mayoria}; see verify-node<n>.txt"
+		fail "P2.recover.faithful: only ${faithful} of ${#NODE_IDS[@]} cold copies verify faithful and a majority is ${majority}; see verify-node<n>.txt"
 	fi
 	end_check P2.recover.faithful
 
@@ -2010,19 +2014,19 @@ PY
 	# the first one made of it. If a tail was cut short, only the first one has it.
 	begin_check
 	local h1 h2 r1 r2
-	copia="${OUT_LOCAL}/idem-node1"
-	if [ ! -d "${copia}" ]; then
+	copy="${OUT_LOCAL}/idem-node1"
+	if [ ! -d "${copy}" ]; then
 		fail "P2.recover.idem: there is no cold copy of node 1"
 		end_check P2.recover.idem
-		t1="$(ahora)"
+		t1="$(now)"
 		T_RECOVER="$(delta "${t0}" "${t1}")"
 		return
 	fi
 	# The exit status counts. Two equal error messages would otherwise read as
 	# two equal digests.
 	set +e
-	h1="$("${BIN}" state-hash -id 1 -peers "$(peers_of 1)" -dir "${copia}" -dim "${DIM}" 2>/dev/null | tail -1)"; r1=$?
-	h2="$("${BIN}" state-hash -id 1 -peers "$(peers_of 1)" -dir "${copia}" -dim "${DIM}" 2>/dev/null | tail -1)"; r2=$?
+	h1="$("${BIN}" state-hash -id 1 -peers "$(peers_of 1)" -dir "${copy}" -dim "${DIM}" 2>/dev/null | tail -1)"; r1=$?
+	h2="$("${BIN}" state-hash -id 1 -peers "$(peers_of 1)" -dir "${copy}" -dim "${DIM}" 2>/dev/null | tail -1)"; r2=$?
 	set -e
 	if [ "${r1}" -ne 0 ] || [ "${r2}" -ne 0 ]; then
 		fail "P2.recover.idem: state-hash exited ${r1} and ${r2}, so there is no digest to compare"
@@ -2032,7 +2036,7 @@ PY
 		fail "P2.recover.idem: two recoveries gave [${h1}] and [${h2}]"
 	fi
 	end_check P2.recover.idem
-	t1="$(ahora)"
+	t1="$(now)"
 	T_RECOVER="$(delta "${t0}" "${t1}")"
 	note "recovery and its verification took ${T_RECOVER}s"
 }
@@ -2060,8 +2064,8 @@ PY
 # repository, and hygiene removes it.
 MUT_ROOT="${TMPDIR:-/tmp}/naylamp-p2-mut-${RUN_ID}"
 # The build of the mutant for the hosts.
-MUT_LINUX="${MUT_ROOT}/naylampd-mutante-linux-arm64"
-MUT_MARCA="${MUT_ROOT}/.naylamp-p2-mut"
+MUT_LINUX="${MUT_ROOT}/naylampd-mutant-linux-arm64"
+MUT_MARK="${MUT_ROOT}/.naylamp-p2-mut"
 
 mut_peers_of() {
 	local n="$1" peers="" j
@@ -2074,16 +2078,16 @@ mut_peers_of() {
 	printf '%s' "${peers}"
 }
 
-# MUTANTE is the build of the mutant for this machine.
-MUTANTE="${MUT_ROOT}/naylampd-mutante"
+# MUTANT is the build of the mutant for this machine.
+MUTANT="${MUT_ROOT}/naylampd-mutant"
 
 phase_red() {
 	phase_red_mutation
 	phase_red_bites
 	# The mutant has to run as a daemon, form a cluster and acknowledge a write.
 	# On the hosts it is then cut, and in a rehearsal it runs on loopback.
-	if [ "${ES_FIERRO}" -eq 1 ]; then
-		phase_red_fierro
+	if [ "${IS_IRON}" -eq 1 ]; then
+		phase_red_iron
 	else
 		phase_red_local
 	fi
@@ -2091,17 +2095,17 @@ phase_red() {
 
 phase_red_mutation() {
 	begin_check
-	mkdir -p "${MUT_ROOT}/arbol"
-	# The mark holds the pid, so that barre_mutantes_huerfanos can tell the tree
+	mkdir -p "${MUT_ROOT}/tree"
+	# The mark holds the pid, so that sweep_orphan_mutants can tell the tree
 	# of a live run from one that was left behind.
-	printf 'pid: %s\nrun: %s\nscript: gate/p2.sh\n' "$$" "${NOMBRE_CORRIDA}" > "${MUT_MARCA}"
+	printf 'pid: %s\nrun: %s\nscript: gate/p2.sh\n' "$$" "${RUN_NAME}" > "${MUT_MARK}"
 	# Only the files that git tracks, as they are now, so gate/out and
 	# .git stay out.
-	( cd "${REPO_DIR}" && git ls-files -z | xargs -0 tar cf - ) | ( cd "${MUT_ROOT}/arbol" && tar xf - ) \
+	( cd "${REPO_DIR}" && git ls-files -z | xargs -0 tar cf - ) | ( cd "${MUT_ROOT}/tree" && tar xf - ) \
 		|| fail "P2.red.mutation: could not copy the tracked tree"
 	# The command is the condition of the `if`, because under set -e a failure
 	# would end the script before its status could be read.
-	if ! /usr/bin/python3 - "${MUT_ROOT}/arbol/engine/raft/storage.go" <<'MUTPY'
+	if ! /usr/bin/python3 - "${MUT_ROOT}/tree/engine/raft/storage.go" <<'MUTPY'
 import sys
 p = sys.argv[1]
 s = open(p, encoding='utf-8').read()
@@ -2118,22 +2122,22 @@ MUTPY
 	then
 		fail "P2.red.mutation: the barrier is not where this arm expects it in engine/raft/storage.go"
 	fi
-	( cd "${MUT_ROOT}/arbol" && go build -o "${MUTANTE}" ./engine/cmd/naylampd ) >>"${OUT_LOCAL}/red-build.log" 2>&1 \
+	( cd "${MUT_ROOT}/tree" && go build -o "${MUTANT}" ./engine/cmd/naylampd ) >>"${OUT_LOCAL}/red-build.log" 2>&1 \
 		|| fail "P2.red.mutation: the mutant did not build"
 	# The hosts run linux/arm64, so the mutant is built for them as well. The
 	# native one is compared with the real build below, and is the daemon of a
 	# rehearsal.
-	if [ "${ES_FIERRO}" -eq 1 ]; then
-		( cd "${MUT_ROOT}/arbol" && GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o "${MUT_LINUX}" ./engine/cmd/naylampd ) >>"${OUT_LOCAL}/red-build.log" 2>&1 \
+	if [ "${IS_IRON}" -eq 1 ]; then
+		( cd "${MUT_ROOT}/tree" && GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o "${MUT_LINUX}" ./engine/cmd/naylampd ) >>"${OUT_LOCAL}/red-build.log" 2>&1 \
 			|| fail "P2.red.mutation: the mutant did not cross compile for linux/arm64"
 		if [ -f "${MUT_LINUX}" ] && ! grep -q 'ELF.*ARM aarch64' <<< "$(file "${MUT_LINUX}" 2>/dev/null)"; then
 			fail "P2.red.mutation: the cross compiled mutant is not an aarch64 ELF: $(file "${MUT_LINUX}" 2>/dev/null | cut -c1-90)"
 		fi
 	fi
-	if [ -f "${MUTANTE}" ] && cmp -s "${BIN}" "${MUTANTE}"; then
+	if [ -f "${MUTANT}" ] && cmp -s "${BIN}" "${MUTANT}"; then
 		fail "P2.red.mutation: the mutant binary is the same as the sane one, so the mutation changed nothing"
 	fi
-	[ "${CHECK_FAILED}" -eq 0 ] && pass "P2.red.mutation: barrier removed, mutant built, sha256 $(shasum -a 256 "${MUTANTE}" | cut -c1-16) against the sane $(shasum -a 256 "${BIN}" | cut -c1-16)"
+	[ "${CHECK_FAILED}" -eq 0 ] && pass "P2.red.mutation: barrier removed, mutant built, sha256 $(shasum -a 256 "${MUTANT}" | cut -c1-16) against the sane $(shasum -a 256 "${BIN}" | cut -c1-16)"
 	end_check P2.red.mutation
 }
 
@@ -2141,16 +2145,16 @@ MUTPY
 # a broken test, and not a mutation that was caught.
 phase_red_bites() {
 	begin_check
-	local rc_mut_raft rc_san_raft rc_mut_clu rc_san_clu
+	local rc_mut_raft rc_sane_raft rc_mut_clu rc_sane_clu
 	set +e
-	( cd "${MUT_ROOT}/arbol/engine" && go test -count=1 -run 'TestDropUnsynced_AppendedEntriesSurvivePowerLoss' ./raft/ ) \
+	( cd "${MUT_ROOT}/tree/engine" && go test -count=1 -run 'TestDropUnsynced_AppendedEntriesSurvivePowerLoss' ./raft/ ) \
 		>"${OUT_LOCAL}/red-mut-raft.log" 2>&1; rc_mut_raft=$?
-	( cd "${MUT_ROOT}/arbol/engine" && go test -count=1 -run 'TestQuorumPowerLoss_AcknowledgedWriteSurvives' ./naylamp/ ) \
+	( cd "${MUT_ROOT}/tree/engine" && go test -count=1 -run 'TestQuorumPowerLoss_AcknowledgedWriteSurvives' ./naylamp/ ) \
 		>"${OUT_LOCAL}/red-mut-cluster.log" 2>&1; rc_mut_clu=$?
 	( cd "${REPO_DIR}/engine" && go test -count=1 -run 'TestDropUnsynced_AppendedEntriesSurvivePowerLoss' ./raft/ ) \
-		>"${OUT_LOCAL}/red-sane-raft.log" 2>&1; rc_san_raft=$?
+		>"${OUT_LOCAL}/red-sane-raft.log" 2>&1; rc_sane_raft=$?
 	( cd "${REPO_DIR}/engine" && go test -count=1 -run 'TestQuorumPowerLoss_AcknowledgedWriteSurvives' ./naylamp/ ) \
-		>"${OUT_LOCAL}/red-sane-cluster.log" 2>&1; rc_san_clu=$?
+		>"${OUT_LOCAL}/red-sane-cluster.log" 2>&1; rc_sane_clu=$?
 	set -e
 	# The exit status is not enough, because `go test` also fails when the
 	# package does not compile. A failure has to show `--- FAIL:` with the name
@@ -2172,8 +2176,8 @@ phase_red_bites() {
 		|| fail "P2.red.bites: engine/naylamp fails on the sane tree too"
 	[ "${rc_mut_raft}" -eq 0 ] && fail "P2.red.bites: engine/raft exited 0 under the mutation"
 	[ "${rc_mut_clu}" -eq 0 ] && fail "P2.red.bites: engine/naylamp exited 0 under the mutation"
-	[ "${rc_san_raft}" -ne 0 ] && fail "P2.red.bites: engine/raft exited non zero on the sane tree"
-	[ "${rc_san_clu}" -ne 0 ] && fail "P2.red.bites: engine/naylamp exited non zero on the sane tree"
+	[ "${rc_sane_raft}" -ne 0 ] && fail "P2.red.bites: engine/raft exited non zero on the sane tree"
+	[ "${rc_sane_clu}" -ne 0 ] && fail "P2.red.bites: engine/naylamp exited non zero on the sane tree"
 	[ "${CHECK_FAILED}" -eq 0 ] && pass "P2.red.bites: ${T_RAFT} and ${T_CLU} each printed their own FAIL line under the mutation, and both packages print ok on the sane tree"
 	end_check P2.red.bites
 }
@@ -2182,14 +2186,14 @@ phase_red_local() {
 	begin_check
 	local n out i ok=0 mgroup=""
 	for n in "${NODE_IDS[@]}"; do
-		mkdir -p "${MUT_ROOT}/flota/node${n}"
+		mkdir -p "${MUT_ROOT}/fleet/node${n}"
 		NAYLAMP_TLS_CERT="${CERT_DIR}/node-${n}.pem" \
 		NAYLAMP_TLS_KEY="${CERT_DIR}/node-${n}-key.pem" \
 		NAYLAMP_TLS_CA="${CERT_DIR}/ca.pem" \
-		nohup "${MUTANTE}" node -id "${n}" -listen "${HOSTADDR}:${MUT_PORTS[$n]}" \
+		nohup "${MUTANT}" node -id "${n}" -listen "${HOSTADDR}:${MUT_PORTS[$n]}" \
 			-peers "$(mut_peers_of "$n")" -client "${CLIENT_ID}=${HOSTADDR}:${MUT_CLIENT_PORT}" \
-			-dir "${MUT_ROOT}/flota/node${n}/data" -dim "${DIM}" \
-			</dev/null >>"${MUT_ROOT}/flota/node${n}.log" 2>&1 &
+			-dir "${MUT_ROOT}/fleet/node${n}/data" -dim "${DIM}" \
+			</dev/null >>"${MUT_ROOT}/fleet/node${n}.log" 2>&1 &
 		echo $! >> "${OUT_LOCAL}/pids-mut.txt"
 		[ -n "${mgroup}" ] && mgroup="${mgroup},"
 		mgroup="${mgroup}${n}=${HOSTADDR}:${MUT_PORTS[$n]}"
@@ -2199,7 +2203,7 @@ phase_red_local() {
 		out="$(NAYLAMP_TLS_CERT="${CERT_DIR}/node-${CLIENT_ID}.pem" \
 			NAYLAMP_TLS_KEY="${CERT_DIR}/node-${CLIENT_ID}-key.pem" \
 			NAYLAMP_TLS_CA="${CERT_DIR}/ca.pem" \
-			"${MUTANTE}" client -listen "${HOSTADDR}:${MUT_CLIENT_PORT}" -group "${mgroup}" \
+			"${MUTANT}" client -listen "${HOSTADDR}:${MUT_CLIENT_PORT}" -group "${mgroup}" \
 			-dim "${DIM}" -op put -id 7 -vec "$(vec_for 7)" </dev/null 2>&1)"
 		[ $? -eq 0 ] && ok=1
 		set -e
@@ -2224,14 +2228,14 @@ phase_red_local() {
 # there too, and the real nodes are stopped to run the mutant.
 #
 # What is removed there is the list of p2-common.sh, path by path.
-phase_hygiene_fierro() {
+phase_hygiene_iron() {
 	begin_check
-	local n rc levantados=0
-	trae_los_registros
+	local n rc up=0
+	fetch_logs
 	# 1. the mutant, stopped where it is still running, and asked for again
 	for n in "${NODE_IDS[@]}"; do
-		para_en "$n" naylamp/naylampd-mutante.pid
-		rc=0; vivo_en "$n" naylamp/naylampd-mutante.pid || rc=$?
+		stop_on "$n" naylamp/naylampd-mutant.pid
+		rc=0; alive_on "$n" naylamp/naylampd-mutant.pid || rc=$?
 		case "${rc}" in
 			0) fail "P2.hygiene: node ${n} still has a mutant daemon alive" ;;
 			1) ;;
@@ -2240,8 +2244,8 @@ phase_hygiene_fierro() {
 	done
 	# 2. what this run left on the three hosts, removed and then looked for
 	for n in "${NODE_IDS[@]}"; do
-		ask_on "$n" "rm -rf -- ${P2_RESTOS}" || true
-		rc=0; ask_on "$n" "ls -d -- ${P2_RESTOS} 2>/dev/null | grep -q ." || rc=$?
+		ask_on "$n" "rm -rf -- ${P2_LEFTOVERS}" || true
+		rc=0; ask_on "$n" "ls -d -- ${P2_LEFTOVERS} 2>/dev/null | grep -q ." || rc=$?
 		case "${rc}" in
 			0) fail "P2.hygiene: node ${n} still has something that this run put there" ;;
 			1) ;;
@@ -2255,41 +2259,41 @@ phase_hygiene_fierro() {
 	done
 	for n in "${NODE_IDS[@]}"; do
 		if alive_on "$n"; then
-			levantados=$((levantados + 1))
+			up=$((up + 1))
 		fi
 	done
-	if [ "${levantados}" -ne "${#NODE_IDS[@]}" ]; then
-		fail "P2.hygiene: ${levantados} of ${#NODE_IDS[@]} real nodes are up after this run stopped them for the mutant"
-	elif ! espera_consulta 1; then
-		fail "P2.hygiene: the real nodes are up and served no query in ${LIDER_MAX} seconds; the client said last: $(en_una_linea "${RESPUESTA}")"
+	if [ "${up}" -ne "${#NODE_IDS[@]}" ]; then
+		fail "P2.hygiene: ${up} of ${#NODE_IDS[@]} real nodes are up after this run stopped them for the mutant"
+	elif ! wait_for_query 1; then
+		fail "P2.hygiene: the real nodes are up and served no query in ${LEADER_MAX} seconds; the client said last: $(on_one_line "${ANSWER}")"
 	fi
 	# 4. this machine, as in the rehearsal
 	rm -rf -- "${OUT_DIR}/p2-fleet-${RUN_ID}"
-	retira_arbol_mutante
+	remove_mutant_tree
 	# 5. the seal. Steps 1 to 3 speak about the hosts, and this one says that
 	# the output of this run will survive a `make clean`
-	veredicto_del_sello
-	[ "${CHECK_FAILED}" -eq 0 ] && pass "P2.hygiene: nothing that this run put on the three hosts is left there, no mutant daemon is alive, the ${levantados} real nodes are back and answer, and this run's artifact is sealed"
+	verdict_of_the_seal
+	[ "${CHECK_FAILED}" -eq 0 ] && pass "P2.hygiene: nothing that this run put on the three hosts is left there, no mutant daemon is alive, the ${up} real nodes are back and answer, and this run's artifact is sealed"
 	end_check P2.hygiene
 }
 
 # ---- the mutant on the hosts ----
 #
-# arranca_el_mutante copies the mutant to the three hosts, stops the real nodes,
+# start_mutant_build copies the mutant to the three hosts, stops the real nodes,
 # runs it in their place and waits for its leader. Whatever fails here is a
-# failure of P2.red.daemon. It leaves in BOOT_ROJO the boot ids before the cut.
+# failure of P2.red.daemon. It leaves in BOOT_RED the boot ids before the cut.
 #
 # Which binary runs is read by content, with `sha256sum /proc/<pid>/exe`, and it
 # has to be the mutant that this run built for linux/arm64.
-declare -a BOOT_ROJO=()
-arranca_el_mutante() {
-	local n sha_mutante sha_real sha_vivo
+declare -a BOOT_RED=()
+start_mutant_build() {
+	local n mutant_sha sha_real live_sha
 
 	# It goes beside the real one, which gate/omnibus.sh compares.
 	for n in "${NODE_IDS[@]}"; do
-		if scp "${SSH_OPTS[@]}" -q "${MUT_LINUX}" "${NAYLAMP_GATE_USER}@${HOSTS[$n]}:${MUT_REMOTO}" 2>/dev/null \
-			&& ask_on "$n" "chmod +x ${MUT_REMOTO}"; then
-			note "mutant copied to node ${n} as ${MUT_REMOTO}"
+		if scp "${SSH_OPTS[@]}" -q "${MUT_LINUX}" "${NAYLAMP_GATE_USER}@${HOSTS[$n]}:${MUT_REMOTE}" 2>/dev/null \
+			&& ask_on "$n" "chmod +x ${MUT_REMOTE}"; then
+			note "mutant copied to node ${n} as ${MUT_REMOTE}"
 		else
 			fail "P2.red.daemon: the mutant could not be copied to node ${n}"
 		fi
@@ -2300,32 +2304,32 @@ arranca_el_mutante() {
 		"${GATE_DIR}/cluster.sh" stop-node "$n" >>"${OUT_LOCAL}/red-iron.log" 2>&1 || true
 	done
 	for n in "${NODE_IDS[@]}"; do
-		run_on "$n" "cd naylamp || exit 1; mkdir -p data-mutante logs; NAYLAMP_TLS_CERT=certs/node-${n}.pem NAYLAMP_TLS_KEY=certs/node-${n}-key.pem NAYLAMP_TLS_CA=certs/ca.pem nohup ./bin/naylampd-mutante node -id ${n} -listen $(addr_de "$n") -peers $(peers_of "$n") -client ${CLIENT_ID}=$(addr_cliente) -dir data-mutante -dim ${DIM} -tick 10ms >> logs/mutante.log 2>&1 < /dev/null & echo \$! > naylampd-mutante.pid; sleep 1" \
+		run_on "$n" "cd naylamp || exit 1; mkdir -p data-mutant logs; NAYLAMP_TLS_CERT=certs/node-${n}.pem NAYLAMP_TLS_KEY=certs/node-${n}-key.pem NAYLAMP_TLS_CA=certs/ca.pem nohup ./bin/naylampd-mutant node -id ${n} -listen $(addr_of "$n") -peers $(peers_of "$n") -client ${CLIENT_ID}=$(client_addr) -dir data-mutant -dim ${DIM} -tick 10ms >> logs/mutant.log 2>&1 < /dev/null & echo \$! > naylampd-mutant.pid; sleep 1" \
 			>>"${OUT_LOCAL}/red-iron.log" 2>&1 || fail "P2.red.daemon: the mutant would not start on node ${n}"
 	done
 
-	sha_mutante="$(shasum -a 256 "${MUT_LINUX}" | cut -d' ' -f1)"
-	sha_real="$(shasum -a 256 "${BIN_NODOS}" | cut -d' ' -f1)"
+	mutant_sha="$(shasum -a 256 "${MUT_LINUX}" | cut -d' ' -f1)"
+	sha_real="$(shasum -a 256 "${NODE_BINARY}" | cut -d' ' -f1)"
 	for n in "${NODE_IDS[@]}"; do
-		sha_vivo="$(sha_del_binario_vivo "$n" 'naylamp/naylampd-mutante.pid')" || sha_vivo=""
-		if identidad_confirmada "${sha_vivo}" "${sha_mutante}" "${sha_real}"; then
-			note "node ${n} is running the mutant, ${sha_vivo:0:16}. The real build is ${sha_real:0:16}"
+		live_sha="$(live_binary_sha "$n" 'naylamp/naylampd-mutant.pid')" || live_sha=""
+		if identity_confirmed "${live_sha}" "${mutant_sha}" "${sha_real}"; then
+			note "node ${n} is running the mutant, ${live_sha:0:16}. The real build is ${sha_real:0:16}"
 		else
-			fail "P2.red.daemon: node ${n} is running [${sha_vivo:0:16}], and the mutant is ${sha_mutante:0:16}"
+			fail "P2.red.daemon: node ${n} is running [${live_sha:0:16}], and the mutant is ${mutant_sha:0:16}"
 		fi
 	done
 	[ "${CHECK_FAILED}" -eq 0 ] || return 0
 
-	if ! espera_consulta 1; then
-		fail "P2.red.daemon: the mutant served no query in ${LIDER_MAX} seconds; the client said last: $(en_una_linea "${RESPUESTA}")"
+	if ! wait_for_query 1; then
+		fail "P2.red.daemon: the mutant served no query in ${LEADER_MAX} seconds; the client said last: $(on_one_line "${ANSWER}")"
 		return 0
 	fi
 	for n in "${NODE_IDS[@]}"; do
-		BOOT_ROJO[$n]="$(boot_id_de "$n")" || fail "P2.red.daemon: node ${n} boot id could not be read before the cut"
+		BOOT_RED[$n]="$(boot_id_of "$n")" || fail "P2.red.daemon: node ${n} boot id could not be read before the cut"
 	done
 }
 
-# phase_red_fierro does to the mutant what phase_cut_fierro does to the engine: it
+# phase_red_iron does to the mutant what phase_cut_iron does to the engine: it
 # cuts the three hosts while a writer writes, and looks for the acknowledged
 # writes afterwards.
 #
@@ -2334,23 +2338,24 @@ arranca_el_mutante() {
 # the answer is no: a majority of them lost an acknowledged write. If only one
 # had, an engine with that mistake would pass this gate.
 #
-# A write that is gone is proof, however long it waited. When they are all there,
-# it matters when the last one was acknowledged: ext4 writes by itself about
-# every 30 seconds on these hosts, so after VENTANA_MAX it says nothing about the
-# missing fsync. The writer goes on until the cut so that the last one is recent.
-phase_red_fierro() {
-	local n v rc ventana copia_m reinicios=0 fieles=0 perdidas=0 ilegibles=0
+# A write that is gone is proof, however long it waited. When they are all
+# there, it matters when the last one was acknowledged: ext4 writes by itself
+# about every 30 seconds on these hosts, so after WINDOW_MAX it says nothing
+# about the missing fsync. The writer goes on until the cut so that the last one
+# is recent.
+phase_red_iron() {
+	local n v rc window mutant_copy restarts=0 faithful=0 losses=0 unreadable=0
 	# Inside this function the client and the lists of peers use the ports of the
 	# mutant, and the writer has a manifest and files of its own.
-	local NODE_PORT="${MUT_PORT_FIERRO}" CLIENT_PORT="${MUT_CLIENT_PORT_FIERRO}"
-	local MANIFEST="${OUT_LOCAL}/manifest-mutante.txt" EN_VUELO=en-vuelo-mutante
-	HOSTS_EN_USO=1
+	local NODE_PORT="${MUT_PORT_IRON}" CLIENT_PORT="${MUT_CLIENT_PORT_IRON}"
+	local MANIFEST="${OUT_LOCAL}/manifest-mutant.txt" IN_FLIGHT=in-flight-mutant
+	HOSTS_IN_USE=1
 	: > "${MANIFEST}"
 	begin_check
-	arranca_el_mutante
-	if [ "${CHECK_FAILED}" -eq 0 ] && ! empieza_a_escribir; then
-		termina_de_escribir -TERM
-		fail "P2.red.daemon: the mutant acknowledged no write within ${EN_VUELO_ESPERA_MAX} s"
+	start_mutant_build
+	if [ "${CHECK_FAILED}" -eq 0 ] && ! start_writing; then
+		stop_writing -TERM
+		fail "P2.red.daemon: the mutant acknowledged no write within ${IN_FLIGHT_WAIT_MAX} s"
 	fi
 	if [ "${CHECK_FAILED}" -ne 0 ]; then
 		end_check P2.red.daemon
@@ -2358,28 +2363,28 @@ phase_red_fierro() {
 		not_run P2.red.fires "the mutant did not get as far as an acknowledged write on the three hosts"
 		return
 	fi
-	corta_los_tres
+	cut_all_three
 	pass "P2.red.daemon: the mutant ran on the three hosts, by the sha256 of /proc/<pid>/exe, elected a leader and acknowledged a write"
 	end_check P2.red.daemon
 
 	# --- P2.red.fires: the three hosts lost power while they ran it ---
 	begin_check
 	for n in "${NODE_IDS[@]}"; do
-		if ! dijo_que_cortaba "$n"; then
+		if ! said_it_was_cutting "$n"; then
 			fail "P2.red.fires: node ${n} did not get as far as the cut"
 			continue
 		fi
-		if v="$(espera_reinicio "$n" "${BOOT_ROJO[$n]}" "${T_CORTE}")"; then
-			reinicios=$((reinicios + 1))
+		if v="$(wait_for_restart "$n" "${BOOT_RED[$n]}" "${T_CUT}")"; then
+			restarts=$((restarts + 1))
 			note "node ${n} answered with another boot id ${v} s after the cut"
 		else
 			fail "P2.red.fires: node ${n} did not answer with another boot id, ${v} s after the cut"
 		fi
 	done
 	# shellcheck disable=SC2086
-	wait ${PIDS_CORTE} 2>/dev/null || true
-	if [ -n "${T_CORTE}" ]; then termina_de_escribir; else termina_de_escribir -TERM; fi
-	[ "${CHECK_FAILED}" -eq 0 ] && pass "P2.red.fires: the ${reinicios} hosts were running the mutant, and the ${reinicios} restarted, by their boot ids"
+	wait ${CUT_PIDS} 2>/dev/null || true
+	if [ -n "${T_CUT}" ]; then stop_writing; else stop_writing -TERM; fi
+	[ "${CHECK_FAILED}" -eq 0 ] && pass "P2.red.fires: the ${restarts} hosts were running the mutant, and the ${restarts} restarted, by their boot ids"
 	end_check P2.red.fires
 
 	# --- P2.red.barrier: an acknowledged write is gone ---
@@ -2395,64 +2400,64 @@ phase_red_fierro() {
 	# refuses to open it. That is the same loss, seen earlier. A copy that fails
 	# for another reason, or that could not be made, is not one that lost it.
 	begin_check
-	if [ "${reinicios}" -ne "${#NODE_IDS[@]}" ]; then
-		not_run P2.red.barrier "${reinicios} of ${#NODE_IDS[@]} hosts restarted, and the three are needed"
+	if [ "${restarts}" -ne "${#NODE_IDS[@]}" ]; then
+		not_run P2.red.barrier "${restarts} of ${#NODE_IDS[@]} hosts restarted, and the three are needed"
 		return
 	fi
-	ventana="$(antes_del_corte)"
-	note "the mutant acknowledged $(grep -c '^ack ' "${OUT_LOCAL}/${EN_VUELO}.txt") write(s), the last one ${ventana} s before the last cut (bound ${VENTANA_MAX} s, root is mounted commit=30)"
+	window="$(before_the_cut)"
+	note "the mutant acknowledged $(grep -c '^ack ' "${OUT_LOCAL}/${IN_FLIGHT}.txt") write(s), the last one ${window} s before the last cut (bound ${WINDOW_MAX} s, root is mounted commit=30)"
 	for n in "${NODE_IDS[@]}"; do
-		copia_m="${OUT_LOCAL}/cold-mutante-node${n}"
-		rm -rf -- "${copia_m}"
-		mkdir -p "${copia_m}"
-		if ! scp "${SSH_OPTS[@]}" -q -r "${NAYLAMP_GATE_USER}@${HOSTS[$n]}:naylamp/data-mutante/." "${copia_m}/" 2>/dev/null; then
+		mutant_copy="${OUT_LOCAL}/cold-mutant-node${n}"
+		rm -rf -- "${mutant_copy}"
+		mkdir -p "${mutant_copy}"
+		if ! scp "${SSH_OPTS[@]}" -q -r "${NAYLAMP_GATE_USER}@${HOSTS[$n]}:naylamp/data-mutant/." "${mutant_copy}/" 2>/dev/null; then
 			note "node ${n} mutant data folder could not be copied"
-			ilegibles=$((ilegibles + 1))
+			unreadable=$((unreadable + 1))
 			continue
 		fi
-		verifica "${n}" "${copia_m}" "${OUT_LOCAL}/verify-mutante-node${n}.txt" && rc=0 || rc=$?
+		verify "${n}" "${mutant_copy}" "${OUT_LOCAL}/verify-mutant-node${n}.txt" && rc=0 || rc=$?
 		if [ "${rc}" -eq 0 ]; then
-			fieles=$((fieles + 1))
+			faithful=$((faithful + 1))
 			note "node ${n} mutant log still holds every acknowledged write"
-		elif grep -q -e 'is in the workload but missing from the committed record' -e 'restored commit exceeds restored log' "${OUT_LOCAL}/verify-mutante-node${n}.txt"; then
-			perdidas=$((perdidas + 1))
-			note "node ${n} mutant lost an acknowledged write: $(grep -m1 -e 'missing from the committed record' -e 'exceeds restored log' "${OUT_LOCAL}/verify-mutante-node${n}.txt" | sed -e 's/^verify: //' -e 's/.*reason=//' | cut -c1-120)"
+		elif grep -q -e 'is in the workload but missing from the committed record' -e 'restored commit exceeds restored log' "${OUT_LOCAL}/verify-mutant-node${n}.txt"; then
+			losses=$((losses + 1))
+			note "node ${n} mutant lost an acknowledged write: $(grep -m1 -e 'missing from the committed record' -e 'exceeds restored log' "${OUT_LOCAL}/verify-mutant-node${n}.txt" | sed -e 's/^verify: //' -e 's/.*reason=//' | cut -c1-120)"
 		else
-			ilegibles=$((ilegibles + 1))
-			note "node ${n} mutant log did not verify for another reason; see verify-mutante-node${n}.txt"
+			unreadable=$((unreadable + 1))
+			note "node ${n} mutant log did not verify for another reason; see verify-mutant-node${n}.txt"
 		fi
 	done
-	if [ "${ilegibles}" -ne 0 ]; then
-		not_run P2.red.barrier "${ilegibles} of ${#NODE_IDS[@]} copies of the mutant could not be made or did not verify for another reason"
-	elif ! faithful_suficiente "${fieles}" "${#NODE_IDS[@]}"; then
-		pass "P2.red.barrier: without the fsync barrier an acknowledged write was lost on ${perdidas} of ${#NODE_IDS[@]} hosts, as verify-log says, so P2.recover.faithful would have failed"
-	elif ventana_dentro "${ventana}"; then
-		fail "P2.red.barrier: every acknowledged write of the mutant is still on ${fieles} of ${#NODE_IDS[@]} hosts, and the last one came ${ventana} s before the cut, so this gate cannot see a missing barrier"
+	if [ "${unreadable}" -ne 0 ]; then
+		not_run P2.red.barrier "${unreadable} of ${#NODE_IDS[@]} copies of the mutant could not be made or did not verify for another reason"
+	elif ! faithful_enough "${faithful}" "${#NODE_IDS[@]}"; then
+		pass "P2.red.barrier: without the fsync barrier an acknowledged write was lost on ${losses} of ${#NODE_IDS[@]} hosts, as verify-log says, so P2.recover.faithful would have failed"
+	elif window_within "${window}"; then
+		fail "P2.red.barrier: every acknowledged write of the mutant is still on ${faithful} of ${#NODE_IDS[@]} hosts, and the last one came ${window} s before the cut, so this gate cannot see a missing barrier"
 	else
-		not_run P2.red.barrier "every acknowledged write of the mutant is still on ${fieles} of ${#NODE_IDS[@]} hosts, and the last one came ${ventana} s before the cut; the bound is ${VENTANA_MAX} s, and with commit=30 the file system may have written it on its own"
+		not_run P2.red.barrier "every acknowledged write of the mutant is still on ${faithful} of ${#NODE_IDS[@]} hosts, and the last one came ${window} s before the cut; the bound is ${WINDOW_MAX} s, and with commit=30 the file system may have written it on its own"
 	fi
 	end_check P2.red.barrier
 }
 
-# barre_mutantes_huerfanos removes the mutant trees of runs that are gone and
+# sweep_orphan_mutants removes the mutant trees of runs that are gone and
 # keeps the ones of live runs.
 #
 # It goes by the process and not by the date. Each tree has a mark with the
 # pid. kill -0 also fails for a process of another user, so ps is asked as
 # well. A mark without a pid is reported and its tree stays, because nothing
 # says whose it is.
-barre_mutantes_huerfanos() {
-	local base="${TMPDIR:-/tmp}" d marca pid retirados=0 dudosos=0
+sweep_orphan_mutants() {
+	local base="${TMPDIR:-/tmp}" d mark pid removed=0 doubtful=0
 	for d in "${base}"/naylamp-p2-mut-*; do
 		[ -d "${d}" ] || continue
 		[ "${d}" = "${MUT_ROOT}" ] && continue
-		marca="${d}/.naylamp-p2-mut"
-		if [ ! -f "${marca}" ]; then
+		mark="${d}/.naylamp-p2-mut"
+		if [ ! -f "${mark}" ]; then
 			continue
 		fi
-		pid="$(sed -n 's/^pid: \([0-9][0-9]*\)$/\1/p' "${marca}" 2>/dev/null)"; pid="$(head -1 <<< "${pid}")"
+		pid="$(sed -n 's/^pid: \([0-9][0-9]*\)$/\1/p' "${mark}" 2>/dev/null)"; pid="$(head -1 <<< "${pid}")"
 		if [ -z "${pid}" ]; then
-			dudosos=$((dudosos + 1))
+			doubtful=$((doubtful + 1))
 			note "mutant tree ${d##*/} has no pid in its marker, so it is left alone"
 			continue
 		fi
@@ -2463,20 +2468,21 @@ barre_mutantes_huerfanos() {
 		case "${d}" in
 			# One that cannot be removed, such as the tree of another user, does not
 			# end the run. rm says why.
-			"${base}"/naylamp-p2-mut-*) rm -rf -- "${d}" && retirados=$((retirados + 1)) ;;
+			"${base}"/naylamp-p2-mut-*) rm -rf -- "${d}" && removed=$((removed + 1)) ;;
 			*) note "refusing to remove ${d}: it is not a mutant tree of this script" ;;
 		esac
 	done
-	[ "${retirados}" -ne 0 ] && note "swept ${retirados} orphaned mutant trees whose run is gone"
-	[ "${dudosos}" -ne 0 ] && note "${dudosos} mutant trees left alone, with no pid in their marker"
+	[ "${removed}" -ne 0 ] && note "swept ${removed} orphaned mutant trees whose run is gone"
+	[ "${doubtful}" -ne 0 ] && note "${doubtful} mutant trees left alone, with no pid in their marker"
 	return 0
 }
 
-# retira_arbol_mutante removes the tree where this run built the mutant. Its path
-# comes from a variable, so it is removed only if the mark of this run is inside.
-retira_arbol_mutante() {
-	barre_mutantes_huerfanos
-	if [ -n "${MUT_ROOT}" ] && [ -f "${MUT_MARCA}" ]; then
+# remove_mutant_tree removes the tree where this run built the mutant. Its path
+# comes from a variable, so it is removed only if the mark of this run is
+# inside.
+remove_mutant_tree() {
+	sweep_orphan_mutants
+	if [ -n "${MUT_ROOT}" ] && [ -f "${MUT_MARK}" ]; then
 		rm -rf -- "${MUT_ROOT}"
 		[ -d "${MUT_ROOT}" ] && fail "P2.hygiene: the mutant tree survived its own removal"
 	elif [ -d "${MUT_ROOT}" ]; then
@@ -2485,13 +2491,13 @@ retira_arbol_mutante() {
 	return 0
 }
 
-# mut_barre <signal or empty>: goes through the pids of the mutant of this run,
+# mut_sweep <signal or empty>: goes through the pids of the mutant of this run,
 # counts the ones that are alive and are ours, and signals them if a signal is
 # given. It prints the count. Whether a process is ours is read from its command
 # line, and whether it is alive is asked of ps too, because kill -0 fails for a
 # process of another user.
-mut_barre() {
-	local senal="$1" p args vivos=0
+mut_sweep() {
+	local sig="$1" p args alive=0
 	[ -f "${OUT_LOCAL}/pids-mut.txt" ] || { printf '0'; return 0; }
 	while read -r p; do
 		[ -z "${p}" ] && continue
@@ -2499,18 +2505,18 @@ mut_barre() {
 		kill -0 "${p}" 2>/dev/null || ps -p "${p}" >/dev/null 2>&1 || continue
 		args="$(ps -ww -p "${p}" -o args= 2>/dev/null || true)"
 		case "${args}" in
-			"${MUT_ROOT}/naylampd-mutante node"*)
-				vivos=$((vivos + 1))
-				[ -n "${senal}" ] && ${senal} "${p}" 2>/dev/null || true
+			"${MUT_ROOT}/naylampd-mutant node"*)
+				alive=$((alive + 1))
+				[ -n "${sig}" ] && ${sig} "${p}" 2>/dev/null || true
 				;;
 		esac
 	done < "${OUT_LOCAL}/pids-mut.txt"
-	printf '%s' "${vivos}"
+	printf '%s' "${alive}"
 }
 
 phase_hygiene() {
-	if [ "${ES_FIERRO}" -eq 1 ]; then
-		phase_hygiene_fierro
+	if [ "${IS_IRON}" -eq 1 ]; then
+		phase_hygiene_iron
 		return
 	fi
 	begin_check
@@ -2534,88 +2540,88 @@ phase_hygiene() {
 	# the exit trap that also stops them runs after this verdict. Each pid is
 	# compared with its command line, so a number that now belongs to another
 	# process is left alone.
-	mut_barre "kill" >/dev/null
+	mut_sweep "kill" >/dev/null
 	sleep 1
-	mut_barre "kill -9" >/dev/null
+	mut_sweep "kill -9" >/dev/null
 	sleep 0.5
-	local mut_vivos
-	mut_vivos="$(mut_barre "")"
-	if [ "${mut_vivos}" -ne 0 ]; then
-		fail "P2.hygiene: ${mut_vivos} mutant daemons are still running after this phase tried to stop them"
+	local mutants_alive
+	mutants_alive="$(mut_sweep "")"
+	if [ "${mutants_alive}" -ne 0 ]; then
+		fail "P2.hygiene: ${mutants_alive} mutant daemons are still running after this phase tried to stop them"
 	fi
 	# The prefix is written out and the run id added, and never a
 	# variable alone.
-	if [ "${ES_FIERRO}" -eq 1 ]; then
+	if [ "${IS_IRON}" -eq 1 ]; then
 		rm -rf -- "${OUT_DIR}/p2-fleet-${RUN_ID}"
 	else
 		rm -rf -- "${OUT_DIR}/p2-local-fleet-${RUN_ID}"
 	fi
-	retira_arbol_mutante
+	remove_mutant_tree
 	if [ -d "${FLEET}" ]; then
 		fail "P2.hygiene: the fleet directory survived its own removal"
 	fi
 	# The search for outputs without a seal runs in a rehearsal too.
 	# seal_artifact does nothing there.
-	veredicto_del_sello
+	verdict_of_the_seal
 	# fail keeps the flag that decides, whatever part of the phase called it.
 	[ "${CHECK_FAILED}" -eq 0 ] && pass "P2.hygiene: no node left running, the fleet directory is gone, and no p2 iron artifact is left unsealed"
 	end_check P2.hygiene
 }
 
-# trae_los_registros copies the logs of the nodes from the hosts to the output of
-# this run: who led and when, and what each node said when it started. Without
-# them the output of a run that failed would not say why. It is called before the
-# log of the mutant is removed, and on every exit for the runs that did not get
-# that far.
-trae_los_registros() {
-	[ "${ES_FIERRO}" -eq 1 ] && [ "${HOSTS_EN_USO}" -eq 1 ] || return 0
-	HOSTS_EN_USO=0
+# fetch_logs copies the logs of the nodes from the hosts to the output of this
+# run: who led and when, and what each node said when it started. Without them
+# the output of a run that failed would not say why. It is called before the log
+# of the mutant is removed, and on every exit for the runs that did not get that
+# far.
+fetch_logs() {
+	[ "${IS_IRON}" -eq 1 ] && [ "${HOSTS_IN_USE}" -eq 1 ] || return 0
+	HOSTS_IN_USE=0
 	local n
 	for n in "${NODE_IDS[@]}"; do
 		scp "${SSH_OPTS[@]}" -q "${NAYLAMP_GATE_USER}@${HOSTS[$n]}:naylamp/logs/node.log" "${OUT_LOCAL}/node${n}.log" 2>/dev/null \
 			|| note "the log of node ${n} could not be copied"
-		scp "${SSH_OPTS[@]}" -q "${NAYLAMP_GATE_USER}@${HOSTS[$n]}:naylamp/logs/mutante.log" "${OUT_LOCAL}/mutante-node${n}.log" 2>/dev/null || true
+		scp "${SSH_OPTS[@]}" -q "${NAYLAMP_GATE_USER}@${HOSTS[$n]}:naylamp/logs/mutant.log" "${OUT_LOCAL}/mutant-node${n}.log" 2>/dev/null || true
 	done
 	return 0
 }
 
-# limpia_flota stops whatever is still running. It is called on every exit,
+# clean_fleet stops whatever is still running. It is called on every exit,
 # because only `all` and `red` reach phase_hygiene, and only when nothing stops
 # them before. It touches only the pids of this run and does not call exit, so
 # the status of the script stays.
-limpia_flota() {
+clean_fleet() {
 	local p args
 	# Every pid this run started, and not only the last one of each node. Each
 	# one is compared with its command line, so a number that now belongs to
 	# another process is left alone.
-	local lista
-	for lista in "${OUT_LOCAL}/pids.txt" "${OUT_LOCAL}/pids-mut.txt"; do
-		[ -f "${lista}" ] || continue
+	local listing
+	for listing in "${OUT_LOCAL}/pids.txt" "${OUT_LOCAL}/pids-mut.txt"; do
+		[ -f "${listing}" ] || continue
 		while read -r p; do
 			[ -z "${p}" ] && continue
 			kill -0 "${p}" 2>/dev/null || continue
 			args="$(ps -ww -p "${p}" -o args= 2>/dev/null || true)"
 			case "${args}" in
-				"${BIN} node"*|"${MUT_ROOT}/naylampd-mutante node"*) kill -9 "${p}" 2>/dev/null || true ;;
+				"${BIN} node"*|"${MUT_ROOT}/naylampd-mutant node"*) kill -9 "${p}" 2>/dev/null || true ;;
 			esac
-		done < "${lista}"
+		done < "${listing}"
 	done
 	# The logs of the nodes go to the output before their folder is removed.
 	# They are what a run that failed leaves.
 	for n in "${NODE_IDS[@]}"; do
 		[ -f "${FLEET}/node${n}.log" ] && cp "${FLEET}/node${n}.log" "${OUT_LOCAL}/node${n}.log" 2>/dev/null || true
 	done
-	if [ "${ES_FIERRO}" -eq 1 ]; then
+	if [ "${IS_IRON}" -eq 1 ]; then
 		rm -rf -- "${OUT_DIR}/p2-fleet-${RUN_ID}"
 	else
 		rm -rf -- "${OUT_DIR}/p2-local-fleet-${RUN_ID}"
 	fi
 }
 
-# al_salir is the only way out. It prints the verdicts even when a phase stopped
+# on_exit is the only way out. It prints the verdicts even when a phase stopped
 # the run, says that it stopped, and never ends with 0 then. Otherwise a run
 # that died half way would leave a log full of passes and no last line.
-al_salir() {
+on_exit() {
 	local rc=$?
 	# A second signal, such as another Ctrl-C, would end the script here and leave
 	# nodes running, or an output with no seal.
@@ -2623,9 +2629,9 @@ al_salir() {
 	# set -e is off in the trap. A command that failed here would skip the rest,
 	# with the verdicts and the marker.
 	set +e
-	limpia_flota
-	trae_los_registros
-	# The seal, for the runs that did not reach phase_hygiene_fierro, so that
+	clean_fleet
+	fetch_logs
+	# The seal, for the runs that did not reach phase_hygiene_iron, so that
 	# they keep what they wrote. That phase seals first, while the run can
 	# still check it.
 	#
@@ -2635,26 +2641,26 @@ al_salir() {
 	#     would add lines to the manifest after the seal
 	#   - the ids that were sent and not acknowledged go to the manifest, which
 	#     is part of the output
-	#   - limpia_flota has already copied the logs, so a run that wrote nothing
+	#   - clean_fleet has already copied the logs, so a run that wrote nothing
 	#     else has something to seal
 	#   - the marker goes last. Without it and without a seal, a `make clean`
 	#     could remove the folder
-	if [ -n "${PID_EN_VUELO:-}" ]; then
-		kill "${PID_EN_VUELO}" 2>/dev/null || true
-		wait "${PID_EN_VUELO}" 2>/dev/null || true
+	if [ -n "${IN_FLIGHT_PID:-}" ]; then
+		kill "${IN_FLIGHT_PID}" 2>/dev/null || true
+		wait "${IN_FLIGHT_PID}" 2>/dev/null || true
 	fi
-	pliega_en_vuelo_sin_ack 2>/dev/null || true
+	fold_unacked_in_flight 2>/dev/null || true
 	seal_artifact
-	completa_el_sello
-	retira_running
+	finish_seal
+	remove_running
 	# Old rehearsals are removed at the very end, after the seal and the marker.
 	# On the hosts this does nothing.
-	local retirados_ensayo
-	retirados_ensayo="$(barre_ensayos_viejos)"
-	if [ "${retirados_ensayo:-0}" -ne 0 ]; then
-		note "old rehearsal artifacts removed: ${retirados_ensayo}; ${CONSERVA_ENSAYOS} are kept, besides the one of this run"
+	local rehearsals_removed
+	rehearsals_removed="$(sweep_old_rehearsals)"
+	if [ "${rehearsals_removed:-0}" -ne 0 ]; then
+		note "old rehearsal artifacts removed: ${rehearsals_removed}; ${KEEP_REHEARSALS} are kept, besides the one of this run"
 	fi
-	if [ "${RUN_STARTED}" -eq 1 ] && [ "${EMITIDO}" -eq 0 ]; then
+	if [ "${RUN_STARTED}" -eq 1 ] && [ "${EMITTED}" -eq 0 ]; then
 		echo "gate: the run stopped before its verdicts, so nothing above is a result" >&2
 		emit_final_verdict || true
 		[ "${rc}" -eq 0 ] && rc=1
@@ -2687,12 +2693,12 @@ main() {
 	# fixed ports, so two at the same time would clash, and the one that lost
 	# would show failed checks that look like a defect of the engine. A run on
 	# the hosts uses no port of this machine.
-	local ocupados=""
-	if [ "${ES_FIERRO}" -eq 0 ]; then
-		ocupados="$(puertos_ocupados "${NODE_PORTS[@]:1}" "${CLIENT_PORT}" "${MUT_PORTS[@]:1}" "${MUT_CLIENT_PORT}")"
+	local busy=""
+	if [ "${IS_IRON}" -eq 0 ]; then
+		busy="$(busy_ports "${NODE_PORTS[@]:1}" "${CLIENT_PORT}" "${MUT_PORTS[@]:1}" "${MUT_CLIENT_PORT}")"
 	fi
-	if [ -n "${ocupados}" ]; then
-		echo "gate: refusing to run: these loopback ports are already in use: ${ocupados}" >&2
+	if [ -n "${busy}" ]; then
+		echo "gate: refusing to run: these loopback ports are already in use: ${busy}" >&2
 		echo "gate: another rehearsal is probably still running" >&2
 		exit 2
 	fi
@@ -2704,24 +2710,24 @@ main() {
 		*) usage ;;
 	esac
 	local t_start t_end
-	t_start="$(ahora)"
+	t_start="$(now)"
 	mkdir -p "${OUT_LOCAL}" "${FLEET}"
-	trap al_salir EXIT
+	trap on_exit EXIT
 	trap 'exit 130' INT
 	trap 'exit 143' TERM
 	banner
 	# What the seal says about the call. The time is the one of the
 	# start, in UTC.
-	SUBCOMANDO="${sub}"
-	ARRANCO_A="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+	SUBCOMMAND="${sub}"
+	STARTED_AT="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
 	RUN_STARTED=1
 	case "${sub}" in
 		all)
 			# A run on the hosts has verdicts that a rehearsal cannot give: the
 			# permission for sysrq, the canary, the writes at the moment of the
 			# cut, and what the mutant lost.
-			if [ "${ES_FIERRO}" -eq 1 ]; then
-				EXPECTED="P2.build P2.pre.fleet P2.pre.identity P2.pre.sysrq P2.provenance P2.workload.acked P2.cut.fired P2.cut.bytes P2.cut.envuelo P2.recover.boots P2.recover.elects P2.recover.acked P2.recover.faithful P2.recover.idem P2.red.mutation P2.red.bites P2.red.daemon P2.red.barrier P2.red.fires P2.hygiene"
+			if [ "${IS_IRON}" -eq 1 ]; then
+				EXPECTED="P2.build P2.pre.fleet P2.pre.identity P2.pre.sysrq P2.provenance P2.workload.acked P2.cut.fired P2.cut.bytes P2.cut.inflight P2.recover.boots P2.recover.elects P2.recover.acked P2.recover.faithful P2.recover.idem P2.red.mutation P2.red.bites P2.red.daemon P2.red.barrier P2.red.fires P2.hygiene"
 			else
 				EXPECTED="P2.build P2.pre.fleet P2.pre.identity P2.provenance P2.workload.acked P2.cut.fired P2.recover.boots P2.recover.elects P2.recover.acked P2.recover.faithful P2.recover.idem P2.red.mutation P2.red.bites P2.red.daemon P2.hygiene"
 			fi
@@ -2740,19 +2746,19 @@ main() {
 			# P2.pre.sysrq is only for the hosts. A verdict that is not in
 			# EXPECTED would not be looked at.
 			EXPECTED="P2.build P2.pre.fleet P2.pre.identity"
-			[ "${ES_FIERRO}" -eq 1 ] && EXPECTED="${EXPECTED} P2.pre.sysrq"
+			[ "${IS_IRON}" -eq 1 ] && EXPECTED="${EXPECTED} P2.pre.sysrq"
 			phase_build; phase_pre; COMPLETED=1 ;;
 		provenance) EXPECTED="P2.build P2.provenance"; phase_build; phase_provenance; COMPLETED=1 ;;
 		red)
 			EXPECTED="P2.build P2.red.mutation P2.red.bites P2.red.daemon"
-			[ "${ES_FIERRO}" -eq 1 ] && EXPECTED="${EXPECTED} P2.red.barrier P2.red.fires"
+			[ "${IS_IRON}" -eq 1 ] && EXPECTED="${EXPECTED} P2.red.barrier P2.red.fires"
 			EXPECTED="${EXPECTED} P2.hygiene"
 			phase_build; phase_red; phase_hygiene; COMPLETED=1 ;;
 	esac
-	t_end="$(ahora)"
+	t_end="$(now)"
 	T_OVERHEAD="$(delta "${t_start}" "${t_end}")"
 	{
-		echo "run: ${NOMBRE_CORRIDA}"
+		echo "run: ${RUN_NAME}"
 		echo "workload_s: ${T_WORKLOAD:-not measured in this subcommand}"
 		echo "recover_and_verify_s: ${T_RECOVER:-not measured in this subcommand}"
 		echo "whole_run_s: ${T_OVERHEAD}"

@@ -22,16 +22,16 @@ P2_CLIENT_PORT=19490
 P2_MUT_PORTS=(0 19411 19412 19413)
 P2_MUT_CLIENT_PORT=19500
 
-# P2_RESTOS is what a run leaves on a host besides the data and the log of the
-# real nodes: what belongs to the mutant, and the canary of the cut. p2.sh
+# P2_LEFTOVERS is what a run leaves on a host besides the data and the log of
+# the real nodes: what belongs to the mutant, and the canary of the cut. p2.sh
 # removes it when it ends, and p2-preflight.sh before a run, for a run that did
 # not end.
-P2_RESTOS='naylamp/data-mutante naylamp/bin/naylampd-mutante naylamp/naylampd-mutante.pid naylamp/logs/mutante.log naylamp/testigo-corte.bin'
+P2_LEFTOVERS='naylamp/data-mutant naylamp/bin/naylampd-mutant naylamp/naylampd-mutant.pid naylamp/logs/mutant.log naylamp/canary.bin'
 
-# sysrq_permite_reinicio <value>: whether that value of /proc/sys/kernel/sysrq
+# sysrq_allows_reboot <value>: whether that value of /proc/sys/kernel/sysrq
 # allows the restart. With 0 nothing is allowed, with 1 everything is, and above
 # 1 it is a mask in which bit 7 (128) allows it.
-sysrq_permite_reinicio() {
+sysrq_allows_reboot() {
 	local v="$1"
 	case "${v}" in
 		''|*[!0-9]*) return 1 ;;
@@ -41,45 +41,45 @@ sysrq_permite_reinicio() {
 	[ $(( v & 128 )) -ne 0 ]
 }
 
-# puertos_ocupados <port>...: the ones that cannot be used on loopback. It tries
+# busy_ports <port>...: the ones that cannot be used on loopback. It tries
 # to take each one, so it also sees a port of another user, which lsof does not
 # show without root.
-puertos_ocupados() {
+busy_ports() {
 	/usr/bin/python3 - "$@" <<'PY'
 import socket, sys
-ocupados = []
-for puerto in sys.argv[1:]:
+busy = []
+for port in sys.argv[1:]:
     s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     try:
-        s.bind(('127.0.0.1', int(puerto)))
+        s.bind(('127.0.0.1', int(port)))
     except OSError:
-        ocupados.append(puerto)
+        busy.append(port)
     finally:
         s.close()
-print(' '.join(ocupados))
+print(' '.join(busy))
 PY
 }
 
-# replicas_vivas: the pids of the nodes of a rehearsal that are running, in one
+# live_replicas: the pids of the nodes of a rehearsal that are running, in one
 # line. It goes by the path of the program, at the start of the command line, so
 # it does not find whoever names it. With -ww ps prints the line whole, and not
 # cut to the width of the terminal.
-replicas_vivas() {
-	ps -ww -A -o pid= -o args= | awk '$2 ~ /\/(p2-naylampd|naylampd-mutante)$/ && $3 == "node" { printf "%s ", $1 }'
+live_replicas() {
+	ps -ww -A -o pid= -o args= | awk '$2 ~ /\/(p2-naylampd|naylampd-mutant)$/ && $3 == "node" { printf "%s ", $1 }'
 }
 
-# vivo_en <n> <pid file>: whether the naylampd of that pid file is running on
+# alive_on <n> <pid file>: whether the naylampd of that pid file is running on
 # that host. It answers as ask_on: 0 yes, 1 no, 2 the host could not be read. It
 # asks for the file that the process runs, because after a restart of the host
 # the number may belong to another process.
-vivo_en() {
+alive_on() {
 	ask_on "$1" "pid=\$(cat $2 2>/dev/null); [ -n \"\${pid}\" ] && readlink \"/proc/\${pid}/exe\" | grep -q '/naylampd'"
 }
 
-# para_en <n> <pid file>: stops it, and kills it if it is still there ten seconds
-# later. Whether it is gone is asked with vivo_en afterwards.
-para_en() {
-	vivo_en "$1" "$2" || return 0
+# stop_on <n> <pid file>: stops it, and kills it if it is still there ten
+# seconds later. Whether it is gone is asked with alive_on afterwards.
+stop_on() {
+	alive_on "$1" "$2" || return 0
 	ask_on "$1" "pid=\$(cat $2); kill \"\${pid}\"; for i in \$(seq 20); do kill -0 \"\${pid}\" || break; sleep 0.5; done; kill -9 \"\${pid}\"; true" || true
 }
