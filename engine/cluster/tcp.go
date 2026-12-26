@@ -29,6 +29,10 @@ import (
 // "Send queues data for delivery", holds literally here. A failed dial or
 // write costs exactly the frame that provoked it and the next frame redials;
 // retries belong to the protocol above, never to the transport.
+//
+// Nothing of that comes back to the caller, so a peer that cannot be reached
+// and one that has nothing to say look the same to it. WatchLinks tells them
+// apart.
 type TCPTransport struct {
 	self NodeID
 	h    Handler
@@ -44,6 +48,8 @@ type TCPTransport struct {
 	peers    map[NodeID]string
 	outboxes map[NodeID]*peerOutbox
 	inbound  map[net.Conn]bool
+	links    Links
+	refusals map[string]*refusal
 	closed   bool
 	wg       sync.WaitGroup
 
@@ -70,7 +76,9 @@ type TCPTransport struct {
 // stop signal: Close cancels it, which aborts an in-flight dial immediately and
 // tells the drain loop to exit. conn is the live connection, published under
 // its own mutex so Close can sever it from outside and unblock a writer parked
-// inside a kernel write.
+// inside a kernel write. told and away are for Links: the reasons that Down was
+// given since the peer was last reached, and when the first of them came. Only
+// the writer uses them.
 type peerOutbox struct {
 	ch     chan []byte
 	ctx    context.Context
@@ -78,6 +86,9 @@ type peerOutbox struct {
 
 	mu   sync.Mutex
 	conn *tls.Conn
+
+	told []string
+	away time.Time
 }
 
 // outboxCapacity bounds one peer's outbox, in frames. The queue exists to
@@ -234,6 +245,7 @@ func NewTCPTransport(self NodeID, listenAddr string, h Handler, mat TLSMaterial)
 		peers:       make(map[NodeID]string),
 		outboxes:    make(map[NodeID]*peerOutbox),
 		inbound:     make(map[net.Conn]bool),
+		refusals:    make(map[string]*refusal),
 		timeout:     defaultSocketTimeout,
 		dialTimeout: defaultDialTimeout,
 	}
@@ -332,6 +344,7 @@ func (t *TCPTransport) writeFrame(to NodeID, ob *peerOutbox, frame []byte) {
 	conn := ob.current()
 	if conn == nil {
 		c, err := t.dialPeer(ob.ctx, to)
+		t.dialed(to, ob, err)
 		if err != nil {
 			return // the frame is lost; the next frame redials
 		}
@@ -381,7 +394,7 @@ func (t *TCPTransport) dialPeer(ctx context.Context, to NodeID) (*tls.Conn, erro
 	d := &tls.Dialer{NetDialer: &net.Dialer{}, Config: t.clientConfig(to)}
 	nc, err := d.DialContext(dctx, "tcp", addr)
 	if err != nil {
-		return nil, fmt.Errorf("cluster: tcp dial node %d: %w", to, err)
+		return nil, err // Links names the peer
 	}
 	tc, isTLS := nc.(*tls.Conn)
 	if !isTLS {
@@ -493,6 +506,7 @@ func (t *TCPTransport) readLoop(conn net.Conn) {
 	// identity from the verified peer certificate.
 	_ = conn.SetDeadline(time.Now().Add(t.socketTimeout()))
 	if err := tlsConn.Handshake(); err != nil {
+		t.refused(conn.RemoteAddr(), err)
 		return
 	}
 	cs := tlsConn.ConnectionState()
@@ -501,6 +515,7 @@ func (t *TCPTransport) readLoop(conn net.Conn) {
 	}
 	from, err := nodeIDFromCN(cs.PeerCertificates[0].Subject.CommonName)
 	if err != nil {
+		t.refused(conn.RemoteAddr(), err)
 		return
 	}
 

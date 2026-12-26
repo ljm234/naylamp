@@ -114,6 +114,21 @@ func runNode(args []string) {
 		logger.Fatalf("open host: %v", err)
 	}
 
+	// A frame that cannot be sent is lost without an error, which the protocol
+	// expects. Without these lines the log of a node with a wrong address, a
+	// closed port or an expired certificate would only show that it finds no
+	// leader.
+	transport.WatchLinks(cluster.Links{
+		Down: func(peer cluster.NodeID, addr string, err error) {
+			logger.Printf("cannot reach node %d at %s: %v", peer, addr, err)
+		},
+		Up: func(peer cluster.NodeID, addr string, away time.Duration) {
+			logger.Printf("reached node %d at %s after %s", peer, addr, away.Round(time.Millisecond))
+		},
+		Refused: func(from string, err error, n int) {
+			logger.Printf("refused a connection from %s, %d since the last of these lines: %v", from, n, err)
+		},
+	})
 	for _, p := range peerList {
 		transport.AddPeer(p.id, p.addr)
 	}

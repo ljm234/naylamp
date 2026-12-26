@@ -1,0 +1,285 @@
+package cluster
+
+import (
+	"context"
+	"crypto/tls"
+	"fmt"
+	"net"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// linkEvents gathers what Links is told, in order.
+type linkEvents chan string
+
+func (e linkEvents) links() Links {
+	return Links{
+		Down: func(peer NodeID, addr string, err error) { e <- fmt.Sprintf("down %d %s: %v", peer, addr, err) },
+		Up: func(peer NodeID, addr string, away time.Duration) {
+			e <- fmt.Sprintf("up %d %s %t", peer, addr, away > 0)
+		},
+		Refused: func(from string, err error, n int) { e <- fmt.Sprintf("refused %s %d: %v", from, n, err) },
+	}
+}
+
+// next returns the next thing that was told, or fails after a while.
+func (e linkEvents) next(t *testing.T) string {
+	t.Helper()
+	select {
+	case s := <-e:
+		return s
+	case <-time.After(10 * time.Second):
+		t.Fatal("nothing was told about the links")
+		return ""
+	}
+}
+
+// quiet fails if something was told that the test has not read.
+func (e linkEvents) quiet(t *testing.T) {
+	t.Helper()
+	select {
+	case s := <-e:
+		t.Fatalf("told once more: %s", s)
+	default:
+	}
+}
+
+// TestLinks_OneLineForEachReason follows a peer that is away for two reasons,
+// one after the other, and then comes back. The node dials it for every frame,
+// and each reason is told once.
+func TestLinks_OneLineForEachReason(t *testing.T) {
+	ca := mustCA(t)
+	tr, err := NewTCPTransport(1, "127.0.0.1:0", func(NodeID, []byte) {}, mustMaterial(t, ca, 1))
+	if err != nil {
+		t.Fatalf("new transport: %v", err)
+	}
+	defer func() { _ = tr.Close() }()
+	events := make(linkEvents, 100)
+	tr.WatchLinks(events.links())
+
+	// At first, what listens there does not speak TLS.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	addr := ln.Addr().String()
+	var dials atomic.Int64
+	go func() {
+		for {
+			conn, aerr := ln.Accept()
+			if aerr != nil {
+				return
+			}
+			dials.Add(1)
+			_, _ = conn.Write([]byte("HTTP/1.1 400 Bad Request\r\n\r\n"))
+			_, _ = conn.Read(make([]byte, 1024))
+			_ = conn.Close()
+		}
+	}()
+	tr.AddPeer(2, addr)
+	sendUntil := func(what string, done func() bool) {
+		t.Helper()
+		for end := time.Now().Add(20 * time.Second); !done(); time.Sleep(2 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatalf("no %s in 20 s", what)
+			}
+			if serr := tr.Send(2, []byte("frame")); serr != nil {
+				t.Fatalf("send: %v", serr)
+			}
+		}
+	}
+	sendUntil("five dials", func() bool { return dials.Load() >= 5 })
+	if got := events.next(t); !strings.HasPrefix(got, "down 2 "+addr+": tls: ") {
+		t.Fatalf("first reason: %s", got)
+	}
+	events.quiet(t)
+
+	// Then nothing listens there.
+	_ = ln.Close()
+	sendUntil("second reason", func() bool { return len(events) > 0 })
+	if got := events.next(t); !strings.HasPrefix(got, "down 2 "+addr+": ") || !strings.Contains(got, "refused") {
+		t.Fatalf("second reason: %s", got)
+	}
+
+	// And then the peer is there.
+	var arrived atomic.Int64
+	peer, err := NewTCPTransport(2, addr, func(NodeID, []byte) { arrived.Add(1) }, mustMaterial(t, ca, 2))
+	if err != nil {
+		t.Fatalf("the peer cannot listen at %s: %v", addr, err)
+	}
+	defer func() { _ = peer.Close() }()
+	sendUntil("frame", func() bool { return arrived.Load() > 0 })
+	if got, want := events.next(t), "up 2 "+addr+" true"; got != want {
+		t.Fatalf("told %q, want %q", got, want)
+	}
+	events.quiet(t)
+}
+
+// TestLinks_ReasonsThatDifferInNumbers checks which dials count as one reason.
+func TestLinks_ReasonsThatDifferInNumbers(t *testing.T) {
+	e := func(s string) error { return fmt.Errorf("%s", s) }
+	reset := e("read tcp 10.0.0.4:51234->10.0.0.5:9401: read: connection reset by peer")
+	for _, c := range []struct {
+		name string
+		a, b error
+		same bool
+	}{
+		{"another local port", reset, e("read tcp 10.0.0.4:9876->10.0.0.5:9401: read: connection reset by peer"), true},
+		{"another time", e("x509: certificate has expired: current time 2026-12-25T09:59:59Z is after 2026-11-30"),
+			e("x509: certificate has expired: current time 2027-01-02T10:00:00Z is after 2026-11-30"), true},
+		{"another cause", reset, e("read tcp 10.0.0.4:51234->10.0.0.5:9401: i/o timeout"), false},
+	} {
+		if got := reasonOf(c.a) == reasonOf(c.b); got != c.same {
+			t.Errorf("%s: one reason is %t, want %t", c.name, got, c.same)
+		}
+	}
+}
+
+// TestLinks_ReasonsHaveALimit checks a peer that is away with another reason at
+// each dial: the lines stop at a number, and start again once it was reached.
+func TestLinks_ReasonsHaveALimit(t *testing.T) {
+	ca := mustCA(t)
+	tr, err := NewTCPTransport(1, "127.0.0.1:0", func(NodeID, []byte) {}, mustMaterial(t, ca, 1))
+	if err != nil {
+		t.Fatalf("new transport: %v", err)
+	}
+	defer func() { _ = tr.Close() }()
+	events := make(linkEvents, 4*maxReasons)
+	tr.WatchLinks(events.links())
+	ob := newPeerOutbox()
+	defer ob.cancel()
+	fail := func() {
+		for i := range 3 * maxReasons {
+			tr.dialed(2, ob, fmt.Errorf("the name is %q", strings.Repeat("x", i)))
+		}
+	}
+	fail()
+	if len(events) != maxReasons || len(ob.told) != maxReasons {
+		t.Fatalf("%d lines and %d reasons kept, want %d of each", len(events), len(ob.told), maxReasons)
+	}
+	tr.dialed(2, ob, nil)
+	fail()
+	if want := 2*maxReasons + 1; len(events) != want {
+		t.Fatalf("%d lines after the peer was reached and lost again, want %d", len(events), want)
+	}
+}
+
+// TestLinks_CloseTellsNothing checks that a dial which Close ended is not told as
+// a peer that is away.
+func TestLinks_CloseTellsNothing(t *testing.T) {
+	ca := mustCA(t)
+	tr, err := NewTCPTransport(1, "127.0.0.1:0", func(NodeID, []byte) {}, mustMaterial(t, ca, 1))
+	if err != nil {
+		t.Fatalf("new transport: %v", err)
+	}
+	defer func() { _ = tr.Close() }()
+	events := make(linkEvents, 10)
+	tr.WatchLinks(events.links())
+	ob := newPeerOutbox()
+	ob.cancel()
+	tr.dialed(2, ob, context.Canceled)
+	events.quiet(t)
+}
+
+// TestLinks_RefusedConnections checks that a node whose certificate comes from
+// another CA is told, with its address and the reason, and that many attempts
+// give one line a minute.
+func TestLinks_RefusedConnections(t *testing.T) {
+	ca, stranger := mustCA(t), mustCA(t)
+	tr, err := NewTCPTransport(1, "127.0.0.1:0", func(NodeID, []byte) {}, mustMaterial(t, ca, 1))
+	if err != nil {
+		t.Fatalf("new transport: %v", err)
+	}
+	defer func() { _ = tr.Close() }()
+	events := make(linkEvents, 10)
+	tr.WatchLinks(events.links())
+
+	knock := func() {
+		t.Helper()
+		conn, derr := tls.Dial("tcp", tr.Addr(), &tls.Config{
+			Certificates:       []tls.Certificate{mustNodeCert(t, stranger, 2)},
+			MinVersion:         tls.VersionTLS13,
+			InsecureSkipVerify: true, //nolint:gosec // what is tested is how the node answers this certificate
+		})
+		if derr != nil {
+			return // the node ended it already
+		}
+		defer func() { _ = conn.Close() }()
+		// The node closes when it has seen the certificate, and by then it has
+		// told Links.
+		_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		if _, rerr := conn.Read(make([]byte, 1)); rerr == nil {
+			t.Fatal("the node answered a certificate of another CA")
+		}
+	}
+	knock()
+	if got := events.next(t); !strings.HasPrefix(got, "refused 127.0.0.1 1: ") || !strings.Contains(got, "certificate") {
+		t.Fatalf("told %q", got)
+	}
+	counted := func(n int) func() bool {
+		return func() bool {
+			tr.mu.Lock()
+			defer tr.mu.Unlock()
+			return tr.refusals["127.0.0.1"].n == n
+		}
+	}
+	for i := 1; i <= 3; i++ {
+		knock()
+		waitFor(t, "the refusal is counted", counted(i))
+	}
+	events.quiet(t)
+
+	// A minute later the next one is told, with the ones in between.
+	tr.mu.Lock()
+	tr.refusals["127.0.0.1"].at = time.Now().Add(-refusedEvery)
+	tr.mu.Unlock()
+	knock()
+	if got := events.next(t); !strings.HasPrefix(got, "refused 127.0.0.1 4: ") {
+		t.Fatalf("told %q, want four connections", got)
+	}
+}
+
+// TestLinks_ManyAddresses checks that a scan from many addresses is bounded, in
+// memory and in lines, and that the table takes new ones again once the old ones
+// are quiet.
+func TestLinks_ManyAddresses(t *testing.T) {
+	ca := mustCA(t)
+	tr, err := NewTCPTransport(1, "127.0.0.1:0", func(NodeID, []byte) {}, mustMaterial(t, ca, 1))
+	if err != nil {
+		t.Fatalf("new transport: %v", err)
+	}
+	defer func() { _ = tr.Close() }()
+	events := make(linkEvents, 2*maxRefusals)
+	tr.WatchLinks(events.links())
+	from := func(i int) net.Addr {
+		return &net.TCPAddr{IP: net.ParseIP(fmt.Sprintf("10.0.%d.%d", i/256, i%256)), Port: 40000 + i}
+	}
+	for i := range 1000 {
+		tr.refused(from(i), context.DeadlineExceeded)
+	}
+	if len(events) != maxRefusals || len(tr.refusals) != maxRefusals {
+		t.Fatalf("%d lines and %d addresses for 1000 addresses, want %d of each", len(events), len(tr.refusals), maxRefusals)
+	}
+	for _, r := range tr.refusals {
+		r.at = time.Now().Add(-refusedEvery)
+	}
+	tr.refused(from(1000), context.DeadlineExceeded)
+	if len(events) != maxRefusals+1 {
+		t.Fatalf("a new address is not told when the others are quiet")
+	}
+	if len(tr.refusals) != 1 {
+		t.Fatalf("%d addresses are remembered, want the new one alone", len(tr.refusals))
+	}
+}
+
+// waitFor waits until a condition holds.
+func waitFor(t *testing.T, what string, holds func() bool) {
+	t.Helper()
+	for end := time.Now().Add(10 * time.Second); !holds(); time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("not in 10 s: %s", what)
+		}
+	}
+}
