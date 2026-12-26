@@ -67,7 +67,7 @@ fsync turned into a no-op brings the write back on none of the three replicas.
 
 ## Build and run
 
-Requires Go 1.26.10, the toolchain named in `go.work`.
+Requires Go 1.27.5, the toolchain named in `go.work`.
 
     make build       # build every package under engine/
     make test        # run the tests with -short, the three sweeps at 40 seeds
