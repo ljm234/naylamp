@@ -69,6 +69,12 @@ jobs:
         if: ${{ !cancelled() }}
         working-directory: .
         run: shellcheck -S warning gate/*.sh .github/*.sh
+      # The comments, the messages and the names of the repository are in
+      # English. This finds what is still in Spanish.
+      - name: Language
+        if: ${{ !cancelled() }}
+        working-directory: .
+        run: ./.github/english.sh
       # Fails on a known vulnerability that the code reaches, in the standard
       # library or in the toolchain. The engine has no other dependencies. The
       # scanner is not pinned to a version, because its database changes and
