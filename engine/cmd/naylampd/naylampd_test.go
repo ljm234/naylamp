@@ -252,6 +252,58 @@ func TestNaylampdClient_LateAnswer(t *testing.T) {
 	}
 }
 
+// TestNaylampd_SaysItsCommit builds the daemon in a repository of its own and reads
+// the commit back, before and after a change that is not committed.
+func TestNaylampd_SaysItsCommit(t *testing.T) {
+	tree := t.TempDir()
+	git := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", tree, "-c", "user.name=test", "-c", "user.email=test@localhost", "-c", "commit.gpgsign=false"}, args...)...) //nolint:gosec // every arg is test-controlled
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	sources, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatalf("find the engine: %v", err)
+	}
+	if cerr := os.CopyFS(tree, os.DirFS(sources)); cerr != nil {
+		t.Fatalf("copy the engine: %v", cerr)
+	}
+	git("init", "-q")
+	git("add", "-A")
+	git("commit", "-q", "-m", "the tree under test")
+	commit := git("rev-parse", "HEAD")
+
+	says := func() string {
+		t.Helper()
+		bin := filepath.Join(t.TempDir(), "naylampd")
+		build := exec.Command("go", "build", "-buildvcs=true", "-o", bin, "./cmd/naylampd") //nolint:gosec // building the package under test with the go toolchain, a fixed command
+		build.Dir = tree
+		build.Env = append(os.Environ(), "GOWORK=off")
+		if out, berr := build.CombinedOutput(); berr != nil {
+			t.Fatalf("build naylampd: %v\n%s", berr, out)
+		}
+		out, verr := exec.Command(bin, "version").Output() //nolint:gosec // bin is the binary under test built into a temp dir
+		if verr != nil {
+			t.Fatalf("version: %v", verr)
+		}
+		return string(out)
+	}
+	if got, want := says(), "naylampd commit "+commit+", go"; !strings.HasPrefix(got, want) {
+		t.Fatalf("says %q, want it to begin with %q", got, want)
+	}
+	if werr := os.WriteFile(filepath.Join(tree, "more.txt"), []byte("more"), 0o600); werr != nil {
+		t.Fatalf("change the tree: %v", werr)
+	}
+	if got, want := says(), "naylampd commit "+commit+" with changes that are not committed, go"; !strings.HasPrefix(got, want) {
+		t.Fatalf("says %q, want it to begin with %q", got, want)
+	}
+}
+
 // TestNaylampdNode_SaysWhyItCannotReachAPeer starts a node whose only peer is not
 // there. A node with a certificate of another CA then takes the place of that
 // peer, and at the end the right one does. The log of the first node has to say

@@ -10,6 +10,8 @@ package main
 import (
 	"fmt"
 	"os"
+	"runtime"
+	"runtime/debug"
 	"strconv"
 	"strings"
 
@@ -32,6 +34,8 @@ func main() {
 		runStateHash(os.Args[2:])
 	case "compare-logs":
 		runCompareLogs(os.Args[2:])
+	case "version":
+		fmt.Println(version())
 	default:
 		usage()
 		os.Exit(2)
@@ -46,11 +50,31 @@ func usage() {
 	fmt.Fprintln(os.Stderr, "  verify-log  audit a cold copy of a replica's committed log against a workload manifest")
 	fmt.Fprintln(os.Stderr, "  state-hash  print the committed-data digest of a cold copy, to compare across replicas")
 	fmt.Fprintln(os.Stderr, "  compare-logs  check that cold copies agree over the span they share")
+	fmt.Fprintln(os.Stderr, "  version     print the commit and the toolchain this program was built from")
 	fmt.Fprintln(os.Stderr, "the mutual TLS material is read from the environment, never from flags:")
 	fmt.Fprintln(os.Stderr, "  NAYLAMP_TLS_CERT  this process's certificate PEM file")
 	fmt.Fprintln(os.Stderr, "  NAYLAMP_TLS_KEY   this process's private key PEM file")
 	fmt.Fprintln(os.Stderr, "  NAYLAMP_TLS_CA    the CA certificate PEM file to trust")
 	fmt.Fprintln(os.Stderr, "run 'naylampd <command> -h' for a command's flags")
+}
+
+// version says what this program was built from: the commit, whether the tree had
+// changes that were not committed, the toolchain and the platform. The commit is
+// written in the binary by the build, and a build outside the repository does not
+// have it.
+func version() string {
+	commit, changes := "unknown", ""
+	if info, ok := debug.ReadBuildInfo(); ok {
+		for _, s := range info.Settings {
+			switch {
+			case s.Key == "vcs.revision":
+				commit = s.Value
+			case s.Key == "vcs.modified" && s.Value == "true":
+				changes = " with changes that are not committed"
+			}
+		}
+	}
+	return fmt.Sprintf("naylampd commit %s%s, %s, %s/%s", commit, changes, runtime.Version(), runtime.GOOS, runtime.GOARCH)
 }
 
 // nodeAddr binds a node id to the address it is dialed at, parsed from the

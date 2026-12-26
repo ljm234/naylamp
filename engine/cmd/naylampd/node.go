@@ -63,6 +63,7 @@ func runNode(args []string) {
 	// cannot time it. The extra digits sit inside the timestamp field, ahead of
 	// the message, so anything reading the message is unaffected.
 	logger := log.New(os.Stderr, fmt.Sprintf("node %d: ", id), log.LstdFlags|log.Lmicroseconds)
+	logger.Print(version())
 
 	if merr := os.MkdirAll(dir, 0o750); merr != nil {
 		logger.Fatalf("mkdir %s: %v", dir, merr)
