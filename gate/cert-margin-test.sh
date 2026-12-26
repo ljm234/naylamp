@@ -40,6 +40,7 @@ if [ ! -r "${MARGIN_FILE}" ]; then
 	echo "test: the three scripts that load it refuse to run without it" >&2
 	exit 1
 fi
+# shellcheck source=cert-margin.sh
 . "${MARGIN_FILE}"
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/cert-margin-test.XXXXXX")

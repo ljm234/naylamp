@@ -8,6 +8,8 @@
 # A question to a host goes through ask_on, read_on or alive_on, and never
 # through run_on. A host that cannot answer is then recorded as unreadable, and
 # not as clean. run_on is for actions, whose failure reports itself.
+#
+# shellcheck disable=SC2034  # the scripts that load this file use what it sets
 set -euo pipefail
 
 # GATE_DIR is the directory this file lives in, so the scripts work from any cwd.

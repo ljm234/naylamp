@@ -218,7 +218,7 @@ printf 'pid: %s\nrun: p2-local-running\nstarted: test\n' "${live_pid}" > gate/ou
 rc=0
 output=$(make clean 2>&1) || rc=$?
 if [ "${rc}" -ne 0 ] && [ "$(there_is gate/out/p2-local-running/data.txt)" = yes ] \
-	&& printf '%s' "${output}" | grep -q 'still writing'; then
+	&& grep -q 'still writing' <<< "${output}"; then
 	log_row OK; echo "9 alive:    OK, a live run stops it, and its folder is still there"
 else
 	log_row FAILING; row_fails "9 alive:    FAILING, a RUNNING with a live pid did not stop it; status ${rc}"
@@ -267,8 +267,8 @@ else
 	body_remove=$(awk '/^remove_running\(\) \{/{f=1;next} f&&NF{print;exit}' "${P1SH}" || true)
 	if [ "${def_write}" -eq 1 ] && [ "${def_remove}" -eq 1 ] \
 		&& [ "${call_write}" -ge 1 ] && [ "${call_remove}" -ge 1 ] && [ "${after_mkdir}" -ge 1 ] \
-		&& ! printf '%s' "${body_write}" | grep -qE '^[[:space:]]*return 0[[:space:]]*$' \
-		&& ! printf '%s' "${body_remove}" | grep -qE '^[[:space:]]*return 0[[:space:]]*$'; then
+		&& ! grep -qE '^[[:space:]]*return 0[[:space:]]*$' <<< "${body_write}" \
+		&& ! grep -qE '^[[:space:]]*return 0[[:space:]]*$' <<< "${body_remove}"; then
 		log_row OK; echo "9c writes:  OK, gate/p1.sh writes RUNNING after it makes the folder, and removes it"
 	else
 		log_row FAILING; row_fails "9c writes:  FAILING, defined ${def_write}/${def_remove}, called ${call_write}/${call_remove}, after the mkdir ${after_mkdir}"
@@ -308,7 +308,7 @@ printf 'pid: %s\nrun: p2-local-leftover\nstarted: test\n' "${dead_pid}" > gate/o
 rc=0
 output=$(make clean 2>&1) || rc=$?
 if [ "${rc}" -eq 0 ] && [ "$(there_is gate/out/p2-local-leftover)" = no ] \
-	&& printf '%s' "${output}" | grep -q 'did not finish'; then
+	&& grep -q 'did not finish' <<< "${output}"; then
 	log_row OK; echo "10 dead:    OK, a dead run does not stop it, and is named and deleted"
 else
 	log_row FAILING; row_fails "10 dead:    FAILING, what a dead run left was not deleted, or not named; status ${rc}"
@@ -522,8 +522,8 @@ if [ "${BENCH_OK}" -eq 1 ]; then
 	output_b="$(bash "${WORK}/whole.sh" 2>&1)" || rc=$?
 	dirs_after=$(bench_folders)
 	if [ "${rc}" -eq 2 ] && [ "${dirs_before}" = "${dirs_after}" ] \
-	   && echo "${output_b}" | grep -q "another bench is already running, pid ${pid_bait}\$" \
-	   && ! echo "${output_b}" | grep -q "got past the start"; then
+	   && grep -q "another bench is already running, pid ${pid_bait}\$" <<< "${output_b}" \
+	   && ! grep -q "got past the start" <<< "${output_b}"; then
 		log_row OK; echo "13 bench:   OK, with another bench alive it exits 2, names its pid and makes no folder"
 	else
 		log_row FAILING; row_fails "13 bench:   FAILING, status ${rc}, folders ${dirs_before} before and ${dirs_after} after"
@@ -540,7 +540,7 @@ if [ "${BENCH_OK}" -eq 1 ]; then
 	wait "${pid_bait}" 2>/dev/null || true
 	remains="$(there_is "${LOCK}")"
 	output_b="$(bash "${WORK}/whole.sh" 2>&1)" || true
-	if [ "${remains}" = yes ] && echo "${output_b}" | grep -q "got past the start"; then
+	if [ "${remains}" = yes ] && grep -q "got past the start" <<< "${output_b}"; then
 		log_row OK; echo "13b killed: OK, the file of a bench that was killed does not stop the next one"
 	else
 		log_row FAILING; row_fails "13b killed: FAILING, file left by the one that was killed: ${remains}; the next one said [${output_b}]"
@@ -553,7 +553,7 @@ if [ "${BENCH_OK}" -eq 1 ]; then
 	pid_bait=$!
 	wait_for_line "${WORK}/a13c-bait.txt" "got past the start" 15 || true
 	output_c="$(bash "${WORK}/noguard.sh" 2>&1)" || true
-	if echo "${output_c}" | grep -q "got past the start"; then
+	if grep -q "got past the start" <<< "${output_c}"; then
 		log_row OK; echo "13c red:    OK, without the refusal the second bench goes on with the first one alive"
 	else
 		log_row FAILING; row_fails "13c red:    FAILING, it stops without the refusal, so row 13 shows nothing"
@@ -564,7 +564,7 @@ if [ "${BENCH_OK}" -eq 1 ]; then
 	# 13d: a bench that ends leaves no file
 	rm -f "${LOCK}"
 	output_d="$(bash "${WORK}/whole.sh" 2>&1)" || true
-	if echo "${output_d}" | grep -q "COPY: lock released" && [ ! -e "${LOCK}" ]; then
+	if grep -q "COPY: lock released" <<< "${output_d}" && [ ! -e "${LOCK}" ]; then
 		log_row OK; echo "13d leaves: OK, a bench that ends leaves no file"
 	else
 		log_row FAILING; row_fails "13d leaves: FAILING, file there: $(there_is "${LOCK}")"

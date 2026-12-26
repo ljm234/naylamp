@@ -124,12 +124,14 @@ L="${WORK}/log"
 row_session() {
 	p2_hosts
 	hot "${L}-hot"; local r1=$?
-	with_limit 600 "${L}-all" ./gate/p2.sh all; local r2=$? seal repeated leftovers=0 n
+	with_limit 600 "${L}-all" ./gate/p2.sh all; local r2=$? seal repeated leftovers=0 n f
 	seal="$(ls -d "${TREE}"/gate/out/p2-[0-9]*/SEALED 2>/dev/null | tail -1)"
 	[ ! -e "${seal%/SEALED}/RUNNING" ] || leftovers=1
 	repeated="$(sed -n 's/^verdicts: *//p' "${seal}" | tr ' ' '\n' | sed 's/=.*//' | grep . | sort | uniq -d | tr '\n' ' ')"
 	for n in 1 2 3; do
-		( cd "${WORK}/home/${n}/naylamp" && ls -d data-mutant bin/naylampd-mutant naylampd-mutant.pid logs/mutant.log canary.bin 2>/dev/null ) | grep -q . && leftovers=$((leftovers + 1))
+		for f in data-mutant bin/naylampd-mutant naylampd-mutant.pid logs/mutant.log canary.bin; do
+			[ ! -e "${WORK}/home/${n}/naylamp/${f}" ] || leftovers=$((leftovers + 1))
+		done
 	done
 	row session "0|0|yes||0" "${r1}|${r2}|$(says "${L}-all" 'gate: all IRON checks passed')|${repeated}|${leftovers}" \
 		"after p2-preflight.sh hot, p2.sh all passes every check, its seal has each verdict once, and it leaves nothing on the hosts and no mark of a live run" "${L}-all"

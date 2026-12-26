@@ -385,7 +385,7 @@ t44_handshake() {
 	if grep -qi 'alert protocol version' <<< "${out}"; then
 		pass "T4.4 a connection that offers only TLS 1.2 is refused with a protocol version alert"
 	else
-		printf '%s\n' "${out}" | head -20
+		head -20 <<< "${out}"
 		fail "T4.4 a connection that offers only TLS 1.2 was not refused with a protocol version alert"
 	fi
 	end_check T4.4

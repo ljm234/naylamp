@@ -221,7 +221,7 @@ row 6 "0" "$(newlines_in "$(listening_lines 1)")" "a log without the line gives 
 row 7 "0" "$(listening_lines 1)" "and that value is 0"
 row 8 "1" "$(listening_lines 2)" "a log with the line gives 1"
 row 9 "0" "$(listening_lines 9)" "a log that does not exist gives 0"
-row 10 "1" "$( set +e; [ "$(listening_lines 1)" -gt 0 ] >/dev/null 2>&1; echo $? )" "comparing the value gives 1, which is false, and not the 2 of a syntax error"
+row 10 "1" "$( rc=0; test "$(listening_lines 1)" -gt 0 2>/dev/null || rc=$?; echo "${rc}" )" "comparing the value gives 1, which is false, and not the 2 of a syntax error"
 
 # ---- 11 and 12: entry_log_bytes says when a segment cannot be read ----
 mkdir -p "${FLEET}/node1/data"
@@ -300,7 +300,7 @@ row 17f "${WANTED_BEFORE}" "$(grep -m1 '^expected:' "${OUT_LOCAL}/SEALED")" "fin
 
 finish_seal
 row 17g "1|1" "$(grep -c '^closed:' "${OUT_LOCAL}/SEALED")|$(grep -c '^verdicts:' "${OUT_LOCAL}/SEALED")" "finishing it twice leaves one closed line and one verdicts line"
-row 17h "0" "$(ls -1 "${OUT_LOCAL}" | grep -c '^SEALED\.part$')" "and nothing is left beside the seal"
+row 17h "no" "$([ -e "${OUT_LOCAL}/SEALED.part" ] && echo yes || echo no)" "and nothing is left beside the seal"
 
 # 17i looks at both cases. A seal that this run did not write is reported and
 # left alone, and the second call of the same run says nothing.
@@ -433,7 +433,7 @@ plant_seal() {
 	seal_digest
 }
 seal_digest() { md5 -q "${OUT_LOCAL}/SEALED" 2>/dev/null || md5sum "${OUT_LOCAL}/SEALED" | cut -d' ' -f1; }
-leftovers_beside() { ls -1 "${OUT_LOCAL}" 2>/dev/null | grep -c '^SEALED\.part$' ; }
+leftovers_beside() { if [ -e "${OUT_LOCAL}/SEALED.part" ]; then echo 1; else echo 0; fi; }
 
 # 17n: with two `closed:` lines the new text has one line fewer, and it is
 # not published.
@@ -858,11 +858,11 @@ write_running
 # on adding lines to the manifest after the seal.
 sleep 120 &
 IN_FLIGHT_PID=$!
-TRAP_OUTPUT="$( on_exit 2>&1 )"
+( on_exit ) > /dev/null 2>&1
 ALIVE_AFTER_THE_TRAP="$(kill -0 "${IN_FLIGHT_PID}" 2>/dev/null && echo yes || echo no)"
 kill "${IN_FLIGHT_PID}" 2>/dev/null || true
 row 17ha "yes|1|no|no" "$([ -e "${OUT_LOCAL}/SEALED" ] && echo yes || echo no)|$(grep -c '^closed:' "${OUT_LOCAL}/SEALED" 2>/dev/null || echo 0)|$([ -e "${OUT_LOCAL}/RUNNING" ] && echo yes || echo no)|${ALIVE_AFTER_THE_TRAP}" "after the exit trap the output has a seal with its closed line, and the marker and the writer are gone"
-red_row 17hb "0" "$(ls -1 "${OUT_LOCAL}" 2>/dev/null | grep -c '^SEALED\.part$')" "and nothing is left beside the seal"
+red_row 17hb "no" "$([ -e "${OUT_LOCAL}/SEALED.part" ] && echo yes || echo no)" "and nothing is left beside the seal"
 # 17hc: a signal that comes while on_exit works. The stand-in of its first step
 # sends it.
 rm -rf -- "${OUT_LOCAL}"; mkdir -p "${OUT_LOCAL}"

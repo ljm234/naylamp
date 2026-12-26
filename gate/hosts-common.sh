@@ -259,7 +259,7 @@ unset NAYLAMP_P1_LOCAL NAYLAMP_P2_LOCAL NAYLAMP_GATE_NODE_FLAGS
 new_hosts() {
 	local n
 	stop_all
-	rm -rf -- "${WORK}/home" "${WORK}/state" "${TREE}"/gate/out/p[12]-[0-9]* "${TREE}"/gate/out/p2-fleet-*
+	rm -rf -- "${WORK:?}/home" "${WORK:?}/state" "${TREE:?}"/gate/out/p[12]-[0-9]* "${TREE:?}"/gate/out/p2-fleet-*
 	mkdir -p "${WORK}/state"
 	for n in 1 2 3; do
 		mkdir -p "${WORK}/home/${n}/proc/sys/kernel/random"

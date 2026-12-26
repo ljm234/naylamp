@@ -57,11 +57,18 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-      - name: Go and the linter
+      - name: Go and the linters
         working-directory: .
-        run: ./.github/install.sh go golangci-lint
+        run: ./.github/install.sh go golangci-lint shellcheck
       - name: Lint
         run: golangci-lint run ./...
+      # One of its rules matters most here: under pipefail, `cmd | grep -q x`
+      # can answer no when x is there, because grep ends before cmd does. In a
+      # gate that is a verdict that depends on the load of the machine.
+      - name: Lint the scripts
+        if: ${{ !cancelled() }}
+        working-directory: .
+        run: shellcheck -S warning gate/*.sh .github/*.sh
       # Fails on a known vulnerability that the code reaches, in the standard
       # library or in the toolchain. The engine has no other dependencies. The
       # scanner is not pinned to a version, because its database changes and

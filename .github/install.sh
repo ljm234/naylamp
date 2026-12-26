@@ -5,9 +5,10 @@
 #
 # The version of Go is the one of go.work. When it changes there, its sums change
 # here too, and until then this script stops. They are on https://go.dev/dl/. The
-# one of the linter is in the file of sums of its release.
+# one of golangci-lint is in the file of sums of its release, and the page of the
+# release of ShellCheck shows the one of each archive.
 #
-# Usage: .github/install.sh <go|golangci-lint>...
+# Usage: .github/install.sh <go|golangci-lint|shellcheck>...
 set -euo pipefail
 export LC_ALL=C
 
@@ -16,6 +17,8 @@ GO_AMD64=174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91
 GO_ARM64=6646f0fca41f88090aef3ebbfc2b93a80b33c329f16f8a140302809eea0ebbdb
 LINT_VERSION=2.16.0
 LINT_AMD64=9bb2f6f4a1d527a30f4dbf185efcb6435e86578f3bef62eb0a476467ca15e758
+SHELLCHECK_VERSION=0.12.0
+SHELLCHECK_AMD64=28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TO="${RUNNER_TEMP:-/tmp}/naylamp-tools"
@@ -31,7 +34,7 @@ get() {
 		exit 1
 	fi
 	mkdir -p "$3"
-	tar -xzf "${file}" -C "$3" --strip-components=1
+	tar -xf "${file}" -C "$3" --strip-components=1
 	rm -f -- "${file}"
 }
 
@@ -58,6 +61,12 @@ for what in "$@"; do
 				"${LINT_AMD64}" "${TO}/golangci-lint"
 			on_path "${TO}/golangci-lint"
 			"${TO}/golangci-lint/golangci-lint" version
+			;;
+		'shellcheck x86_64')
+			get "https://github.com/koalaman/shellcheck/releases/download/v${SHELLCHECK_VERSION}/shellcheck-v${SHELLCHECK_VERSION}.linux.x86_64.tar.xz" \
+				"${SHELLCHECK_AMD64}" "${TO}/shellcheck"
+			on_path "${TO}/shellcheck"
+			"${TO}/shellcheck/shellcheck" --version
 			;;
 		*)
 			echo "install: there is no ${what} here for $(uname -m)" >&2

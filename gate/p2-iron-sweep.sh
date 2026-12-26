@@ -161,14 +161,14 @@ mistake M1 'verdict_of_the_seal() {
 look_at_seals() {
 ' 'the seal is written after the search'
 
-mistake M2 '			[ -n "$(ls -A "${d}" 2>/dev/null | grep -vx RUNNING)" ] || continue' \
-'			[ -n "$(ls -A "${d}" 2>/dev/null)" ] || continue' 'the search counts the marker as content'
+mistake M2 '			[ -n "$(find "${d}" -mindepth 1 -maxdepth 1 ! -name RUNNING 2>/dev/null)" ] || continue' \
+'			[ -n "$(find "${d}" -mindepth 1 -maxdepth 1 2>/dev/null)" ] || continue' 'the search counts the marker as content'
 
 mistake M3 "					printf 'closed:      %s\n' \"\${mark}\" ;;" '					;;' 'the seal is finished without its closed line'
 
 mistake M4 "					printf 'verdicts:    %s\n' \"\${VERDICTS# }\"" "					printf '%s\n' \"\${line}\"" 'the seal is finished without the new verdicts'
 
-mistake M5 '	[ -n "$(ls -A "${OUT_LOCAL}" 2>/dev/null | grep -vx RUNNING)" ] || return 0
+mistake M5 '	[ -n "$(find "${OUT_LOCAL}" -mindepth 1 -maxdepth 1 ! -name RUNNING 2>/dev/null)" ] || return 0
 	if [ -e "${OUT_LOCAL}/SEALED" ]; then' '	if [ -e "${OUT_LOCAL}/SEALED" ]; then' 'an empty output is sealed too'
 
 mistake M6 '	elif [ "$(grep -m1 '"'"'^expected:'"'"' "${OUT_DIR}/p2-${RUN_ID}/SEALED.part" 2>/dev/null)" = "${wanted}" ] \
@@ -222,14 +222,14 @@ mistake M13 '		fail "P2.hygiene: p2 iron artifacts under gate/out with no SEALED
 'the outputs with no seal are named and the phase does not fail'
 
 mistake M14 '	if [ "${IS_IRON}" -eq 1 ] && [ ! -e "${OUT_LOCAL}/SEALED" ] \
-		&& [ -d "${OUT_LOCAL}" ] && [ -n "$(ls -A "${OUT_LOCAL}" 2>/dev/null | grep -vx RUNNING)" ]; then' \
+		&& [ -d "${OUT_LOCAL}" ] && [ -n "$(find "${OUT_LOCAL}" -mindepth 1 -maxdepth 1 ! -name RUNNING 2>/dev/null)" ]; then' \
 '	if [ "${IS_IRON}" -eq 1 ]; then' \
 'the message about this run comes out without looking at its seal'
 
 # M15 to M17: the message for a run without its own seal, and the two checks of
 # the seal that is written.
 mistake M15 '	if [ "${IS_IRON}" -eq 1 ] && [ ! -e "${OUT_LOCAL}/SEALED" ] \
-		&& [ -d "${OUT_LOCAL}" ] && [ -n "$(ls -A "${OUT_LOCAL}" 2>/dev/null | grep -vx RUNNING)" ]; then
+		&& [ -d "${OUT_LOCAL}" ] && [ -n "$(find "${OUT_LOCAL}" -mindepth 1 -maxdepth 1 ! -name RUNNING 2>/dev/null)" ]; then
 		fail "P2.hygiene: this run wrote an artifact and did not seal it"
 	fi' '	:' \
 'the message about this run is gone'
@@ -267,10 +267,10 @@ half M22 '	for name in $(cd "${OUT_DIR}" 2>/dev/null && ls -dt p2-local-[0-9]*Z-
 
 half M22b '		case "${name}" in
 			p2-local-[0-9]*Z-[0-9]*)
-				rm -rf -- "${OUT_DIR}/${name}" && removed=$((removed + 1)) ;;
+				rm -rf -- "${OUT_DIR:?}/${name:?}" && removed=$((removed + 1)) ;;
 			*)
 				echo "gate: not removing ${d}: not a rehearsal artifact of this gate" >&2 ;;
-		esac' '		rm -rf -- "${OUT_DIR}/${name}" && removed=$((removed + 1))' \
+		esac' '		rm -rf -- "${OUT_DIR:?}/${name:?}" && removed=$((removed + 1))' \
 'the second of two checks: the name is not looked at'
 
 mistake M22c '	for name in $(cd "${OUT_DIR}" 2>/dev/null && ls -dt p2-local-[0-9]*Z-[0-9]* 2>/dev/null); do
@@ -291,7 +291,7 @@ mistake M22c '	for name in $(cd "${OUT_DIR}" 2>/dev/null && ls -dt p2-local-[0-9
 		esac
 		case "${name}" in
 			p2-local-[0-9]*Z-[0-9]*)
-				rm -rf -- "${OUT_DIR}/${name}" && removed=$((removed + 1)) ;;
+				rm -rf -- "${OUT_DIR:?}/${name:?}" && removed=$((removed + 1)) ;;
 			*)
 				echo "gate: not removing ${d}: not a rehearsal artifact of this gate" >&2 ;;
 		esac
@@ -301,7 +301,7 @@ mistake M22c '	for name in $(cd "${OUT_DIR}" 2>/dev/null && ls -dt p2-local-[0-9
 		[ "${name}" = "${own}" ] && continue
 		n=$((n + 1))
 		[ "${n}" -le "${KEEP_REHEARSALS}" ] && continue
-		rm -rf -- "${OUT_DIR}/${name}" && removed=$((removed + 1))
+		rm -rf -- "${OUT_DIR:?}/${name:?}" && removed=$((removed + 1))
 	done' \
 'neither check: every output is listed and removed'
 
@@ -448,7 +448,7 @@ mistake M64 '	if [ "${acks_in_flight:-0}" -gt 0 ] && [ "${unacked:-0}" -gt 0 ]; 
 'P2.cut.inflight passes when the writer had ended before the cut'
 
 # M67 to M69: what an older run left, which is removed at the end.
-mistake M67 '				rm -rf -- "${OUT_DIR}/${name}" && removed=$((removed + 1)) ;;' '				rm -rf -- "${OUT_DIR}/${name}"; removed=$((removed + 1)) ;;' \
+mistake M67 '				rm -rf -- "${OUT_DIR:?}/${name:?}" && removed=$((removed + 1)) ;;' '				rm -rf -- "${OUT_DIR:?}/${name:?}"; removed=$((removed + 1)) ;;' \
 'an output that could not be removed is counted'
 
 mistake M68 '"${base}"/naylamp-p2-mut-*) rm -rf -- "${d}" && removed=$((removed + 1)) ;;' '"${base}"/naylamp-p2-mut-*) rm -rf -- "${d}"; removed=$((removed + 1)) ;;' \

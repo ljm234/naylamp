@@ -1,0 +1,5 @@
+# ShellCheck reads this file wherever it is called from.
+#
+# The scripts load each other, so it follows them, from the folder of each one.
+external-sources=true
+source-path=SCRIPTDIR

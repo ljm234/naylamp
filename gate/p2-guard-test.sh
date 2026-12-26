@@ -50,7 +50,7 @@ if [ -d "${REPO_DIR}/gate/out" ]; then
 	for d in "${REPO_DIR}"/gate/out/p2-[0-9]*Z-[0-9]*; do
 		[ -d "${d}" ] || continue
 		[ -e "${d}/SEALED" ] && continue
-		[ -n "$(ls -A "${d}" 2>/dev/null | grep -vx RUNNING)" ] || continue
+		[ -n "$(find "${d}" -mindepth 1 -maxdepth 1 ! -name RUNNING 2>/dev/null)" ] || continue
 		in_the_way="${in_the_way} $(basename "${d}")"
 	done
 	if [ -n "${in_the_way}" ]; then
@@ -716,6 +716,7 @@ sweep_old_benches() {
 	# The list is ordered by date, the most recent first, and the first
 	# KEEP are skipped. The folder of this run is the most recent,
 	# so it is never removed.
+	# shellcheck disable=SC2045  # these names are a word and a number
 	for d in $(ls -dt "${base}"/naylamp-p2-guard-[0-9]* 2>/dev/null); do
 		n=$((n + 1))
 		[ "${n}" -le "${KEEP}" ] && continue

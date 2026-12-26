@@ -4,6 +4,8 @@
 # hosts are not set, and both scripts have a part that runs without hosts. This
 # one sets variables and defines functions, and runs nothing. The last two
 # functions ask a host, so they need common.sh as well.
+#
+# shellcheck disable=SC2034  # the scripts that load this file use what it sets
 
 # P2_DIM is the width of the vectors. On the hosts p2-preflight.sh starts the
 # nodes and p2.sh writes to them, and a node refuses a vector of another width.

@@ -15,6 +15,8 @@
 #
 # The function is taken from gate/p1.sh itself. If it is renamed or removed,
 # nothing is found and the script says so.
+#
+# shellcheck disable=SC2034  # the functions under test read what the rows set
 
 set -euo pipefail
 export LC_ALL=C
@@ -112,6 +114,7 @@ run_one() {
 		# function, so a failed redirection does not end it. The rows
 		# need the same setting.
 		set +e
+		# shellcheck source=/dev/null
 		. "${SOURCE}"
 		OUT_DIR="${WORK}/out"
 		RUN_ID="$1"
@@ -231,6 +234,7 @@ c_e=$(count "${S5}" expected); c_v=$(count "${S5}" verdicts)
 plant 20260908T100000Z-445 "${VERDICTS_PART}"
 S5b="${WORK}/out/p1-20260908T100000Z-445/SEALED"
 (
+	# shellcheck source=/dev/null
 	. "${SOURCE}"
 	OUT_DIR="${WORK}/out"
 	RUN_ID=20260908T100000Z-445

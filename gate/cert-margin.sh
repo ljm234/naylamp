@@ -16,4 +16,6 @@
 # hour back for clocks that differ (engine/cluster/tlstest/tlstest.go). Six
 # hours of margin is longer than a run on the hosts. Raising it only means
 # minting more often. It must not go below the length of a run.
+#
+# shellcheck disable=SC2034  # the scripts that load this file use what it sets
 CERT_MARGIN_S=21600

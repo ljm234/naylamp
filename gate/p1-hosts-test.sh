@@ -107,7 +107,7 @@ L="${WORK}/log"
 put() { local f; for f in "$@"; do : > "${WORK}/state/${f}"; done; }
 p1() { with_limit 120 "${L}" ./gate/p1.sh "$@"; }
 # left: how many hosts have something of a run.
-left() { ls -d "${WORK}"/home/[123]/naylamp-p1-* 2>/dev/null | grep -c . || true; }
+left() { find "${WORK}"/home/[123] -maxdepth 1 -name 'naylamp-p1-*' | grep -c . || true; }
 seal() { ls "${TREE}"/gate/out/p1-[0-9]*/SEALED 2>/dev/null | tail -1; }
 REDS="P1.red.reach P1.red.ledger P1.red.ghost P1.red.floor P1.red.shape"
 # sealed <run id> <verdicts>: a run of two checks that ended with those
@@ -191,7 +191,7 @@ row_unreachable() {
 row_no-id() {
 	new_hosts
 	p1 hygiene
-	row no-id "2|yes|" "$?|$(says "${L}" 'needs the id of the run')|$(ls "${TREE}/gate/out" 2>/dev/null | grep '^p1-[0-9]')" "hygiene without the id of a run is refused and writes nothing" "${L}"
+	row no-id "2|yes|" "$?|$(says "${L}" 'needs the id of the run')|$(find "${TREE}/gate/out" -maxdepth 1 -name 'p1-[0-9]*' 2>/dev/null)" "hygiene without the id of a run is refused and writes nothing" "${L}"
 }
 
 row_other-run() {

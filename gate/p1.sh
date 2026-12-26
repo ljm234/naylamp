@@ -256,7 +256,7 @@ seal_artifact() {
 	# place that asks whether a folder is empty has to leave it out: here,
 	# unsealed_iron_artifacts, phase_hygiene and the Makefile. If they did not
 	# agree, a folder with only that file could be neither sealed nor removed.
-	[ -n "$(ls -A "${OUT_LOCAL}" 2>/dev/null | grep -vx RUNNING)" ] || return 0
+	[ -n "$(find "${OUT_LOCAL}" -mindepth 1 -maxdepth 1 ! -name RUNNING 2>/dev/null)" ] || return 0
 	[ -e "${OUT_LOCAL}/SEALED" ] && { SEALED_THIS_RUN=1; return 0; }
 	{
 		echo "Phase 1 iron gate artifact, sealed by gate/p1.sh."
@@ -395,7 +395,7 @@ unsealed_iron_artifacts() {
 			b="$(basename "${d}")"
 			is_iron_artifact "${b}" || continue
 			# RUNNING is left out, as in seal_artifact.
-			[ -n "$(ls -A "${d}" 2>/dev/null | grep -vx RUNNING)" ] || continue
+			[ -n "$(find "${d}" -mindepth 1 -maxdepth 1 ! -name RUNNING 2>/dev/null)" ] || continue
 			seen=$((seen + 1))
 			[ -e "${d}/SEALED" ] && continue
 			out="${out} ${b}"
@@ -634,7 +634,7 @@ phase_pre() {
 	local line lbl want got bad=0
 	while IFS='|' read -r lbl want line; do
 		[ -z "${lbl}" ] && continue
-		if printf '%s\n' "${line}" | grep -qE "$(failure_re "${lbl}")"; then got=match; else got=no; fi
+		if grep -qE "$(failure_re "${lbl}")" <<< "${line}"; then got=match; else got=no; fi
 		if [ "${got}" != "${want}" ]; then
 			fail "P1.pre: the failure table is wrong for ${lbl}: expected ${want} and got ${got} on: ${line}"
 			bad=1
@@ -1326,7 +1326,7 @@ phase_hygiene() {
 	seal_artifact
 	# Only when there was something to seal. A run that wrote nothing gets none.
 	if [ "${NAYLAMP_P1_LOCAL:-}" != 1 ] && [ "${SEALED_THIS_RUN}" -eq 0 ] \
-		&& [ -d "${OUT_LOCAL}" ] && [ -n "$(ls -A "${OUT_LOCAL}" 2>/dev/null | grep -vx RUNNING)" ]; then
+		&& [ -d "${OUT_LOCAL}" ] && [ -n "$(find "${OUT_LOCAL}" -mindepth 1 -maxdepth 1 ! -name RUNNING 2>/dev/null)" ]; then
 		fail "P1.hygiene: this run wrote an artifact and did not seal it"
 		left=1
 	fi

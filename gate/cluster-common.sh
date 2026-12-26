@@ -5,6 +5,8 @@
 #
 # A node writes a line in its log when its role changes, so the last of those
 # lines says what it is, as long as it runs.
+#
+# shellcheck disable=SC2034  # the scripts that load this file use what it sets
 
 ELECT_TIMEOUT_S=15    # how long a leader may take to appear; an election takes less than one second
 RELOCATE_SETTLE_S=5   # after a restart, for a change of role that comes right after it

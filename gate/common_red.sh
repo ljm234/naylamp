@@ -15,6 +15,8 @@
 # would stop at its first question. The work folder is gate/out/common-red. Git
 # ignores it, every run makes it again, and it is removed when every row passes.
 # Nothing is exported to the shell that calls this script.
+#
+# shellcheck disable=SC2034  # the functions under test read what the rows set
 set -euo pipefail
 export LC_ALL=C
 

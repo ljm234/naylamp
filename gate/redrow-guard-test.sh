@@ -20,6 +20,8 @@
 #
 # Usage: ./gate/redrow-guard-test.sh    (from any folder)
 # Exit:  0 when every row holds
+#
+# shellcheck disable=SC2034  # the functions under test read what the rows set
 set -euo pipefail
 export LC_ALL=C
 

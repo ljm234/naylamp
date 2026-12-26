@@ -821,7 +821,7 @@ seal_artifact() {
 	# iron_artifacts_without_seal, verdict_of_the_seal and the Makefile. If
 	# they did not agree, a folder with only that file could be neither sealed
 	# nor removed.
-	[ -n "$(ls -A "${OUT_LOCAL}" 2>/dev/null | grep -vx RUNNING)" ] || return 0
+	[ -n "$(find "${OUT_LOCAL}" -mindepth 1 -maxdepth 1 ! -name RUNNING 2>/dev/null)" ] || return 0
 	if [ -e "${OUT_LOCAL}/SEALED" ]; then
 		# The second call of a run finds the seal of the first one and ends
 		# here. A seal that this run did not write is not touched.
@@ -957,7 +957,7 @@ iron_artifacts_without_seal() {
 			b="$(basename "${d}")"
 			is_iron_artifact "${b}" || continue
 			# RUNNING is left out, as in seal_artifact.
-			[ -n "$(ls -A "${d}" 2>/dev/null | grep -vx RUNNING)" ] || continue
+			[ -n "$(find "${d}" -mindepth 1 -maxdepth 1 ! -name RUNNING 2>/dev/null)" ] || continue
 			seen=$((seen + 1))
 			[ -e "${d}/SEALED" ] && continue
 			out="${out} ${b}"
@@ -1037,7 +1037,7 @@ sweep_old_rehearsals() {
 		# Any other name is reported and nothing is removed.
 		case "${name}" in
 			p2-local-[0-9]*Z-[0-9]*)
-				rm -rf -- "${OUT_DIR}/${name}" && removed=$((removed + 1)) ;;
+				rm -rf -- "${OUT_DIR:?}/${name:?}" && removed=$((removed + 1)) ;;
 			*)
 				echo "gate: not removing ${d}: not a rehearsal artifact of this gate" >&2 ;;
 		esac
@@ -1052,7 +1052,7 @@ sweep_old_rehearsals() {
 		[ -d "${OUT_DIR}/p2-local-${id}" ] && continue
 		case "${fleet}" in
 			p2-local-fleet-[0-9]*Z-[0-9]*)
-				rm -rf -- "${OUT_DIR}/${fleet}" && removed=$((removed + 1)) ;;
+				rm -rf -- "${OUT_DIR:?}/${fleet:?}" && removed=$((removed + 1)) ;;
 			*)
 				echo "gate: not removing ${OUT_DIR}/${fleet}: not a rehearsal fleet of this gate" >&2 ;;
 		esac
@@ -1068,7 +1068,7 @@ verdict_of_the_seal() {
 	# already there the flag is 0, and this would report as unsealed an
 	# output that is sealed.
 	if [ "${IS_IRON}" -eq 1 ] && [ ! -e "${OUT_LOCAL}/SEALED" ] \
-		&& [ -d "${OUT_LOCAL}" ] && [ -n "$(ls -A "${OUT_LOCAL}" 2>/dev/null | grep -vx RUNNING)" ]; then
+		&& [ -d "${OUT_LOCAL}" ] && [ -n "$(find "${OUT_LOCAL}" -mindepth 1 -maxdepth 1 ! -name RUNNING 2>/dev/null)" ]; then
 		fail "P2.hygiene: this run wrote an artifact and did not seal it"
 	fi
 	local unsealed seen
