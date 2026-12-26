@@ -142,14 +142,18 @@ teardown() {
 # the exit status non-zero when the run did not pass whole.
 cleanup() {
 	local rc=$?
+	trap '' INT TERM   # a second signal would leave the hosts half cleaned
 	set +e
 	teardown
 	if ! emit_final_verdict; then
 		[ "${rc}" -eq 0 ] && rc=1
 	fi
+	[ -z "${EXPECTED}" ] || say_end
 	exit "${rc}"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # require_tools stops the run if a host lacks a tool the checks need.
 require_tools() {
@@ -427,12 +431,14 @@ cmd="${1:-all}"
 case "$cmd" in
 	peer)
 		EXPECTED="T4.1"
+		say_run "tls.sh ${cmd}"
 		require_tools 1
 		t41_peer
 		COMPLETED=1
 		;;
 	encrypt)
 		EXPECTED="T4.2 T4.3"
+		say_run "tls.sh ${cmd}"
 		require_tools "${CAPTURE_HOST}"
 		require_tools 1
 		t42_t43_encrypt
@@ -440,12 +446,14 @@ case "$cmd" in
 		;;
 	handshake)
 		EXPECTED="T4.4"
+		say_run "tls.sh ${cmd}"
 		require_tools 1
 		t44_handshake
 		COMPLETED=1
 		;;
 	all)
 		EXPECTED="T4.1 T4.2 T4.3 T4.4"
+		say_run "tls.sh ${cmd}"
 		require_tools 1
 		require_tools "${CAPTURE_HOST}"
 		t41_peer

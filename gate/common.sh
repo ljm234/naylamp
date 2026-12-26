@@ -157,6 +157,42 @@ alive_on() {
 	ask_on "$1" 'pid=$(cat naylamp/naylampd.pid 2>/dev/null); [ -n "${pid}" ] && kill -0 "${pid}"'
 }
 
+# say_run <gate> [no-hosts]: prints what the record of a run has to name: the
+# gate, the time, the commit of these scripts, and for each host its system, how
+# long it has been up, its boot id and what the naylampd that is there was built
+# from. It decides nothing, and what cannot be read is said to be unknown. With
+# no-hosts it asks them nothing.
+#
+# Two hosts with one boot id are one machine. The run says so, because then
+# nothing that went between them crossed a network.
+say_run() {
+	local n out boot boots=" " one=""
+	echo "gate: $1 begins at $(date -u '+%Y-%m-%d %H:%M:%S') UTC"
+	echo "gate: the scripts are of commit $(tree_commit)"
+	[ "${2:-}" != no-hosts ] || return 0
+	for n in "${NODE_IDS[@]}"; do
+		# shellcheck disable=SC2016
+		out="$(read_on "$n" 0 'cat /proc/sys/kernel/random/boot_id 2>/dev/null || echo unknown; echo "$(uname -srm), up $(cut -d. -f1 /proc/uptime 2>/dev/null) s"; ./naylamp/bin/naylampd version 2>/dev/null || echo "its naylampd does not say its commit"')" \
+			|| { echo "gate: host ${n}: unknown, it could not be read"; continue; }
+		boot="$(printf '%s\n' "${out}" | sed -n 1p)"
+		echo "gate: host ${n}: $(printf '%s\n' "${out}" | sed -n 2p), boot ${boot}, $(printf '%s\n' "${out}" | sed -n 3p)"
+		case "${boots}" in *" ${boot} "*) [ "${boot}" = unknown ] || one=1 ;; esac
+		boots="${boots}${boot} "
+	done
+	[ -z "${one}" ] || echo "gate: two of the hosts have the same boot id, so they are one machine, and what goes between them crosses no network"
+}
+
+# say_end: the time at which a run ended, for the exit trap.
+say_end() { echo "gate: ended at $(date -u '+%Y-%m-%d %H:%M:%S') UTC, after ${SECONDS} s"; }
+
+# tree_commit prints the commit of this tree, and whether it has changes on top.
+tree_commit() {
+	local sha
+	sha="$(git -C "${GATE_DIR}/.." rev-parse HEAD 2>/dev/null)" || { printf 'unknown, because this is not a repository'; return 0; }
+	printf '%s' "${sha}"
+	[ -z "$(git -C "${GATE_DIR}/.." status --porcelain 2>/dev/null)" ] || printf ' with changes that are not committed'
+}
+
 # copy_to <node id> <local src> <remote dst relative to home>: scp a file up.
 copy_to() {
 	local n="$1" src="$2" dst="$3"

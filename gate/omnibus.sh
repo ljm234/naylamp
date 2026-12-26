@@ -121,13 +121,30 @@ vec_for() {
 	esac
 }
 
-MANIFEST_LOCAL="${OUT_DIR}/omnibus-manifest.txt"
+# What a run writes here goes in a folder of its own, gate/out/omnibus-<run id>.
+# `all` and `operability` make one. `audit` and `bench` use the last one, whose
+# name is in gate/out/omnibus-current. The other parts write nothing.
+RUN_ID="$(date -u '+%Y%m%dT%H%M%SZ')-$$"
+CURRENT="${OUT_DIR}/omnibus-current"
+RUN_DIR=""
 MANIFEST_REMOTE="gate-omnibus-manifest.txt"
-COLD_LOCAL="${OUT_DIR}/omnibus-cold"
-LOGS_LOCAL="${OUT_DIR}/omnibus-logs"
-READINDEX_LOCAL="${OUT_DIR}/omnibus-readindex.txt"
-GIT_SHA=""
-GIT_DIRTY=""
+choose_folder() {
+	case "$1" in
+		pre|provenance|hygiene) return 0 ;;
+		audit|bench) RUN_DIR="$(cat "${CURRENT}" 2>/dev/null || true)" ;;
+	esac
+	if [ -z "${RUN_DIR}" ]; then
+		RUN_DIR="omnibus-${RUN_ID}"
+		mkdir -p "${OUT_DIR}/${RUN_DIR}"
+		printf '%s\n' "${RUN_DIR}" > "${CURRENT}"
+	fi
+	RUN_DIR="${OUT_DIR}/${RUN_DIR}"
+	MANIFEST_LOCAL="${RUN_DIR}/manifest.txt"
+	COLD_LOCAL="${RUN_DIR}/cold"
+	LOGS_LOCAL="${RUN_DIR}/logs"
+	READINDEX_LOCAL="${RUN_DIR}/readindex.txt"
+	TIMING_LOCAL="${RUN_DIR}/timing.txt"
+}
 # Set once every host has answered. The exit trap reads it, so that a run that
 # stopped because the hosts do not answer does not wait for twelve more
 # connections.
@@ -248,7 +265,7 @@ require_hosts_reachable() {
 		# The options of this probe go first, because ssh keeps the first value
 		# it gets for each one. The shared ones come after, and ssh takes from
 		# them everything else.
-		if ssh -o BatchMode=yes -o ConnectTimeout="${REACH_TIMEOUT_S}" "${SSH_OPTS[@]}" \
+		if ssh -n -o BatchMode=yes -o ConnectTimeout="${REACH_TIMEOUT_S}" "${SSH_OPTS[@]}" \
 			"${NAYLAMP_GATE_USER}@${HOSTS[$n]}" true >/dev/null 2>&1; then
 			note "reach: node ${n} (${HOSTS[$n]}) answers"
 		else
@@ -262,8 +279,34 @@ require_hosts_reachable() {
 	note "reach: all three hosts answer within ${REACH_TIMEOUT_S}s"
 }
 
+# seal_run writes SEALED in the folder of a whole run: what ran, when, over which
+# commit and hosts, each verdict, and the sha256 of every file. `make clean` keeps
+# a folder that has it. A run that failed is sealed too.
+seal_run() {
+	[ "${cmd:-}" = all ] && [ -n "${RUN_DIR}" ] || return 0
+	{
+		echo "Artifact of gate/omnibus.sh all, sealed by the script."
+		echo
+		echo "started:   ${RUN_ID%-*}"
+		echo "sealed:    $(date -u '+%Y%m%dT%H%M%SZ')"
+		echo "binary:    naylampd with sha256 ${FIRST_DIGEST:-not known}"
+		echo "console:   ${NAYLAMP_GATE_CONSOLE:-not named}"
+		echo "expected:  ${EXPECTED:-nothing, because it ended before its first check}"
+		echo "verdicts: ${VERDICTS% }"
+		echo "whole:     $([ "${COMPLETED}" -eq 1 ] && echo yes || echo 'no, it ended before its last check')"
+		echo
+		echo "run.txt has the commit and the three hosts. The files, by their sha256:"
+		( cd "${RUN_DIR}" && find . -type f ! -name 'SEALED*' -exec shasum -a 256 {} + | LC_ALL=C sort -k 2 )
+		echo
+		echo "make clean keeps a folder that has this file. Remove it by hand when nothing"
+		echo "cites the run any more."
+	} > "${RUN_DIR}/SEALED.new" && mv -f "${RUN_DIR}/SEALED.new" "${RUN_DIR}/SEALED" \
+		&& echo "gate: sealed in ${RUN_DIR}"
+}
+
 cleanup() {
 	local rc=$?
+	trap '' INT TERM   # a second signal would leave the hosts half cleaned
 	set +e
 	# The hosts are cleaned only if they answered. Otherwise a run that stopped
 	# because they do not answer would wait for every connection again.
@@ -276,9 +319,13 @@ cleanup() {
 	if ! emit_final_verdict; then
 		[ "${rc}" -eq 0 ] && rc=1
 	fi
+	seal_run || { echo "gate: the folder of this run could not be sealed" >&2; rc=1; }
+	[ "${RUN_STARTED}" -eq 0 ] || say_end
 	exit "${rc}"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # ---- what is read from the hosts ----
 
@@ -465,7 +512,7 @@ record_binary_digests() {
 			SAME_BINARY=0
 			continue
 		fi
-		note "node ${n} naylampd sha256 ${d:-unknown}"
+		note "node ${n} naylampd sha256 ${d:-unknown}, $(run_on "$n" './naylamp/bin/naylampd version' 2>/dev/null || echo 'which does not say its commit')"
 		if [ -z "${FIRST_DIGEST}" ]; then
 			FIRST_DIGEST="${d}"
 		fi
@@ -556,15 +603,10 @@ phase_provenance() {
 	"${GATE_DIR}/cluster.sh" stop >/dev/null 2>&1 || true
 	note "OM.provenance: the fleet is stopped before deploy, so scp is not writing over a running naylampd"
 
-	GIT_SHA="$(git -C "${REPO_DIR}" rev-parse HEAD 2>/dev/null || true)"
-	if [ -n "$(git -C "${REPO_DIR}" status --porcelain 2>/dev/null)" ]; then
-		GIT_DIRTY=" plus uncommitted changes"
-	fi
-	if [ -z "${GIT_SHA}" ]; then
-		fail "OM.provenance: the HEAD of the repository could not be read"
+	if git -C "${REPO_DIR}" rev-parse -q --verify HEAD >/dev/null 2>&1; then
+		pass "OM.provenance: the tree is commit $(tree_commit)"
 	else
-		note "OM.provenance: head: ${GIT_SHA}${GIT_DIRTY}"
-		pass "OM.provenance: the tree is ${GIT_SHA}${GIT_DIRTY}"
+		fail "OM.provenance: the commit of the tree could not be read"
 	fi
 
 	"${GATE_DIR}/build.sh" || stop "OM.provenance: build.sh failed; cannot run the gate"
@@ -861,15 +903,6 @@ phase_readindex() {
 		note "OM.readindex: no host has a partition rule"
 	fi
 
-	# The commit belongs to the run and not to this arm. `omnibus.sh audit`
-	# does not run the phase that records it, and then this note says that
-	# there is none.
-	if [ -n "${GIT_SHA}" ]; then
-		note "OM.readindex: the tree is ${GIT_SHA}${GIT_DIRTY}"
-	else
-		note "OM.readindex: the tree was not recorded, because this subcommand does not run that phase"
-	fi
-
 	if [ "${rc}" -eq 0 ] && [ -z "${short}" ] && [ "${seeded}" = confirmed ]; then
 		pass "OM.readindex: gate/readindex.sh passes. The read was served on the healthy majority with a new readindex line, was withheld with none while node 1 was cut from its peers, and was served again after the heal. Its write id=${READINDEX_ID} is ${seeded} in the manifest, so the check of the logs below counts it. This tests the mechanism with one client that reads one value at a time. Linearizability itself is tested in the simulation, by TestClusterDST_ReadIndexLinearizableLiteral"
 	else
@@ -1092,7 +1125,7 @@ phase_bench() {
 		return
 	fi
 
-	local samples="${OUT_DIR}/omnibus-timing.txt"
+	local samples="${TIMING_LOCAL}"
 	: > "${samples}"
 	local i out bid
 	i=0
@@ -1247,19 +1280,24 @@ case "${cmd}" in
 esac
 RUN_STARTED=1
 
-echo "=== NAYLAMP PHASE 4 OMNIBUS GATE, $(date -u) ==="
-echo "subcommand: ${cmd}"
+# Whether the hosts answer is asked before anything that takes time. The
+# teardown goes after F0. pre touches no host.
+if [ "${cmd}" = pre ]; then
+	say_run "omnibus.sh pre" no-hosts
+else
+	require_hosts_reachable
+	choose_folder "${cmd}"
+	if [ -n "${RUN_DIR}" ]; then
+		say_run "omnibus.sh ${cmd}" | tee -a "${RUN_DIR}/run.txt"
+	else
+		say_run "omnibus.sh ${cmd}"
+	fi
+fi
 echo "hosts (pub): ${NAYLAMP_GATE_HOSTS}"
 echo "hosts (priv): ${NAYLAMP_GATE_PRIVATE}"
 echo "budgets: tick=${TICK_MS}ms window=${ELECTION_TICKS}t/${WINDOW_MS}ms elect=${ELECT_TIMEOUT_S}s failover=${FAILOVER_S}s heal=${HEAL_SETTLE_S}s client-deadline=${OP_DEADLINE} bench-samples=${BENCH_SAMPLES} reach=${REACH_TIMEOUT_S}s"
 echo "checked: that the cluster can be operated, and what its final state shows of the invariants of Raft"
 echo "not checked: leader completeness and state machine safety, which the state after a run cannot show. The simulation tests them"
-
-# Whether the hosts answer is asked before anything that takes time. The
-# teardown goes after F0. pre touches no host.
-if [ "${cmd}" != pre ]; then
-	require_hosts_reachable
-fi
 
 # require_operability_state refuses an audit that has nothing to audit.
 # operability writes the manifest and the audit reads it, so without it either
@@ -1333,4 +1371,3 @@ case "${cmd}" in
 esac
 
 COMPLETED=1
-echo "=== OMNIBUS GATE COMPLETE (${cmd}) $(date -u) ==="

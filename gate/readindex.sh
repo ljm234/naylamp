@@ -161,14 +161,18 @@ heal_node1() {
 # exit status non-zero when the run did not pass whole.
 cleanup() {
 	local rc=$?
+	trap '' INT TERM   # a second signal would leave the hosts half cleaned
 	set +e
 	heal_node1
 	if ! emit_final_verdict; then
 		[ "${rc}" -eq 0 ] && rc=1
 	fi
+	say_end
 	exit "${rc}"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # leader_role prints a node's last role line, empty if none yet. It returns 2
 # when the host could not be read, which is not the same as having no role line:
@@ -451,6 +455,7 @@ negative() {
 # ---- main -------------------------------------------------------------------
 
 EXPECTED="RI.pre RI.green RI.red RI.negative"
+say_run readindex.sh
 heal_node1
 precondition
 green

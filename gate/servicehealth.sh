@@ -178,6 +178,7 @@ verify_unmuted() {
 # the exit status non-zero when the run did not pass whole.
 cleanup() {
 	local rc=$?
+	trap '' INT TERM   # a second signal would leave the hosts half cleaned
 	set +e
 	teardown
 	local left
@@ -188,9 +189,12 @@ cleanup() {
 	if ! emit_final_verdict; then
 		[ "${rc}" -eq 0 ] && rc=1
 	fi
+	[ -z "${EXPECTED}" ] || say_end
 	exit "${rc}"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # ---- what is read from the hosts ----
 
@@ -411,7 +415,7 @@ record_binary_digests() {
 			SAME_BINARY=0
 			continue
 		fi
-		note "node ${n} naylampd sha256 ${d:-unknown}"
+		note "node ${n} naylampd sha256 ${d:-unknown}, $(run_on "$n" './naylamp/bin/naylampd version' 2>/dev/null || echo 'which does not say its commit')"
 		if [ -z "${FIRST_DIGEST}" ]; then
 			FIRST_DIGEST="${d}"
 		fi
@@ -709,6 +713,7 @@ case "$cmd" in
 	all)
 		note "budgets: tick=${TICK_MS}ms window=${ELECTION_TICKS}t/${WINDOW_MS}ms hysteresis=${HYST_WINDOWS}win/${HYST_MS}ms rotate=${ROTATE_TIMEOUTS}x${RETRANSMIT_TICKS}t/${ROTATE_MS}ms; bite=${BITE_DL} negative=${NEG_LOAD_S}s retain=${RETAIN_S}s service=${SERVICE_BUDGET_S}s"
 		EXPECTED="SH.bite SH.negative SH.attribution SH.positive SH.hygiene"
+		say_run "servicehealth.sh all"
 		pre
 		bite
 		negative

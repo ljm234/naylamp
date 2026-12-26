@@ -139,14 +139,18 @@ teardown() {
 # partway or left a check without a verdict can never print success.
 cleanup() {
 	local rc=$?
+	trap '' INT TERM   # a second signal would leave the hosts half cleaned
 	set +e
 	teardown
 	if ! emit_final_verdict; then
 		[ "${rc}" -eq 0 ] && rc=1
 	fi
+	[ -z "${EXPECTED}" ] || say_end
 	exit "${rc}"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # leader_role prints a node's last role line, empty if none yet. It returns 2
 # when the read cannot be made whole; polls ignore that and treat it as "not
@@ -472,15 +476,17 @@ f4_negative() {
 cmd="${1:-}"
 case "$cmd" in
 	red)
-		teardown
 		EXPECTED="CQ.red"
+		say_run "checkquorum.sh red"
+		teardown
 		precondition
 		f1_red
 		COMPLETED=1
 		;;
 	green)
-		teardown
 		EXPECTED="CQ.demote CQ.elect CQ.rejoin CQ.negative"
+		say_run "checkquorum.sh green"
+		teardown
 		precondition
 		f3_green
 		f4_negative

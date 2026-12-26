@@ -335,6 +335,7 @@ seal_artifact() {
 		echo "hosts:       ${NAYLAMP_GATE_HOSTS:-not recorded}"
 		echo "red arm on:  node ${RED_NODE}"
 		echo "binaries:    ${PROV_SHAS:-not recorded}"
+		echo "console:     ${NAYLAMP_GATE_CONSOLE:-not named}"
 		echo "expected:    ${EXPECTED:-not recorded}"
 		echo "verdicts:    ${VERDICTS# }"
 		echo
