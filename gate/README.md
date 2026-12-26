@@ -5,9 +5,8 @@ scripts in this folder run the cluster on three Linux hosts, with a real network
 and real disks. They kill a node, cut it off or cut the power, and check what
 the cluster does.
 
-The folder also has the tests of these scripts, which need no hosts, and three
-checks that a commit message goes through before the commit is signed.
-Everything is bash over `ssh` and `scp`, with a little Python.
+The folder also has the tests of these scripts, which need no hosts. Everything
+is bash over `ssh` and `scp`, with a little Python.
 
 ## Words
 
@@ -28,7 +27,7 @@ Everything is bash over `ssh` and `scp`, with a little Python.
   it with the verdicts.
 
 Some names are in Spanish: `entorno` is environment, `margen` is margin, `sello`
-is seal, `sitio` is place, `cifras` are figures and `mutantes` are mutations.
+is seal and `mutantes` are mutations.
 
 ## Gates
 
@@ -137,16 +136,9 @@ for the key.
 | `cert-margen-test.sh` | that every script asks the certificates for the same time left | yes |
 | `entorno-test.sh` | that the scripts read the same on macOS and on Linux | yes |
 | `order-guard-test.sh` | that two tests of the engine fail when the steps of a write change places | yes |
-| `msg-guard-test.sh` | the three checks of a commit message | yes |
 | `p2-guard-test.sh` | whole rehearsals of `p2.sh`, each with one mistake | yes |
 | `sello-mutantes-p2.sh` | `p2-iron-test.sh`, against one mistake at a time in `p2.sh` | no, it finds each mistake by its text, so a good change of that line would make it fail |
 | `redrow-guard-test.sh` | that `p1.sh` tells an output that was cut short from a whole one | no, it reads the output of two iron runs |
-
-## Commit messages
-
-`msg-sitio.sh` checks where the file of the message is, `msg-shas.sh` that every
-commit it cites is on the branch, and `msg-cifras.sh` that the counts it quotes
-are the ones of the run they come from.
 
 ## When something fails
 

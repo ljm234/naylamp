@@ -470,7 +470,7 @@ mutante M70 "	trap '' INT TERM" '	:' \
 'a second signal ends the exit trap half way'
 
 echo
-# The last line has the form that gate/msg-cifras.sh reads: the rows, and how
+# The last line has the form of the other benches: the rows, and how
 # many of them fail. A failing row here is a mistake that no row of the bench
 # sees.
 echo "without any mistake ${CONTROL} rows of the bench fail"

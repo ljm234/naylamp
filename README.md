@@ -132,7 +132,7 @@ more seeds.
 | `engine/faultio` | file layer and the fsync-boundary disk used in the power-loss tests |
 | `engine/dst` | simulation of one in-memory collection against an oracle |
 | `engine/cmd` | `naylampd`, a node or routing client process, and `naylamp`, an interactive demo |
-| `gate` | scripts that run the cluster on three Linux hosts with real failures, tests of the project's own safeguards, and checks made before a commit is signed; its [README](gate/README.md) is a guide |
+| `gate` | scripts that run the cluster on three Linux hosts with real failures, and the tests of those scripts; its [README](gate/README.md) is a guide |
 
 ## License
 

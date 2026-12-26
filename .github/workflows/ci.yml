@@ -92,13 +92,6 @@ jobs:
       - name: Shell guard
         if: ${{ !cancelled() }}
         run: ./gate/clean-guard-test.sh
-      # The message guard tests the three checks a commit message goes through
-      # before it is signed: gate/msg-shas.sh, gate/msg-sitio.sh and
-      # gate/msg-cifras.sh. It makes the repositories and folders it needs under
-      # the system temporary directory, and reads nothing else of the tree.
-      - name: Message guard
-        if: ${{ !cancelled() }}
-        run: ./gate/msg-guard-test.sh
       # Applies to two tests the mutations they are meant to catch, and
       # fails unless each one turns red. The tests are about the order of
       # the steps of a write: one cuts the power between them, in

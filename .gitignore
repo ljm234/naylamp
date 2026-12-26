@@ -44,12 +44,6 @@ naylamp-gate-key*
 /NAYLAMP_*GATE*.txt
 gate/out/
 
-# Commit messages are kept outside the repository. If they were in
-# here, `git add -A` would commit them. The two lines cover a file and
-# a folder, at any depth.
-mensajes
-mensajes/
-
 # Benchmark datasets, which live outside the repo
 *.fvecs
 *.ivecs
