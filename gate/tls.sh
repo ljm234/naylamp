@@ -6,18 +6,21 @@
 #              refused by the client authentication of the node. The client
 #              trusts the real CA in both cases, so the only thing that can fail
 #              is the node refusing the certificate. An operation with the real
-#              one is served, and it runs first; with the other it is not. If
-#              client authentication were off, the second would be served too.
-#              An openssl probe adds the exact TLS alert as evidence and gives
-#              no verdict, because s_client does not always read that alert
-#              under TLS 1.3. After the attempt the cluster must still have a
-#              leader
+#              one is served, and it runs first. Then a write is sent with the
+#              other. It gets no answer, the log of a node says that it refused a
+#              connection of host 1 for its certificate, and a search with the
+#              real one does not find the vector. The lack of an answer is not
+#              enough: a node does not dial back a client that it cannot verify,
+#              so a write that it took would not be answered either. After the
+#              attempt the cluster must still have a leader
 #   encrypt    T4.2: a write with a marked id goes through while tcpdump
-#              captures the Raft port, and neither the marker nor the four bytes
-#              that begin each block (50 4c 59 4e) appear in the clear. T4.3:
-#              the same search over a channel in the clear must find both. If it
-#              does not, the search does not work and T4.2 has no verdict
-#   handshake  T4.4: a new connection between hosts negotiates TLS 1.3
+#              captures the Raft port. The capture has TLS records, and neither
+#              the marker nor the four bytes that begin each block (50 4c 59 4e)
+#              appear in the clear. T4.3: the same search over a channel in the
+#              clear must find both. If it does not, the search does not work and
+#              T4.2 has no verdict
+#   handshake  T4.4: a client that offers every version gets TLS 1.3 with a
+#              verified peer, and one that offers only TLS 1.2 is refused
 #   all        the three, in this order
 #
 # Usage: tls.sh <all|peer|encrypt|handshake>
@@ -52,15 +55,26 @@ MARKER_ID_HEX_LE="4e41594c414d5021"
 # so a match by chance is rare but possible. It would fail T4.2, and could not
 # make it pass.
 FRAME_MAGIC="504c594e"
+# TLS_RECORD is how a record of TLS that carries data begins.
+TLS_RECORD="170303"
 
-# CERT_ALERT is what the node answers to a certificate it does not trust, a
-# fatal alert about the certificate. A normal close (close_notify, alert 0)
-# does not match.
-CERT_ALERT='unknown ca|bad certificate|certificate required|certificate unknown|no peer certificate|handshake failure|alert number (4[0-9]|11[0-9])'
+# REFUSAL is what a node logs when it turns a connection of host 1 away because
+# of its certificate. It logs one such line a minute at most for each address, so
+# FORGED_TRIES attempts of FORGED_DEADLINE each are enough to see a new one even
+# right after another run.
+REFUSAL="refused a connection from ${PRIV[1]}, .*certificate"
+FORGED_DEADLINE=10s
+FORGED_TRIES=7
+# What the forged client tries to write, in a direction that no other gate uses.
+# The id is another one in each run, so that a write that some earlier run found
+# there is not taken for the one of this run.
+FORGED_ID=$((9000000000 + $(date +%s)))
+FORGED_VEC=2,3,1
 
 ROGUE_DIR="${OUT_DIR}/rogue-certs"
 PCAP_ENC="/tmp/t4-encrypt.pcap"
 PCAP_CTRL="/tmp/t4-control.pcap"
+PCAP_HEX="/tmp/t4-hex.txt"
 
 # The registry of verdicts. record_verdict is called once per check, when it
 # finishes. EXPECTED is the set the subcommand must pass. COMPLETED is set
@@ -134,7 +148,7 @@ run_on_ok() {
 # the temporary files and the made-up material. It runs at the start and from
 # the exit trap.
 teardown() {
-	run_on_ok "${CAPTURE_HOST}" "sudo pkill -f 'tcpdump.*t4-' 2>/dev/null; pkill -f 'nc .*${CTRL_PORT}' 2>/dev/null; sudo rm -f ${PCAP_ENC} ${PCAP_CTRL} /tmp/t4-*.log /tmp/t4-control-recv.bin 2>/dev/null"
+	run_on_ok "${CAPTURE_HOST}" "sudo pkill -f 'tcpdump.*t4-' 2>/dev/null; pkill -f 'nc .*${CTRL_PORT}' 2>/dev/null; sudo rm -f ${PCAP_ENC} ${PCAP_CTRL} ${PCAP_HEX} /tmp/t4-*.log /tmp/t4-control-recv.bin 2>/dev/null"
 	run_on_ok 1 "rm -rf naylamp/rogue 2>/dev/null"
 }
 
@@ -192,26 +206,30 @@ capture_stop() {
 	note "capture stopped"
 }
 
-# pcap_packets prints how many packets a capture holds, so that an empty one
-# does not read as one without the marker. A missing file counts as zero.
-pcap_packets() {
-	local pcap="$1" n
-	n="$(run_on_ok "${CAPTURE_HOST}" "sudo tcpdump -r ${pcap} 2>/dev/null | wc -l")"
-	printf '%s' "${n}" | tr -dc '0-9'
-}
-
 # pcap_has_hex looks for a sequence of bytes, given in hex, in a capture. It
-# returns 0 if it is there, 1 if the search ran and did not find it, and 2 if
-# the search could not run. A search that did not run is never an absence, so a
-# failure of ssh cannot make T4.2 pass.
+# returns 0 if it is there, 1 if the search ran and did not find it, and 2 if it
+# could not run: the host did not answer, or the capture is missing or empty. The
+# host says it with a word, because a search in nothing finds nothing, and that
+# is not an absence.
 pcap_has_hex() {
-	local pcap="$1" hex="$2" rc=0
-	run_on "${CAPTURE_HOST}" "sudo od -An -v -tx1 ${pcap} 2>/dev/null | tr -dc '0-9a-f' | grep -i '${hex}' >/dev/null" || rc=$?
-	case "${rc}" in
-		0) return 0 ;;
-		1) return 1 ;;
+	local pcap="$1" hex="$2" word
+	word="$(read_on "${CAPTURE_HOST}" 0 "sudo od -An -v -tx1 ${pcap} 2>/dev/null | tr -dc '0-9a-f' > ${PCAP_HEX}; if [ ! -s ${PCAP_HEX} ]; then echo empty; elif grep -i ${hex} ${PCAP_HEX} >/dev/null; then echo there; else echo absent; fi")" || return 2
+	case "${word}" in
+		there) return 0 ;;
+		absent) return 1 ;;
 		*) return 2 ;;
 	esac
+}
+
+# refusals prints how many times the three nodes have logged that they refused a
+# connection of host 1 for its certificate. It returns 2 when one cannot be read.
+refusals() {
+	local n c total=0
+	for n in "${NODE_IDS[@]}"; do
+		c="$(read_on "$n" "0 1" "grep -cE '${REFUSAL}' naylamp/logs/node.log")" || return 2
+		total=$((total + c))
+	done
+	printf '%s' "${total}"
 }
 
 # client_op_tls runs one client operation on host 1 with the TLS material given,
@@ -230,13 +248,10 @@ client_op() {
 	client_op_tls certs/node-90.pem certs/node-90-key.pem certs/ca.pem "$@"
 }
 
-# sclient runs one openssl s_client probe from host 1 to the target. It trusts
-# the real CA, so a failure can only come from what the node thinks of the
-# certificate. It writes a few bytes, so that it stays connected and reads an
-# alert that comes after the handshake. timeout keeps it from hanging.
+# sclient runs one openssl s_client from host 1 to the target with the material of
+# the client, and whatever options it is given. timeout keeps it from hanging.
 sclient() {
-	local cert="$1" key="$2"
-	run_on 1 "cd naylamp && echo probe | timeout 15 openssl s_client -connect ${PRIV[${PROBE_TARGET}]}:${NODE_PORT} -cert ${cert} -key ${key} -CAfile certs/ca.pem -tls1_3 2>&1 || true"
+	run_on 1 "cd naylamp && echo probe | timeout 15 openssl s_client -connect ${PRIV[${PROBE_TARGET}]}:${NODE_PORT} -cert certs/node-90.pem -key certs/node-90-key.pem -CAfile certs/ca.pem $* 2>&1 || true"
 }
 
 # health_check prints the last role line of each node and gives one of three
@@ -301,27 +316,45 @@ t41_peer() {
 	pass "T4.1 control: valid certificate served an operation (exit=0)"
 
 	note "forged peer: the node-90 certificate signed by the stranger ca, presented while trusting the real ca"
-	local bad_out
-	bad_out="$(client_op_tls rogue/node-90.pem rogue/node-90-key.pem certs/ca.pem -op search -vec 1,0,0 -k 1 -deadline 10s)"
-	printf '%s\n' "${bad_out}"
+	local bad_out before after=0 try=0 unread=0 n
+	before="$(refusals)" || stop "T4.1 the logs of the nodes could not be read before the forged attempt"
+	while :; do
+		try=$((try + 1))
+		bad_out="$(client_op_tls rogue/node-90.pem rogue/node-90-key.pem certs/ca.pem -op put -id "${FORGED_ID}" -vec "${FORGED_VEC}" -deadline "${FORGED_DEADLINE}")"
+		printf '%s\n' "${bad_out}"
+		printf '%s' "${bad_out}" | grep -q 'exit=1$' || break
+		unread=0
+		after="$(refusals)" || { unread=1; after="${before}"; }
+		[ "${after}" -le "${before}" ] && [ "${try}" -lt "${FORGED_TRIES}" ] || break
+		note "no node has logged a refusal yet, so the attempt is made again (${try} of ${FORGED_TRIES})"
+	done
 	if printf '%s' "${bad_out}" | grep -q 'exit=0$'; then
 		fail "T4.1 the forged certificate completed an operation, so the node accepts it"
 	elif printf '%s' "${bad_out}" | grep -q 'tcp listen'; then
 		fail "T4.1 the client could not start, so the node was asked nothing"
-	elif printf '%s' "${bad_out}" | grep -q 'exit=1$'; then
-		pass "T4.1 forged peer rejected: the cluster served the real certificate but refused the stranger ca certificate (exit=1, no result)"
-	else
+	elif ! printf '%s' "${bad_out}" | grep -q 'exit=1$'; then
 		fail "T4.1 the forged attempt exited neither 0 nor 1, which is an error in the certificates or in the arguments; see the output"
+	elif [ "${unread}" -eq 1 ]; then
+		fail "T4.1 the log of a node could not be read, so it is not known whether the certificate was refused"
+	elif [ "${after}" -le "${before}" ]; then
+		fail "T4.1 the forged attempt got no answer, and no node logged that it refused its certificate, so something else may have stopped it"
+	else
+		pass "T4.1 forged peer rejected: the cluster served the real certificate, gave no answer to the one of the stranger ca (exit=1), and logged that it refused it"
+		for n in "${NODE_IDS[@]}"; do
+			run_on_ok "$n" "grep -E '${REFUSAL}' naylamp/logs/node.log | tail -1"
+		done
 	fi
 
-	note "a probe with openssl and the forged certificate, to record the TLS alert when it can be seen"
-	local probe_out
-	probe_out="$(sclient rogue/node-90.pem rogue/node-90-key.pem)"
-	if printf '%s' "${probe_out}" | grep -Eqi "${CERT_ALERT}"; then
-		printf '%s\n' "${probe_out}" | grep -Ei "${CERT_ALERT}" | head -2
-		note "the server sent a certificate alert to the forged probe (exact tls error captured)"
+	note "whether the write of the forged peer is in the cluster"
+	local seen
+	seen="$(client_op -op search -vec "${FORGED_VEC}" -k 100 -deadline 10s)"
+	printf '%s\n' "${seen}"
+	if ! printf '%s' "${seen}" | grep -q 'exit=0$'; then
+		fail "T4.1 the search for the write of the forged peer was not served, so it is not known whether the write is there"
+	elif printf '%s' "${seen}" | grep -qE "(^| )id=${FORGED_ID}( |$)"; then
+		fail "T4.1 the write of the forged peer is in the cluster"
 	else
-		note "no certificate alert was seen in this run. With TLS 1.3 openssl s_client only reads it when the timing allows, and the check above does not depend on it"
+		pass "T4.1 the write of the forged peer is not in the cluster"
 	fi
 
 	note "cluster health after the forged attempt"
@@ -353,10 +386,6 @@ t42_t43_encrypt() {
 	sleep 2
 	capture_stop "${PCAP_ENC}"
 
-	local packets
-	packets="$(pcap_packets "${PCAP_ENC}")"
-	packets="${packets:-0}"
-	note "captured ${packets} packets on port ${NODE_PORT}"
 	local wrote_ok=0
 	if printf '%s' "${put_out}" | grep -q 'exit=0$'; then
 		wrote_ok=1
@@ -388,9 +417,13 @@ t42_t43_encrypt() {
 
 	note "T4.2 verdict: search the encrypted capture"
 	begin_check
-	if [ "${packets}" -eq 0 ]; then
-		fail "T4.2 no packets were captured on the raft port"
-	fi
+	local tls_rc=0
+	pcap_has_hex "${PCAP_ENC}" "${TLS_RECORD}" || tls_rc=$?
+	case "${tls_rc}" in
+		0) note "T4.2 the capture of the raft port has TLS records with data" ;;
+		1) fail "T4.2 the capture of the raft port has no TLS record, so it did not see the traffic, or the traffic is not TLS" ;;
+		*) fail "T4.2 the capture of the raft port could not be read, or it is empty" ;;
+	esac
 	local magic_rc=0
 	pcap_has_hex "${PCAP_ENC}" "${FRAME_MAGIC}" || magic_rc=$?
 	case "${magic_rc}" in
@@ -410,17 +443,25 @@ t42_t43_encrypt() {
 	end_check T4.2
 }
 
-# t44_handshake: a fresh connection between hosts negotiates TLS 1.3.
+# t44_handshake: what a fresh connection between hosts negotiates, with every
+# version on offer and with only the one before TLS 1.3.
 t44_handshake() {
-	note "T4.4 confirm TLS 1.3 on a fresh connection between hosts"
+	note "T4.4 confirm that a fresh connection between hosts takes TLS 1.3 and nothing below it"
 	begin_check
 	local out
-	out="$(sclient certs/node-90.pem certs/node-90-key.pem)"
+	out="$(sclient)"
 	printf '%s\n' "${out}" | grep -E 'Protocol|Cipher|Verify return code' || true
-	if printf '%s' "${out}" | grep -q 'TLSv1.3' && printf '%s' "${out}" | grep -q 'Verify return code: 0 (ok)'; then
-		pass "T4.4 the connection negotiated TLS 1.3 with a verified peer"
+	if printf '%s' "${out}" | grep -qE '^New, TLSv1\.3,|Protocol *: TLSv1\.3' && printf '%s' "${out}" | grep -q 'Verify return code: 0 (ok)'; then
+		pass "T4.4 with every version on offer, the connection is TLS 1.3 with a verified peer"
 	else
 		fail "T4.4 could not confirm a verified TLS 1.3 handshake"
+	fi
+	out="$(sclient -tls1_2)"
+	if printf '%s' "${out}" | grep -qi 'alert protocol version'; then
+		pass "T4.4 a connection that offers only TLS 1.2 is refused with a protocol version alert"
+	else
+		printf '%s\n' "${out}" | head -20
+		fail "T4.4 a connection that offers only TLS 1.2 was not refused with a protocol version alert"
 	fi
 	end_check T4.4
 }
