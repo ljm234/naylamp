@@ -857,7 +857,7 @@ phase_readindex() {
 		export NAYLAMP_READINDEX_VEC="${vec}"
 		export NAYLAMP_READINDEX_MANIFEST="${MANIFEST_LOCAL}"
 		export NAYLAMP_READINDEX_RESTART_TRIES="${READINDEX_TRIES}"
-		"${GATE_DIR}/readindex.sh"
+		"${GATE_DIR}/readindex.sh" short
 	) 2>&1 | tee "${READINDEX_LOCAL}"
 	rc="${PIPESTATUS[0]}"
 	set -e
@@ -902,11 +902,11 @@ phase_readindex() {
 		pass "OM.readindex: gate/readindex.sh passes. The read was served on the healthy majority with a new readindex line, was withheld with none while node 1 was cut from its peers, and was served again after the heal. Its write id=${READINDEX_ID} is ${seeded} in the manifest, so the check of the logs below counts it. This tests the mechanism with one client that reads one value at a time. Linearizability itself is tested in the simulation, by TestClusterDST_ReadIndexLinearizableLiteral"
 	else
 		if [ -n "${short}" ]; then
-			why="sub-verdicts short of pass:${short}. RI.pre, RI.green and RI.negative failing is the instrument outright: office never landing on node 1, a read served on a healthy majority with no readindex line to witness it, or a healed cluster that will not serve again. Any of those and the red attests nothing, so this verdict is not a finding about the read path. RI.red is where the property lives, and it is the one that has to be READ rather than assumed, because it has failure branches of both kinds. It is a linearizability regression when the read was ANSWERED, or a readindex line was LOGGED, while the leader could reach no majority. It is the instrument when office left node 1 before the cut, or when the read exited neither 0 nor 1, which is a load or argument error and not a refusal. Its own FAIL line above says which of the four it was, and this verdict does not presume"
+			why="these did not pass:${short}, and the FAIL line of each is above. RI.pre, RI.green and RI.negative fail when the cluster or the script does not work, and then RI.red says nothing. RI.red can fail for the same reasons, and it also fails when a read was answered or confirmed with no majority, which breaks linearizability"
 		elif [ "${seeded}" != confirmed ]; then
-			why="every sub-verdict passed, and the ack oracle does not hold exactly one confirmed line for id=${READINDEX_ID} (${before} -> ${after} lines, standing ${seeded:-absent}) after that gate put the id on the wire. None means the hand-off of NAYLAMP_READINDEX_MANIFEST broke, and left alone OM.faithful would red on that id as a phantom and say nothing about this arm; more than one means the audit ran twice over one manifest, and the id was written once but is claimed twice. Either way the fault is here and not in the read path"
+			why="its four verdicts passed, and the manifest should have one confirmed line for id=${READINDEX_ID} and has ${after}, ${before} of them from before, the last one ${seeded:-absent}. With none, readindex.sh did not get the manifest, and OM.faithful would take that id for one that nobody wrote. With more than one, the audit ran twice with one manifest"
 		else
-			why="every sub-verdict reported pass, so the status alone is the failure: that script exits non-zero when its run did not reach a clean completion, which means it stopped somewhere after the last check registered. Read the text above this line"
+			why="its four verdicts passed, so it stopped after its last check; see the text above"
 		fi
 		fail "OM.readindex: the read-index gate did not end all-pass (exit ${rc}); ${why}"
 	fi

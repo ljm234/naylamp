@@ -23,21 +23,26 @@
 #             served (exit 1) and no new readindex line appears (RI.red)
 #   negative  after the heal, with no partition, the read is served again, with
 #             the id and the line (RI.negative)
+#   held      the red one again, over nodes that are built without the quorum
+#             check. The leader that is cut off stays the leader, and it has to
+#             withhold the read all the same (RI.held)
 #
-# Usage: readindex.sh
+# Usage: readindex.sh <all|short>
 #
-# It builds and deploys nothing, and needs a cluster that cluster.sh has
-# started. It first moves the leader to node 1. The client runs on host 1 with
-# node 1, so that is the only leader it can still reach after the leader is cut
-# off from its peers. Whatever isolation this run installs is healed by the exit
-# trap on every path.
+# short leaves RI.held out. omnibus.sh uses it, because what it audits later
+# should not have been in the hands of another program.
 #
-# The majority that the round needs is the one that CheckQuorum watches, so
-# the cut stalls the read at once and makes the leader step down between two and
-# three windows later. A short deadline could not tell one from the other over ssh.
-# The readindex line can: it is written only for a confirmed round, so its
-# absence says that the round was not confirmed, whether or not the node has
-# stepped down.
+# It needs a cluster that cluster.sh has started. It first moves the leader to
+# node 1. The client runs on host 1 with node 1, so that is the only leader it can
+# still reach after the leader is cut off from its peers. Whatever isolation this
+# run installs is healed by the exit trap on every path.
+#
+# RI.held is there because the majority that the round needs is also the one that
+# CheckQuorum watches. The cut stalls the read at once and makes the leader step
+# down between two and three windows later, which is before a client can be
+# started over ssh. So in RI.red the read may be withheld only because node 1 is
+# no longer the leader. In RI.held it still is, and nothing but the round that no
+# majority answers can withhold it.
 #
 # omnibus.sh runs this script inside its own audit, through four
 # optional variables:
@@ -62,6 +67,8 @@ set -euo pipefail
 GATE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=common.sh
 source "${GATE_DIR}/common.sh"
+# shellcheck source=mutant.sh
+source "${GATE_DIR}/mutant.sh"
 
 # The settle waits are far above DEMOTE_BOUND_MS, the longest that CheckQuorum
 # takes to make a leader step down: three election windows.
@@ -165,7 +172,9 @@ cleanup() {
 	local rc=$?
 	trap '' INT TERM   # a second signal would leave the hosts half cleaned
 	set +e
+	[ -n "${EXPECTED}" ] || exit "${rc}"   # a wrong subcommand, and nothing was done
 	heal_node1
+	end_mutant
 	if ! emit_final_verdict; then
 		[ "${rc}" -eq 0 ] && rc=1
 	fi
@@ -454,13 +463,61 @@ negative() {
 	end_check RI.negative
 }
 
+# ---- the leader that does not step down --------------------------------------
+
+held() {
+	note "RI.held: over nodes without the quorum check, node 1 is cut from its majority and stays the leader, and it withholds the read"
+	start_mutant naylampd-no-quorum-check naylamp/node.go 'raftOpts.CheckQuorum = true' 'raftOpts.CheckQuorum = false' \
+		|| stop "RI.held: the nodes without the quorum check did not start"
+	wait_for_leader || stop "RI.held: no leader within ${ELECT_TIMEOUT_S}s over the nodes without the quorum check"
+	ensure_leader_1 || stop "RI.held: the leader was not on node 1 after ${RESTART_TRIES} tries"
+	begin_check
+	local before after ri_before ri_after out
+	"${GATE_DIR}/partition.sh" apply 1
+	sleep "${SETTLE_S}"
+	before="$(role_of 1)"
+	ri_before="$(readindex_count 1)" || {
+		fail "RI.held: the count of readindex lines on node 1 could not be read after the cut"
+		heal_node1
+		end_check RI.held
+		return
+	}
+	note "RI.held: node 1 has been cut from nodes 2 and 3 for ${SETTLE_S}s, far more than the ${DEMOTE_BOUND_MS}ms in which the check would take its place away, and its role is [${before}]; sending the read"
+	out="$(client_op -op search -vec "${SEED_VEC}" -k 1 -deadline "${READ_DEADLINE}")"
+	printf '%s\n' "${out}"
+	ri_after="$(readindex_count 1)" || {
+		fail "RI.held: the count of readindex lines on node 1 could not be read after the read"
+		heal_node1
+		end_check RI.held
+		return
+	}
+	after="$(role_of 1)"
+	if [ "${before}" != leader ] || [ "${after}" != leader ]; then
+		fail "RI.held: node 1 did not stay the leader (role [${before}] before the read and [${after}] after), so this says nothing about the read"
+	elif refused "${out}" && [ "${ri_after:-0}" -eq "${ri_before:-0}" ]; then
+		pass "RI.held: node 1 was the leader before and after, and it withheld the read (exit=1) with no new readindex line (${ri_before} -> ${ri_after}), because no majority answered its round"
+	elif served "${out}" || [ "${ri_after:-0}" -gt "${ri_before:-0}" ]; then
+		fail "RI.held: a leader with no majority confirmed or answered a read (readindex lines ${ri_before} -> ${ri_after}, served=$(served "${out}" && echo yes || echo no)), which breaks linearizability"
+	else
+		fail "RI.held: the read exited neither 0 nor 1, so the client did not start, because of its certificates, its address or its arguments; see the output"
+	fi
+	heal_node1
+	end_check RI.held
+}
+
 # ---- main -------------------------------------------------------------------
 
-EXPECTED="RI.pre RI.green RI.red RI.negative"
-say_run readindex.sh
+cmd="${1:-}"
+case "${cmd}" in
+	all) EXPECTED="RI.pre RI.green RI.red RI.negative RI.held" ;;
+	short) EXPECTED="RI.pre RI.green RI.red RI.negative" ;;
+	*) echo "usage: readindex.sh <all|short>" >&2; exit 2 ;;
+esac
+say_run "readindex.sh ${cmd}"
 heal_node1
 precondition
 green
 red
 negative
+[ "${cmd}" = short ] || held
 COMPLETED=1
