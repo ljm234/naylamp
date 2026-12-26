@@ -542,15 +542,18 @@ phase_pre() {
 	# These variables can change the size of the sweep, so the run refuses
 	# them. NAYLAMP_CLUSTER_SEEDS sets the number of seeds, and `go test`
 	# without -v prints only ok, so a sweep of forty would look like one of
-	# five hundred. GOFLAGS can hold -short, which has the same effect.
+	# five hundred. GOFLAGS can hold -short, which has the same effect, and
+	# `go env -w` can keep it outside the environment.
 	# TestClusterDST_Seeded refuses NAYLAMP_CLUSTER_SEED by itself; here the
 	# cause is named in one line.
-	local var
-	for var in NAYLAMP_CLUSTER_SEED NAYLAMP_CLUSTER_SEEDS GOFLAGS; do
+	local var goflags
+	for var in NAYLAMP_CLUSTER_SEED NAYLAMP_CLUSTER_SEEDS; do
 		if [ -n "${!var:-}" ]; then
 			stop "OM.pre: ${var} is set to ${!var}, and it can change the size of the sweep. Unset it and run this again"
 		fi
 	done
+	goflags="$(go env GOFLAGS)" || stop "OM.pre: go does not run"
+	[ -z "${goflags}" ] || stop "OM.pre: GOFLAGS is ${goflags}, and it can change the size of the sweep. Take it out of the environment and of go env, and run this again"
 
 	# The number of seeds goes into the output, read from the source of the
 	# test, so that both say the same. The search stays inside

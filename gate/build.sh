@@ -28,6 +28,16 @@ REPO_DIR="$(cd "${GATE_DIR}/.." && pwd)"
 OUT_DIR="${GATE_DIR}/out"
 CERT_DIR="${OUT_DIR}/certs"
 
+# These settings change what is built, and nothing in the record of a run would
+# show it. go env also gives the ones that `go env -w` keeps.
+for _var in GOFLAGS GOEXPERIMENT; do
+	_value="$(go env "${_var}")"
+	if [ -n "${_value}" ]; then
+		echo "gate: ${_var} is ${_value}, and it can change what is built. Take it out of the environment and of go env, and run this again" >&2
+		exit 2
+	fi
+done
+
 mkdir -p "${OUT_DIR}"
 
 echo "gate: building the native demo (only for gencerts)"
