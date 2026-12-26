@@ -29,6 +29,9 @@ GATE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${GATE_DIR}/common.sh"
 # shellcheck source=verdicts.sh
 source "${GATE_DIR}/verdicts.sh"
+GATE=p1
+# shellcheck source=seal.sh
+source "${GATE_DIR}/seal.sh"
 
 REPO_DIR="$(cd "${GATE_DIR}/.." && pwd)"
 
@@ -172,13 +175,11 @@ REFUSED_VARS="NAYLAMP_DST_SEEDS NAYLAMP_CLUSTER_SEED NAYLAMP_CLUSTER_SEEDS GOFLA
 PROV_HEAD=""
 PROV_DIRTY=""
 PROV_SHAS=""
-RUN_STARTED_AT="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
-SEALED_THIS_RUN=0
-# SEALED_THIS_RUN is 1 when this run writes the seal and also when there was
-# one already. This one is 1 only when this run wrote it. `p1.sh hygiene <run
-# id>` works in the folder of another run, and finishing that seal would
-# replace its verdicts.
-SEAL_WRITTEN_HERE=0
+STARTED_AT="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+seal_facts() {
+	echo "red arm on:  node ${RED_NODE}"
+	echo "binaries:    ${PROV_SHAS:-not recorded}"
+}
 HOSTS_REACHABLE=0
 UPLOADED=0
 
@@ -188,177 +189,7 @@ did_not_run() {
 	for id in "$@"; do not_run "${id}" "the test ended before it"; done
 }
 
-# ---- the seal ----
-#
-# `make clean` keeps a folder under gate/out that holds a file named SEALED. The
-# output of a run on rented hosts cannot be made again without renting them, so
-# the script writes the seal by itself.
-#
-# Only p1-<run id> can get one. A rehearsal is p1-local-<run id>.
-is_iron_artifact() {
-	# $1 is the name of the folder. The name of a rehearsal is ruled out
-	# first: a seal says that the output is worth keeping, and a rehearsal
-	# must not have one.
-	case "$1" in
-		p1-local-*) return 1 ;;
-		p1-[0-9]*Z-[0-9]*) return 0 ;;
-		*) return 1 ;;
-	esac
-}
-
-# A file RUNNING in the folder of the output keeps `make clean` from removing it
-# while the run is alive. It holds the pid, because the Makefile looks at the
-# process and not only at the file, and it is removed at the end.
-write_running() {
-	# Not in the folder of another run. `p1.sh hygiene <run id>` works in it,
-	# and if that call were killed, its marker would stay in a sealed folder
-	# that `make clean` never removes, and would be reported from then on.
-	#
-	# A kill -9 between the seal and the end of this run still leaves both
-	# files. The marker is removed after the seal, so that there is no moment
-	# without either of them.
-	if [ -e "${OUT_LOCAL}/SEALED" ]; then
-		echo "gate: no RUNNING marker written: ${OUT_LOCAL} is a sealed artifact of another run" >&2
-		return 0
-	fi
-	printf 'pid: %s\nrun: %s\nstarted: %s\nscript: %s\nhost: %s\n' \
-		"$$" "$(basename "${OUT_LOCAL}")" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" \
-		"gate/p1.sh" "$(hostname)" > "${OUT_LOCAL}/RUNNING"
-}
-
-remove_running() {
-	# The folder has two forms of name, and each one is written out here with
-	# the run id added. Any other name is reported and nothing is removed.
-	case "${OUT_LOCAL}" in
-		"${OUT_DIR}/p1-${RUN_ID}")
-			[ -f "${OUT_DIR}/p1-${RUN_ID}/RUNNING" ] || return 0
-			grep -q "^pid: $$\$" "${OUT_DIR}/p1-${RUN_ID}/RUNNING" || return 0
-			rm -f -- "${OUT_DIR}/p1-${RUN_ID}/RUNNING" ;;
-		"${OUT_DIR}/p1-local-${RUN_ID}")
-			[ -f "${OUT_DIR}/p1-local-${RUN_ID}/RUNNING" ] || return 0
-			grep -q "^pid: $$\$" "${OUT_DIR}/p1-local-${RUN_ID}/RUNNING" || return 0
-			rm -f -- "${OUT_DIR}/p1-local-${RUN_ID}/RUNNING" ;;
-		*)
-			echo "gate: RUNNING marker NOT removed: ${OUT_LOCAL} is neither p1-${RUN_ID} nor p1-local-${RUN_ID}" >&2 ;;
-	esac
-}
-
-seal_artifact() {
-	[ "${NAYLAMP_P1_LOCAL:-}" = 1 ] && return 0
-	[ "${RUN_STARTED}" -eq 1 ] || return 0
-	is_iron_artifact "$(basename "${OUT_LOCAL}")" || return 0
-	[ -d "${OUT_LOCAL}" ] || return 0
-	# An empty folder gets no seal, because `make clean` would then keep it for
-	# good. Some phases make their folder and write nothing in it.
-	#
-	# RUNNING does not count as content. phase_hygiene writes the seal while the
-	# run is alive, so the marker is there, and it goes away at the end. Every
-	# place that asks whether a folder is empty has to leave it out: here,
-	# unsealed_iron_artifacts, phase_hygiene and the Makefile. If they did not
-	# agree, a folder with only that file could be neither sealed nor removed.
-	[ -n "$(find "${OUT_LOCAL}" -mindepth 1 -maxdepth 1 ! -name RUNNING 2>/dev/null)" ] || return 0
-	[ -e "${OUT_LOCAL}/SEALED" ] && { SEALED_THIS_RUN=1; return 0; }
-	{
-		echo "Phase 1 iron gate artifact, sealed by gate/p1.sh."
-		echo
-		echo "run id:      ${RUN_ID}"
-		echo "subcommand:  ${SEAL_CMD:-unknown}"
-		echo "started:     ${RUN_STARTED_AT}"
-		echo "sealed:      $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
-		echo "HEAD:        ${PROV_HEAD:-not recorded}"
-		echo "uncommitted: ${PROV_DIRTY:-not recorded}"
-		echo "hosts:       ${NAYLAMP_GATE_HOSTS:-not recorded}"
-		echo "red arm on:  node ${RED_NODE}"
-		echo "binaries:    ${PROV_SHAS:-not recorded}"
-		echo "console:     ${NAYLAMP_GATE_CONSOLE:-not named}"
-		echo "expected:    ${EXPECTED:-not recorded}"
-		echo "verdicts:    ${VERDICTS# }"
-		echo
-		echo "make clean keeps a folder that has this file. It is written when a run"
-		echo "fails too. Remove it by hand when nothing cites the run any more."
-		echo "\"p1.sh seals\" names the runs that a newer one replaces, which is one"
-		echo "that expected the same checks and passed them all, and removes nothing."
-	} > "${OUT_LOCAL}/SEALED"
-	SEALED_THIS_RUN=1
-	SEAL_WRITTEN_HERE=1
-	note "sealed the artifact: ${OUT_LOCAL}/SEALED"
-}
-
-# The seal is finished in cleanup. phase_hygiene writes it before P1.hygiene has
-# its own verdict, so a complete run would show one verdict less than it
-# expected, the same as one that was killed there. Finished here, a complete run
-# has both counts equal and a killed one is short.
-finish_seal() {
-	# Only when this run wrote it. SEALED_THIS_RUN is also 1 for a seal that was
-	# already there.
-	[ "${SEAL_WRITTEN_HERE}" -eq 1 ] || return 0
-	[ -f "${OUT_LOCAL}/SEALED" ] || return 0
-	# One form of name only. A rehearsal never gets here, because seal_artifact
-	# returns at once with NAYLAMP_P1_LOCAL=1.
-	case "${OUT_LOCAL}" in
-		"${OUT_DIR}/p1-${RUN_ID}") ;;
-		*)
-			echo "gate: the seal was written but NOT completed: ${OUT_LOCAL} is not p1-${RUN_ID}" >&2
-			return 0 ;;
-	esac
-	local wanted mark line seen
-	# A SEALED.part left by a process that died while it wrote is
-	# removed first. The seal keeps make clean away from this folder, so
-	# nobody else would remove it.
-	rm -f -- "${OUT_DIR}/p1-${RUN_ID}/SEALED.part"
-	wanted="$(grep -m1 '^expected:' "${OUT_DIR}/p1-${RUN_ID}/SEALED" 2>/dev/null)"
-	mark="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
-	# The new text is written beside the seal, checked, and then moved over it
-	# in one step. An edit in place that died half way would leave a seal that
-	# still stops make clean and has lost what it said.
-	#
-	# It is written with a redirection. In bash 3.2 a `case` inside `$( )` is a
-	# syntax error that `bash -n` does not see, and the script goes on with the
-	# wrong text and status 0.
-	#
-	# `|| [ -n "${line}" ]` keeps a last line that has no line feed. `read`
-	# returns false on it, and the count of lines below would not show the loss,
-	# because the line `closed:` makes up for it.
-	seen=0
-	{
-		while IFS= read -r line || [ -n "${line}" ]; do
-			case "${line}" in
-				verdicts:*)
-					seen=$((seen + 1))
-					printf 'verdicts:    %s\n' "${VERDICTS# }"
-					printf 'closed:      %s\n' "${mark}" ;;
-				closed:*) ;;
-				*) printf '%s\n' "${line}" ;;
-			esac
-		done < "${OUT_DIR}/p1-${RUN_ID}/SEALED"
-	} > "${OUT_DIR}/p1-${RUN_ID}/SEALED.part"
-	# A seal with no line `verdicts:` is left as it was, and a message says so.
-	#
-	# The order matters. First, whether the new file was written at all: with a
-	# folder that cannot be written the loop does not run, and asking for the
-	# verdicts first would blame the seal. Then what it holds, and last whether
-	# it agrees. The line `expected:` has to stay byte for byte the same,
-	# because `seals` compares it between two seals.
-	if [ ! -s "${OUT_DIR}/p1-${RUN_ID}/SEALED.part" ]; then
-		# The seal stays as it was, with no line `closed:`, and no
-		# SEALED.part is left. Row 12 of gate/seal-test.sh checks both.
-		rm -f -- "${OUT_DIR}/p1-${RUN_ID}/SEALED.part"
-		echo "gate: the seal could not be completed; it keeps the verdicts phase_hygiene wrote" >&2
-		echo "gate: nothing could be written beside it, so that seal now looks like one of an older version, which did not finish them" >&2
-	elif [ "${seen}" -eq 0 ]; then
-		# No line `verdicts:`, so there is nothing to finish. Row 13 of
-		# gate/seal-test.sh.
-		rm -f -- "${OUT_DIR}/p1-${RUN_ID}/SEALED.part"
-		echo "gate: the seal has no verdicts line, so it was left as it was" >&2
-	elif [ "$(grep -m1 '^expected:' "${OUT_DIR}/p1-${RUN_ID}/SEALED.part" 2>/dev/null)" = "${wanted}" ] \
-		&& [ "$(grep -c '' "${OUT_DIR}/p1-${RUN_ID}/SEALED.part" 2>/dev/null)" -ge "$(grep -c '' "${OUT_DIR}/p1-${RUN_ID}/SEALED" 2>/dev/null)" ]; then
-		mv -f -- "${OUT_DIR}/p1-${RUN_ID}/SEALED.part" "${OUT_DIR}/p1-${RUN_ID}/SEALED"
-	else
-		rm -f -- "${OUT_DIR}/p1-${RUN_ID}/SEALED.part"
-		echo "gate: the seal could not be completed; it keeps the verdicts phase_hygiene wrote" >&2
-		echo "gate: the rewrite did not match the seal it came from, so it was not used" >&2
-	fi
-}
+# ---- the seals of earlier runs ----
 
 # seal_line <folder> <name>: what a line of its seal says.
 seal_line() { sed -n "s/^$2: *//p" "$1/SEALED" 2>/dev/null | head -n 1; }
@@ -376,32 +207,6 @@ seal_passes() {
 			*) return 1 ;;
 		esac
 	done
-}
-
-# unsealed_iron_artifacts looks for outputs that the next `make clean` would
-# remove. phase_hygiene checks the hosts, and this checks this machine. It runs
-# after the seal, so a run checks its own.
-#
-# It prints how many outputs it looked at and then the ones without a seal. The
-# number lets the caller say something true when there were none: "all of them
-# are sealed" over an empty folder would read as the real thing. It comes
-# through the output because the callers use a command substitution, where a
-# variable would be lost. A rehearsal is not counted.
-unsealed_iron_artifacts() {
-	local d b out="" seen=0
-	if [ -d "${OUT_DIR}" ]; then
-		for d in "${OUT_DIR}"/*; do
-			[ -d "${d}" ] || continue
-			b="$(basename "${d}")"
-			is_iron_artifact "${b}" || continue
-			# RUNNING is left out, as in seal_artifact.
-			[ -n "$(find "${d}" -mindepth 1 -maxdepth 1 ! -name RUNNING 2>/dev/null)" ] || continue
-			seen=$((seen + 1))
-			[ -e "${d}/SEALED" ] && continue
-			out="${out} ${b}"
-		done
-	fi
-	printf '%s%s' "${seen}" "${out}"
 }
 
 cleanup() {
@@ -1321,27 +1126,9 @@ phase_hygiene() {
 		fi
 	fi
 
-	# And the seal. It is written first and looked for after, so the search
-	# includes the output of this run.
-	seal_artifact
-	# Only when there was something to seal. A run that wrote nothing gets none.
-	if [ "${NAYLAMP_P1_LOCAL:-}" != 1 ] && [ "${SEALED_THIS_RUN}" -eq 0 ] \
-		&& [ -d "${OUT_LOCAL}" ] && [ -n "$(find "${OUT_LOCAL}" -mindepth 1 -maxdepth 1 ! -name RUNNING 2>/dev/null)" ]; then
-		fail "P1.hygiene: this run wrote an artifact and did not seal it"
-		left=1
-	fi
-	local unsealed iron_seen
-	unsealed="$(unsealed_iron_artifacts)"
-	iron_seen="${unsealed%% *}"
-	unsealed="${unsealed#"${iron_seen}"}"
-	if [ -n "${unsealed}" ]; then
-		fail "P1.hygiene: iron artifacts under gate/out with no SEALED file:${unsealed}"
-		left=1
-	elif [ "${iron_seen}" -eq 0 ]; then
-		note "P1.hygiene: there is no iron artifact under gate/out, so there are no seals to look at"
-	else
-		note "P1.hygiene: all ${iron_seen} iron artifacts under gate/out are sealed"
-	fi
+	# And the seal of this run and of the others.
+	verdict_of_the_seal P1.hygiene
+	[ "${CHECK_FAILED}" -eq 0 ] || left=1
 
 	if [ "${left}" -eq 0 ]; then
 		pass "P1.hygiene: the working directory is gone from all three hosts, the mutated copies are gone from this machine, no iron artifact is left unsealed, and nothing else was written"
@@ -1445,7 +1232,7 @@ case "${cmd}" in
 	pre|provenance|sweep|recall|point|red|hygiene|all|seals) ;;
 	*) usage; exit 2 ;;
 esac
-SEAL_CMD="${cmd}"
+SUBCOMMAND="${cmd}"
 
 # seals needs no host and writes nothing. It says which outputs would not
 # survive a `make clean`, and which ones a newer run has replaced. It only

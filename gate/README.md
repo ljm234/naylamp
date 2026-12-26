@@ -43,15 +43,15 @@ is bash over `ssh` and `scp`, with a little Python.
 repository. Each one begins with its time, its commit and what each host is and
 runs, and ends with its verdicts.
 
-Eight files are loaded by the others. `common.sh` has the hosts and the
-functions that ask them something, `verdicts.sh` how a gate keeps its verdicts
-and what it says at the end, `cluster-common.sh` what the gates of a running
-cluster share, `p2-common.sh` what `p2.sh` and `p2-preflight.sh` have to agree
-on, `cert-margin.sh` the time that a certificate must have left,
-`environment.sh` a check of the grep patterns of the script that loads it,
-`mutant.sh` the programs with one line changed that some red arms need, and
-`hosts-common.sh` the three folders that take the place of the hosts in the
-tests that run a gate whole.
+Nine files are loaded by the others. `common.sh` has the hosts and the functions
+that ask them something, `verdicts.sh` how a gate keeps its verdicts and what it
+says at the end, `cluster-common.sh` what the gates of a running cluster share,
+`seal.sh` how `p1.sh` and `p2.sh` protect what a run writes, `p2-common.sh` what
+`p2.sh` and `p2-preflight.sh` have to agree on, `cert-margin.sh` the time that a
+certificate must have left, `environment.sh` a check of the grep patterns of the
+script that loads it, `mutant.sh` the programs with one line changed that some
+red arms need, and `hosts-common.sh` the three folders that take the place of
+the hosts in the tests that run a gate whole.
 
 ## Running them on hosts
 
@@ -131,7 +131,7 @@ for the key.
 | `p1-hosts-test.sh` | whole runs of `p1.sh` on three hosts that are folders of this machine, with the tests of the engine replaced by what they print | yes |
 | `p2-hosts-test.sh` | whole sessions of `p2.sh` on three hosts that are folders of this machine, and what it says when a script or a host has a mistake | yes |
 | `p2-iron-test.sh` | the functions of `p2.sh` that only a run on the hosts uses, one by one | yes |
-| `seal-test.sh` | how `p1.sh` finishes its seal | yes |
+| `seal-test.sh` | how `p1.sh` and `p2.sh` seal what a run wrote, and that a seal is never lost | yes |
 | `clean-guard-test.sh` | that `make clean` keeps what is sealed and what is still running | yes |
 | `cert-margin-test.sh` | that every script asks the certificates for the same time left | yes |
 | `environment-test.sh` | that the scripts read the same on macOS and on Linux | yes |

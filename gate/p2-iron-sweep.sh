@@ -152,97 +152,83 @@ mistake() {
 
 control
 
-mistake M1 'verdict_of_the_seal() {
+mistake M1 '	local unsealed seen
 	seal_artifact
-' 'verdict_of_the_seal() {
-	look_at_seals
-	seal_artifact
-}
-look_at_seals() {
-' 'the seal is written after the search'
+' '	local unsealed seen
+' 'the check looks for seals and does not write the one of this run first' seal.sh
 
-mistake M2 '			[ -n "$(find "${d}" -mindepth 1 -maxdepth 1 ! -name RUNNING 2>/dev/null)" ] || continue' \
-'			[ -n "$(find "${d}" -mindepth 1 -maxdepth 1 2>/dev/null)" ] || continue' 'the search counts the marker as content'
+mistake M2 '! -name RUNNING 2>/dev/null' '2>/dev/null' 'the marker counts as content' seal.sh
 
-mistake M3 "					printf 'closed:      %s\n' \"\${mark}\" ;;" '					;;' 'the seal is finished without its closed line'
+mistake M3 "					printf 'closed:      %s\n' \"\$(date -u '+%Y-%m-%dT%H:%M:%SZ')\" ;;" '					;;' \
+'the seal is finished without its closed line' seal.sh
 
-mistake M4 "					printf 'verdicts:    %s\n' \"\${VERDICTS# }\"" "					printf '%s\n' \"\${line}\"" 'the seal is finished without the new verdicts'
+mistake M4 "					printf 'verdicts:    %s\n' \"\${VERDICTS# }\"" "					printf '%s\n' \"\${line}\"" \
+'the seal is finished without the new verdicts' seal.sh
 
-mistake M5 '	[ -n "$(find "${OUT_LOCAL}" -mindepth 1 -maxdepth 1 ! -name RUNNING 2>/dev/null)" ] || return 0
-	if [ -e "${OUT_LOCAL}/SEALED" ]; then' '	if [ -e "${OUT_LOCAL}/SEALED" ]; then' 'an empty output is sealed too'
+mistake M5 '	[ -d "${OUT_LOCAL}" ] && has_content "${OUT_LOCAL}" || return 0' '	[ -d "${OUT_LOCAL}" ] || return 0' \
+'an empty output is sealed too' seal.sh
 
-mistake M6 '	elif [ "$(grep -m1 '"'"'^expected:'"'"' "${OUT_DIR}/p2-${RUN_ID}/SEALED.part" 2>/dev/null)" = "${wanted}" ] \
-		&& [ "$(grep -c '"'"''"'"' "${OUT_DIR}/p2-${RUN_ID}/SEALED.part" 2>/dev/null)" -ge "$(grep -c '"'"''"'"' "${OUT_DIR}/p2-${RUN_ID}/SEALED" 2>/dev/null)" ]; then' \
-'	elif true; then' 'the condition for using the rewrite is gone'
+mistake M6 '	elif [ "$(grep -m1 '"'"'^expected:'"'"' "${folder}/SEALED.part")" != "${wanted}" ] \
+		|| [ "$(grep -c '"'"''"'"' "${folder}/SEALED.part")" -lt "$(grep -c '"'"''"'"' "${folder}/SEALED")" ]; then' \
+'	elif false; then' 'the new text is used without looking at it' seal.sh
 
-mistake M6b '		&& [ "$(grep -c '"'"''"'"' "${OUT_DIR}/p2-${RUN_ID}/SEALED.part" 2>/dev/null)" -ge "$(grep -c '"'"''"'"' "${OUT_DIR}/p2-${RUN_ID}/SEALED" 2>/dev/null)" ]; then' \
-'		; then' 'only the count of lines of that condition is gone'
+mistake M6b ' \
+		|| [ "$(grep -c '"'"''"'"' "${folder}/SEALED.part")" -lt "$(grep -c '"'"''"'"' "${folder}/SEALED")" ]; then' \
+'; then' 'its lines are not counted' seal.sh
 
-mistake M7 '		[ "${SEAL_WRITTEN_HERE}" -eq 1 ] && return 0
-		echo "gate: ${OUT_LOCAL}/SEALED exists and this run did not write it, so it is left as it is" >&2
-		return 0' '		return 0' 'a seal that this run did not write is not reported'
+mistake M7 '		[ "${SEAL_WRITTEN_HERE}" -eq 1 ] ||
+			echo "gate: ${OUT_LOCAL}/SEALED exists and this run did not write it, so it is left as it is" >&2
+' '' 'a seal that this run did not write is not reported' seal.sh
 
-mistake M8 '	case "${OUT_LOCAL}" in
-		"${OUT_DIR}/p2-${RUN_ID}") ;;
-		*)
-			echo "gate: the seal was written but NOT completed: ${OUT_LOCAL} is not p2-${RUN_ID}" >&2
-			return 0 ;;
-	esac' '	:' 'finish_seal takes a folder of any name'
+mistake M8 '	if [ "${OUT_LOCAL}" != "${folder}" ]; then
+		echo "gate: the seal was written but NOT completed: ${OUT_LOCAL} is not ${GATE}-${RUN_ID}" >&2
+		return 0
+	fi' '	folder="${OUT_LOCAL}"' 'finish_seal takes a folder of any name' seal.sh
 
-mistake M9 '		rm -f -- "${OUT_DIR}/p2-${RUN_ID}/SEALED.part"
-		echo "gate: the seal could not be completed; it keeps the verdicts the hygiene phase wrote" >&2
-		echo "gate: the rewrite did not match the seal it came from, so it was not used" >&2' \
-'		rm -f -- "${OUT_DIR}/p2-${RUN_ID}/SEALED"
-		echo "gate: the seal could not be completed; it keeps the verdicts the hygiene phase wrote" >&2
-		echo "gate: the rewrite did not match the seal it came from, so it was not used" >&2' \
-'a rewrite that is refused removes the seal, and not the file beside it'
+mistake M9 '	rm -f -- "${OUT_DIR:?}/${GATE:?}-${RUN_ID:?}/SEALED.part"' '	rm -f -- "${OUT_DIR:?}/${GATE:?}-${RUN_ID:?}/SEALED"' \
+'a new text that is refused removes the seal, and not the file beside it' seal.sh
 
 mistake M10 '	elif [ "${seen}" -eq 0 ]; then
-		rm -f -- "${OUT_DIR}/p2-${RUN_ID}/SEALED.part"
-		echo "gate: the seal has no verdicts line, so it was left as it was" >&2' \
-'	elif false; then
-		:' 'a seal with no verdicts line is not reported'
+		not_finished "it has no verdicts line"' '	elif false; then
+		:' 'a seal with no verdicts line is not reported' seal.sh
 
-mistake M11 '	[ "${SEAL_WRITTEN_HERE}" -eq 1 ] || return 0
-	[ -f "${OUT_LOCAL}/SEALED" ] || return 0' '	[ -f "${OUT_LOCAL}/SEALED" ] || return 0' \
-'finish_seal does not ask whether this run wrote the seal'
+mistake M11 '	[ "${SEAL_WRITTEN_HERE}" -eq 1 ] && [ -f "${OUT_LOCAL}/SEALED" ] || return 0' '	[ -f "${OUT_LOCAL}/SEALED" ] || return 0' \
+'finish_seal does not ask whether this run wrote the seal' seal.sh
 
 # M12 takes out the branch for a folder that cannot be written, so the message
 # gives another cause. Row 17p sees it.
-mistake M12 '	if [ ! -s "${OUT_DIR}/p2-${RUN_ID}/SEALED.part" ]; then
-		rm -f -- "${OUT_DIR}/p2-${RUN_ID}/SEALED.part"
-		echo "gate: the seal could not be completed; it keeps the verdicts the hygiene phase wrote" >&2
-		echo "gate: nothing could be written beside it, so that seal now looks like one of a run that did not reach its end" >&2
+mistake M12 '	if [ ! -s "${folder}/SEALED.part" ]; then
+		not_finished "nothing could be written beside it, so it now looks like the one of a run that did not reach its end"
 	elif [ "${seen}" -eq 0 ]; then' '	if [ "${seen}" -eq 0 ]; then' \
-'a folder that cannot be written gets the message of another cause'
+'a folder that cannot be written gets the message of another cause' seal.sh
 
 # M13 and M14: the two messages of verdict_of_the_seal.
-mistake M13 '		fail "P2.hygiene: p2 iron artifacts under gate/out with no SEALED file:${unsealed}"' \
-'		note "P2.hygiene: p2 iron artifacts under gate/out with no SEALED file:${unsealed}"' \
-'the outputs with no seal are named and the phase does not fail'
+mistake M13 '		fail "$1: ${GATE} iron artifacts under gate/out with no SEALED file:${unsealed}"' \
+'		note "$1: ${GATE} iron artifacts under gate/out with no SEALED file:${unsealed}"' \
+'the outputs with no seal are named and the phase does not fail' seal.sh
 
-mistake M14 '	if [ "${IS_IRON}" -eq 1 ] && [ ! -e "${OUT_LOCAL}/SEALED" ] \
-		&& [ -d "${OUT_LOCAL}" ] && [ -n "$(find "${OUT_LOCAL}" -mindepth 1 -maxdepth 1 ! -name RUNNING 2>/dev/null)" ]; then' \
-'	if [ "${IS_IRON}" -eq 1 ]; then' \
-'the message about this run comes out without looking at its seal'
+mistake M14 '	if [[ "$(basename "${OUT_LOCAL}")" != "${GATE}"-local-* ]] && [ ! -e "${OUT_LOCAL}/SEALED" ] \
+		&& [ -d "${OUT_LOCAL}" ] && has_content "${OUT_LOCAL}"; then' \
+'	if true; then' \
+'the message about this run comes out without looking at its seal' seal.sh
 
 # M15 to M17: the message for a run without its own seal, and the two checks of
 # the seal that is written.
-mistake M15 '	if [ "${IS_IRON}" -eq 1 ] && [ ! -e "${OUT_LOCAL}/SEALED" ] \
-		&& [ -d "${OUT_LOCAL}" ] && [ -n "$(find "${OUT_LOCAL}" -mindepth 1 -maxdepth 1 ! -name RUNNING 2>/dev/null)" ]; then
-		fail "P2.hygiene: this run wrote an artifact and did not seal it"
+mistake M15 '	if [[ "$(basename "${OUT_LOCAL}")" != "${GATE}"-local-* ]] && [ ! -e "${OUT_LOCAL}/SEALED" ] \
+		&& [ -d "${OUT_LOCAL}" ] && has_content "${OUT_LOCAL}"; then
+		fail "$1: this run wrote an artifact and did not seal it"
 	fi' '	:' \
-'the message about this run is gone'
+'the message about this run is gone' seal.sh
 
 mistake M16 '		while IFS= read -r line || [ -n "${line}" ]; do' '		while IFS= read -r line; do' \
-'a last line without a line feed is lost'
+'a last line without a line feed is lost' seal.sh
 
 mistake M17 '	if [ ! -s "${OUT_LOCAL}/SEALED" ]; then
 		rm -f -- "${OUT_LOCAL}/SEALED"
 		echo "gate: the seal could not be written at ${OUT_LOCAL}/SEALED, and make clean refuses while an artifact has none" >&2
 		return 0
 	fi' '	:' \
-'a seal that could not be written is announced'
+'a seal that could not be written is announced' seal.sh
 
 # M19 to M23: how many rehearsals are kept.
 mistake M19 '		[ "${name}" = "${own}" ] && continue' '		:' \

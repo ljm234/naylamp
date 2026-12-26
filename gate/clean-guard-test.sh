@@ -252,34 +252,24 @@ if [ ! -f "${P1SH}" ]; then
 	log_row FAILING; row_fails "9c writes:  FAILING, cannot find ${P1SH}"
 else
 	# ---- 9c. gate/p1.sh writes RUNNING and removes it ----
-	# The definition and the calls of each function are counted apart, because a
-	# function that is never called is still there for a grep. The counts end in
-	# `|| true`: grep exits 1 when it finds nothing, and under set -e that would
-	# end the script inside the row that has to report it.
-	def_write=$(grep -cE '^write_running\(\) \{' "${P1SH}" || true)
-	def_remove=$(grep -cE '^remove_running\(\) \{' "${P1SH}" || true)
-	call_write=$(grep -cE '^[[:space:]]*write_running[[:space:]]*$' "${P1SH}" || true)
-	call_remove=$(grep -cE '^[[:space:]]+remove_running[[:space:]]*$' "${P1SH}" || true)
+	# gate/seal-test.sh runs the two functions. This row looks at the calls: the
+	# first one comes right after the folder is made. The counts end in `|| true`:
+	# grep exits 1 when it finds nothing, and under set -e that would end the
+	# script inside the row that has to report it.
 	after_mkdir=$(grep -A2 'mkdir -p "${OUT_LOCAL}"' "${P1SH}" | grep -cE '^[[:space:]]*write_running[[:space:]]*$' || true)
-	# A body that begins with `return 0` turns the function off and leaves
-	# both counts as they were.
-	body_write=$(awk '/^write_running\(\) \{/{f=1;next} f&&NF{print;exit}' "${P1SH}" || true)
-	body_remove=$(awk '/^remove_running\(\) \{/{f=1;next} f&&NF{print;exit}' "${P1SH}" || true)
-	if [ "${def_write}" -eq 1 ] && [ "${def_remove}" -eq 1 ] \
-		&& [ "${call_write}" -ge 1 ] && [ "${call_remove}" -ge 1 ] && [ "${after_mkdir}" -ge 1 ] \
-		&& ! grep -qE '^[[:space:]]*return 0[[:space:]]*$' <<< "${body_write}" \
-		&& ! grep -qE '^[[:space:]]*return 0[[:space:]]*$' <<< "${body_remove}"; then
+	call_remove=$(grep -cE '^[[:space:]]+remove_running[[:space:]]*$' "${P1SH}" || true)
+	if [ "${after_mkdir}" -ge 1 ] && [ "${call_remove}" -ge 1 ]; then
 		log_row OK; echo "9c writes:  OK, gate/p1.sh writes RUNNING after it makes the folder, and removes it"
 	else
-		log_row FAILING; row_fails "9c writes:  FAILING, defined ${def_write}/${def_remove}, called ${call_write}/${call_remove}, after the mkdir ${after_mkdir}"
+		log_row FAILING; row_fails "9c writes:  FAILING, written after the mkdir ${after_mkdir} times, and removed ${call_remove} times"
 	fi
 fi
 
 # ---- 9d. a folder that holds only the RUNNING of a dead process ----
 # The recipe must not count RUNNING when it asks whether a folder is
 # empty. If it did, this folder could be neither sealed nor deleted. The
-# row tests the condition of the Makefile; gate/p1.sh has three more like
-# it, which nothing here runs.
+# row tests the condition of the Makefile; has_content of gate/seal.sh is the
+# same one, and gate/seal-test.sh has a row for it.
 set_up
 rm -rf gate/out/p1-no-seal gate/out/p2-no-seal
 sleep 0 &

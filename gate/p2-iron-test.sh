@@ -265,7 +265,7 @@ VERDICTS=" P2.build=pass "
 # The question is whether the search names this output, and not how many it
 # finds, because gate/out may hold others.
 in_the_sweep() {
-	case " $(iron_artifacts_without_seal) " in
+	case " $(unsealed_iron_artifacts) " in
 		*" $(basename "${OUT_LOCAL}") "*) printf 'yes' ;;
 		*) printf 'no' ;;
 	esac
@@ -345,7 +345,7 @@ OUT_LOCAL="${SAVED_OUT}"
 rm -f -- "${OUT_LOCAL}/SEALED"
 SEAL_WRITTEN_HERE=0
 CHECK_FAILED=0
-verdict_of_the_seal
+verdict_of_the_seal P2.hygiene
 row 17k "sealed|green" "$([ -e "${OUT_LOCAL}/SEALED" ] && echo sealed || echo not-sealed)|$([ "${CHECK_FAILED}" -eq 0 ] && echo green || echo red)" "verdict_of_the_seal seals before it searches, so a run does not fail over its own output"
 
 # A run that cannot seal itself. RUN_STARTED at 0 makes seal_artifact
@@ -354,7 +354,7 @@ rm -f -- "${OUT_LOCAL}/SEALED"
 SEAL_WRITTEN_HERE=0
 CHECK_FAILED=0
 RUN_STARTED=0
-verdict_of_the_seal
+verdict_of_the_seal P2.hygiene
 red_row 17l "not-sealed|red" "$([ -e "${OUT_LOCAL}/SEALED" ] && echo sealed || echo not-sealed)|$([ "${CHECK_FAILED}" -eq 0 ] && echo green || echo red)" "a run that could not seal itself fails"
 RUN_STARTED=1
 CHECK_FAILED=0
@@ -376,7 +376,7 @@ printf 'from another run, and without a seal\n' > "${OUT_DIR}/p2-20200101T000000
 # The messages go to a file. In a command substitution the function would run in
 # a subshell, and CHECK_FAILED would not reach this shell.
 CHECK_FAILED=0
-verdict_of_the_seal 2> "${BENCH}/17m.err"
+verdict_of_the_seal P2.hygiene 2> "${BENCH}/17m.err"
 OUT_DIR="${SAVED_OUTDIR}"
 red_row 17m "0|1|red" "$(grep -c 'this run wrote an artifact' "${BENCH}/17m.err")|$(grep -c 'p2-20200101T000000Z-1' "${BENCH}/17m.err")|$([ "${CHECK_FAILED}" -eq 0 ] && echo green || echo red)" "this run is sealed and another output is not: the check fails and names the other one"
 CHECK_FAILED=0
@@ -392,7 +392,7 @@ rm -rf -- "${OUT_LOCAL}"; mkdir -p "${OUT_LOCAL}"
 printf 'what the run wrote\n' > "${OUT_LOCAL}/manifest.txt"
 SEAL_WRITTEN_HERE=0
 CHECK_FAILED=0
-verdict_of_the_seal 2> "${BENCH}/17s.err"
+verdict_of_the_seal P2.hygiene 2> "${BENCH}/17s.err"
 red_row 17s "1|0|red" "$(grep -c 'this run wrote an artifact' "${BENCH}/17s.err")|$(grep -c 'with no SEALED file' "${BENCH}/17s.err")|$([ "${CHECK_FAILED}" -eq 0 ] && echo green || echo red)" "the search finds nothing and this run has no seal: the check fails with the message about this run"
 OUT_DIR="${SAVED_OUTDIR}"; OUT_LOCAL="${SAVED_OUT}"
 CHECK_FAILED=0
@@ -406,7 +406,7 @@ CHECK_FAILED=0
 # ${OUT_DIR}/p2-${RUN_ID}, so both variables are set for these rows.
 #
 # The comparison of the line `expected:` cannot fail from outside, because the
-# loop copies that line. gate/seal-test.sh tests it on the function of p1.sh.
+# loop copies that line. gate/seal-test.sh has a row for it.
 SAVED_OUTDIR="${OUT_DIR}"; SAVED_RUNID="${RUN_ID}"; SAVED_OUT="${OUT_LOCAL}"
 OUT_DIR="${BENCH}/seals"
 RUN_ID="20260908T100000Z-1"
@@ -419,7 +419,7 @@ plant_seal() {
 	rm -rf -- "${OUT_LOCAL}"
 	mkdir -p "${OUT_LOCAL}"
 	{
-		echo "Phase 2 iron gate artifact, sealed by gate/p2.sh."
+		echo "Artifact of gate/p2.sh, sealed by the script."
 		echo
 		echo "expected:    P2.build P2.hygiene"
 		[ "${2:-}" = no-verdicts ] || echo "verdicts:    P2.build=pass"
@@ -439,7 +439,7 @@ leftovers_beside() { if [ -e "${OUT_LOCAL}/SEALED.part" ]; then echo 1; else ech
 # not published.
 BEFORE_17N="$(plant_seal 2)"
 OUTPUT_17N="$(finish_seal 2>&1)"
-red_row 17n "${BEFORE_17N}|0|1" "$(seal_digest)|$(leftovers_beside)|$(printf '%s' "${OUTPUT_17N}" | grep -c 'did not match the seal it came from')" "a rewrite that loses a line is not published: the seal stays as it was, and a message says so"
+red_row 17n "${BEFORE_17N}|0|1" "$(seal_digest)|$(leftovers_beside)|$(printf '%s' "${OUTPUT_17N}" | grep -c 'did not match the seal')" "a rewrite that loses a line is not published: the seal stays as it was, and a message says so"
 
 # 17o: with no line `verdicts:` there is nothing to finish.
 BEFORE_17O="$(plant_seal 0 no-verdicts)"
@@ -464,7 +464,7 @@ fi
 # 17t: a last line without a line feed is kept. `read` returns false on it, and
 # without the second half of the condition of the loop it would be lost.
 rm -rf -- "${OUT_LOCAL}"; mkdir -p "${OUT_LOCAL}"
-printf 'Phase 2 iron gate artifact, sealed by gate/p2.sh.\nexpected:    P2.build P2.hygiene\nverdicts:    P2.build=pass\nthe last line, and it ends WITHOUT a newline' > "${OUT_LOCAL}/SEALED"
+printf 'Artifact of gate/p2.sh, sealed by the script.\nexpected:    P2.build P2.hygiene\nverdicts:    P2.build=pass\nthe last line, and it ends WITHOUT a newline' > "${OUT_LOCAL}/SEALED"
 finish_seal >/dev/null 2>&1
 red_row 17t "1|1" "$(grep -c 'the last line, and it ends WITHOUT a newline' "${OUT_LOCAL}/SEALED")|$(grep -c '^closed:' "${OUT_LOCAL}/SEALED")" "a last line without a line feed is kept"
 

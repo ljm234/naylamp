@@ -129,11 +129,9 @@ jobs:
       - name: TLS margin guard
         if: ${{ !cancelled() }}
         run: ./gate/cert-margin-test.sh
-      # Tests that gate/p1.sh finishes the seal of its artifact, so that a run
-      # killed near the end can be told from a complete one. One of its rows
-      # reads the seal of a real run, which is not in the repository. Here that
-      # row says so and is not counted.
-      - name: Seal completion guard
+      # Tests the seal that gate/p1.sh and gate/p2.sh put on what they write, so
+      # that a run killed near the end can be told from a complete one.
+      - name: Seal guard
         if: ${{ !cancelled() }}
         run: ./gate/seal-test.sh
       # Tests that gate/p1.sh tells an output that was cut short from a whole

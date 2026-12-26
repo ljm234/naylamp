@@ -178,8 +178,8 @@ PY
 prepare() {
 	local name="$1" copy="${SCRATCH}/$1.sh"
 	cp "${P2}" "${copy}"
-	# gate/p2.sh loads these three from its own folder.
-	cp "${P2%/*}/cert-margin.sh" "${P2%/*}/p2-common.sh" "${P2%/*}/verdicts.sh" "${SCRATCH}/"
+	# gate/p2.sh loads these four from its own folder.
+	cp "${P2%/*}/cert-margin.sh" "${P2%/*}/p2-common.sh" "${P2%/*}/verdicts.sh" "${P2%/*}/seal.sh" "${SCRATCH}/"
 	shorten_workload "${copy}"
 	if [ -n "${2:-}" ]; then
 		if ! /usr/bin/python3 - "${copy}" "$2" "$3" <<'PY'
@@ -499,19 +499,25 @@ copy="$(prepare hygiene-that-kills-nothing \
 	'	: # mutation: nothing is killed')"
 row hygiene-that-kills-nothing fail carry P2.hygiene "${copy}" 1
 
-# The check for artifacts with no seal, which P2.hygiene makes on this machine.
-# The mutation makes is_iron_artifact take a rehearsal for an artifact of
-# real machines. A rehearsal has no seal, so the check has to name it.
+# The check for artifacts with no seal, which P2.hygiene makes on this machine. The
+# mutation leaves the folder of another run without one while the check looks,
+# and the check has to name it.
 #
 # The rehearsal itself never writes a seal. The rows about writing it are in
-# gate/p2-iron-test.sh, which loads gate/p2.sh as it runs on real machines.
+# gate/seal-test.sh and gate/p2-iron-test.sh.
 #
 # The run goes on after this verdict. An artifact with no seal is
 # read at the end and sealed or removed by hand; to stop would lose
 # the phases that are left.
-copy="$(prepare rehearsal-taken-for-a-run 	'		p2-local-*) return 1 ;;' \
-	'		p2-local-*) return 0 ;;')"
-row rehearsal-taken-for-a-run fail carry P2.hygiene "${copy}" 1
+copy="$(prepare artifact-without-seal \
+	'	verdict_of_the_seal P2.hygiene
+	# fail keeps the flag' \
+	'	mkdir -p "${OUT_DIR}/p2-20200101T000000Z-1"
+	echo "what another run wrote" > "${OUT_DIR}/p2-20200101T000000Z-1/run.txt"
+	verdict_of_the_seal P2.hygiene
+	rm -rf -- "${OUT_DIR}/p2-20200101T000000Z-1"
+	# fail keeps the flag')"
+row artifact-without-seal fail carry P2.hygiene "${copy}" 1
 
 # One replica runs another binary. The mutation has a node run a copy with
 # another name, and the check of identity has to see it.
