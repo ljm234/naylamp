@@ -47,7 +47,7 @@ set -eu
 # text that quotes its rows.
 echo "BENCH: clean-guard-test"
 
-. "$(dirname "$0")/entorno.sh"
+. "$(dirname "$0")/environment.sh"
 
 AQUI=$(cd "$(dirname "$0")" && pwd)
 RAIZ_REPO=$(cd "${AQUI}/.." && pwd)

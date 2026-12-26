@@ -22,7 +22,7 @@ set -uo pipefail
 # quotes its rows.
 echo "BENCH: p2-iron-test"
 
-. "$(dirname "$0")/entorno.sh"
+. "$(dirname "$0")/environment.sh"
 
 GATE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # The name does not begin with p2-. `make clean` keeps the folders whose name
@@ -405,7 +405,7 @@ CHECK_FAILED=0
 # ${OUT_DIR}/p2-${RUN_ID}, so both variables are set for these rows.
 #
 # The comparison of the line `expected:` cannot fail from outside, because the
-# loop copies that line. gate/sello-test.sh tests it on the function of p1.sh.
+# loop copies that line. gate/seal-test.sh tests it on the function of p1.sh.
 GUARDA_OUTDIR="${OUT_DIR}"; GUARDA_RUNID="${RUN_ID}"; GUARDA_OUT="${OUT_LOCAL}"
 OUT_DIR="${BANCO}/sellos"
 RUN_ID="20260908T100000Z-1"

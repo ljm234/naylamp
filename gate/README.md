@@ -26,9 +26,6 @@ is bash over `ssh` and `scp`, with a little Python.
   or `gate/out/p2-<run id>`, and the file named `SEALED` that the script adds to
   it with the verdicts.
 
-Some names are in Spanish: `entorno` is environment, `margen` is margin, `sello`
-is seal and `mutantes` are mutations.
-
 ## Gates
 
 | Script | What it checks | Red arm |
@@ -48,8 +45,8 @@ runs, and ends with its verdicts.
 
 Six files are loaded by the others. `common.sh` has the hosts and the functions
 that ask them something, `p2-common.sh` what `p2.sh` and `p2-preflight.sh` have
-to agree on, `cert-margen.sh` the time that a certificate must have left,
-`entorno.sh` a check of the grep patterns of the script that loads it,
+to agree on, `cert-margin.sh` the time that a certificate must have left,
+`environment.sh` a check of the grep patterns of the script that loads it,
 `mutant.sh` the programs with one line changed that some red arms need, and
 `hosts-common.sh` the three folders that take the place of the hosts in the
 tests that run a gate whole.
@@ -131,13 +128,13 @@ for the key.
 | `p1-hosts-test.sh` | whole runs of `p1.sh` on three hosts that are folders of this machine, with the tests of the engine replaced by what they print | yes |
 | `p2-hosts-test.sh` | whole sessions of `p2.sh` on three hosts that are folders of this machine, and what it says when a script or a host has a mistake | yes |
 | `p2-iron-test.sh` | the functions of `p2.sh` that only a run on the hosts uses, one by one | yes |
-| `sello-test.sh` | how `p1.sh` finishes its seal | yes |
+| `seal-test.sh` | how `p1.sh` finishes its seal | yes |
 | `clean-guard-test.sh` | that `make clean` keeps what is sealed and what is still running | yes |
-| `cert-margen-test.sh` | that every script asks the certificates for the same time left | yes |
-| `entorno-test.sh` | that the scripts read the same on macOS and on Linux | yes |
+| `cert-margin-test.sh` | that every script asks the certificates for the same time left | yes |
+| `environment-test.sh` | that the scripts read the same on macOS and on Linux | yes |
 | `order-guard-test.sh` | that two tests of the engine fail when the steps of a write change places | yes |
 | `p2-guard-test.sh` | whole rehearsals of `p2.sh`, each with one mistake | yes |
-| `sello-mutantes-p2.sh` | `p2-iron-test.sh`, against one mistake at a time in `p2.sh` | no, it finds each mistake by its text, so a good change of that line would make it fail |
+| `p2-iron-sweep.sh` | `p2-iron-test.sh`, against one mistake at a time in `p2.sh` | no, it finds each mistake by its text, so a good change of that line would make it fail |
 | `redrow-guard-test.sh` | that `p1.sh` tells an output that was cut short from a whole one | yes |
 
 ## When something fails

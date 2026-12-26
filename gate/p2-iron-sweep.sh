@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# sello-mutantes-p2.sh: tests the tests of gate/p2.sh. It puts one mistake at a
+# p2-iron-sweep.sh: tests the tests of gate/p2.sh. It puts one mistake at a
 # time in a copy of gate/, runs gate/p2-iron-test.sh there, and says which rows
 # fail. A mistake that makes no row fail is a decision that nobody checks.
 #
@@ -11,7 +11,7 @@
 # before the total says how long it took.
 #
 # Usage:
-#   bash gate/sello-mutantes-p2.sh <repository path> <parent directory>
+#   bash gate/p2-iron-sweep.sh <repository path> <parent directory>
 set -uo pipefail
 
 # What is removed is a folder that this script makes inside the one it is given,
@@ -19,7 +19,7 @@ set -uo pipefail
 # is not touched. Without arguments it prints the usage.
 if [ "$#" -lt 2 ]; then
 	cat >&2 <<'USO'
-usage: bash gate/sello-mutantes-p2.sh <repository path> <parent directory>
+usage: bash gate/p2-iron-sweep.sh <repository path> <parent directory>
 
 The work goes in a folder that is made inside the parent directory and removed at
 the end. The parent directory has to exist, and nothing else in it is touched.
@@ -33,22 +33,22 @@ fi
 REPO="$1"
 PADRE="$2"
 [ -d "${REPO}/gate" ] && [ -f "${REPO}/go.work" ] || {
-	echo "sello-mutantes: ${REPO} does not look like the root of this repository" >&2; exit 2; }
+	echo "p2-iron-sweep: ${REPO} does not look like the root of this repository" >&2; exit 2; }
 [ -d "${PADRE}" ] || {
-	echo "sello-mutantes: ${PADRE} does not exist, and this script does not create the parent directory" >&2; exit 2; }
+	echo "p2-iron-sweep: ${PADRE} does not exist, and this script does not create the parent directory" >&2; exit 2; }
 # Each mistake has a name of its own. This is checked before anything is made,
 # because two with the same name could not be told apart in the report.
 IDS_REPES="$(grep -oE '^(mutante|mitad) M[0-9a-z]+' "$0" | awk '{print $2}' | sort | uniq -d | tr '\n' ' ')"
 if [ -n "${IDS_REPES%% }" ]; then
-	echo "sello-mutantes: these names are repeated: ${IDS_REPES}" >&2
+	echo "p2-iron-sweep: these names are repeated: ${IDS_REPES}" >&2
 	exit 2
 fi
-TALLER="${PADRE}/naylamp-sello-mutantes-$$"
+TALLER="${PADRE}/naylamp-p2-iron-sweep-$$"
 case "${TALLER}" in
-	"${PADRE}/naylamp-sello-mutantes-"[0-9]*) ;;
-	*) echo "sello-mutantes: refusing to run: ${TALLER} does not have the form of the folders this script removes" >&2; exit 2 ;;
+	"${PADRE}/naylamp-p2-iron-sweep-"[0-9]*) ;;
+	*) echo "p2-iron-sweep: refusing to run: ${TALLER} does not have the form of the folders this script removes" >&2; exit 2 ;;
 esac
-rm -rf -- "${PADRE}/naylamp-sello-mutantes-$$"; mkdir -p "${TALLER}/gate/out"
+rm -rf -- "${PADRE}/naylamp-p2-iron-sweep-$$"; mkdir -p "${TALLER}/gate/out"
 
 T_INICIO="$(/usr/bin/python3 -c 'import time; print("%.3f" % time.time())' 2>/dev/null || echo 0)"
 echo "SWEEP: gate/p2-iron-test.sh against one mistake at a time in gate/p2.sh"
@@ -480,6 +480,6 @@ fi
 T_FIN="$(/usr/bin/python3 -c 'import time; print("%.3f" % time.time())' 2>/dev/null || echo 0)"
 /usr/bin/python3 -c "print('%.0f s for %s runs of the bench' % (${T_FIN} - ${T_INICIO}, ${MUTANTES} + 1))" 2>/dev/null || true
 echo "RESULT: ${MUTANTES} rows, $((MUDOS + MITADES_MAL)) failing"
-rm -rf -- "${PADRE}/naylamp-sello-mutantes-$$"
+rm -rf -- "${PADRE}/naylamp-p2-iron-sweep-$$"
 [ "${MUDOS}" -eq 0 ] && [ "${MITADES_MAL}" -eq 0 ] && [ "${CONTROL}" -eq 0 ] || exit 1
 exit 0

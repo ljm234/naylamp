@@ -62,7 +62,7 @@ set -eu
 # text that quotes its rows.
 echo "BENCH: order-guard-test"
 
-. "$(dirname "$0")/entorno.sh"
+. "$(dirname "$0")/environment.sh"
 
 GO=${GO:-go}
 command -v "${GO}" >/dev/null 2>&1 || { echo "test: cannot find the go command (${GO})" >&2; exit 2; }

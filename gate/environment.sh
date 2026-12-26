@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# gate/entorno.sh: a bench says which machine it runs on, and checks that its
-# own text means the same on every machine.
+# gate/environment.sh: a bench says which machine it runs on, and checks that
+# its own text means the same on every machine.
 #
 # It prints one line with the system, the version of bash, the grep in use and
 # how that grep reads \t, so that a saved run says where it was made. Then it
@@ -10,12 +10,12 @@
 # the letter t, so the same row passes on one and fails on the other.
 #
 # A bench loads it right after the line with its name:
-#     . "$(dirname "$0")/entorno.sh"
+#     . "$(dirname "$0")/environment.sh"
 # It is loaded and not run, so that the exit in here ends the whole bench.
 #
 # It has two more checks: a script that loads a file that is not in git, and
-# BASH_SOURCE in a script for sh. gate/entorno-test.sh runs the three on every
-# script of gate/.
+# BASH_SOURCE in a script for sh. gate/environment-test.sh runs the three on
+# every script of gate/.
 
 entorno_lectura_de_tab() {
 	local n
@@ -191,7 +191,7 @@ CARGAS
 # fails. `$0` works in every shell.
 #
 # This finds that one case and not every piece of bash in a script for sh.
-# gate/entorno-test.sh runs those scripts under dash.
+# gate/environment-test.sh runs those scripts under dash.
 entorno_resolucion_no_portable() {
 	python3 - "$@" <<'PORTABLE'
 import re, sys
@@ -218,7 +218,7 @@ PORTABLE
 # The checks need python3. Without it they would find nothing and the bench
 # would go on as if all were well, so its absence stops the bench.
 if ! command -v python3 >/dev/null 2>&1; then
-	echo "environment: python3 is not here, and the checks of gate/entorno.sh need it" >&2
+	echo "environment: python3 is not here, and the checks of gate/environment.sh need it" >&2
 	exit 2
 fi
 

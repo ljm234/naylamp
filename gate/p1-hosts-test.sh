@@ -23,7 +23,7 @@ set -uo pipefail
 BANCO=p1-hosts-test
 echo "BENCH: ${BANCO}"
 
-. "$(dirname "$0")/entorno.sh"
+. "$(dirname "$0")/environment.sh"
 . "$(dirname "$0")/hosts-common.sh"
 
 # ---- what only this test needs ----

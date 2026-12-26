@@ -1,5 +1,5 @@
 #!/bin/sh
-# cert-margen.sh: how much time the TLS material of the gate must have left, in
+# cert-margin.sh: how much time the TLS material of the gate must have left, in
 # seconds. It is written once, because build.sh, p2-preflight.sh and p2.sh need
 # the same number.
 #

@@ -105,19 +105,19 @@ jobs:
       # certificates with openssl, which every runner has. It powers nothing on,
       # touches no cloud and writes only inside its own temporary directory.
       #
-      # It checks that every script takes the margin from gate/cert-margen.sh.
+      # It checks that every script takes the margin from gate/cert-margin.sh.
       # With a number of its own in each one, gate/p2-preflight.sh could refuse
       # certificates that gate/build.sh would keep.
       - name: TLS margin guard
         if: ${{ !cancelled() }}
-        run: ./gate/cert-margen-test.sh
+        run: ./gate/cert-margin-test.sh
       # Tests that gate/p1.sh finishes the seal of its artifact, so that a run
       # killed near the end can be told from a complete one. One of its rows
       # reads the seal of a real run, which is not in the repository. Here that
       # row says so and is not counted.
       - name: Seal completion guard
         if: ${{ !cancelled() }}
-        run: ./gate/sello-test.sh
+        run: ./gate/seal-test.sh
       # Tests that gate/p1.sh tells an output that was cut short from a whole
       # one, and concludes nothing from it. The outputs are written in the test.
       - name: Cut output guard
@@ -141,7 +141,7 @@ jobs:
       # runs again under dash and under bash.
       - name: Portability guard
         if: ${{ !cancelled() }}
-        run: ./gate/entorno-test.sh
+        run: ./gate/environment-test.sh
 
   # The tests that run gate/p1.sh and gate/p2.sh whole. The two of p2.sh start
   # three real nodes many times and take some minutes, so they have a job of

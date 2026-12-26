@@ -1,27 +1,27 @@
 #!/bin/sh
-# cert-margen-test.sh: tests that every script agrees on how long the TLS
+# cert-margin-test.sh: tests that every script agrees on how long the TLS
 # certificates have to be valid.
 #
 # gate/build.sh makes new certificates only when the ones it has fail the
 # margin, and gate/p2-preflight.sh refuses to open a session when they fail
 # it. If each had a number of its own, the check could refuse certificates
-# that a new build would keep. The margin lives in gate/cert-margen.sh and the
+# that a new build would keep. The margin lives in gate/cert-margin.sh and the
 # scripts load it from there.
 #
 # It can run in CI because it reads files of the tree and mints throwaway
 # certificates with `openssl`, and needs nothing else. It powers nothing on,
 # touches no cloud and writes nothing outside its own directory.
 #
-# Usage: ./gate/cert-margen-test.sh    (from any folder)
+# Usage: ./gate/cert-margin-test.sh    (from any folder)
 # Exit:  0 if every row holds
 
 set -eu
 
 # The first line names the bench, which tells a saved run from a
 # text that quotes its rows.
-echo "BENCH: cert-margen-test"
+echo "BENCH: cert-margin-test"
 
-. "$(dirname "$0")/entorno.sh"
+. "$(dirname "$0")/environment.sh"
 
 AQUI=$(cd "$(dirname "$0")" && pwd)
 RAIZ_REPO=$(cd "${AQUI}/.." && pwd)
@@ -33,7 +33,7 @@ cd "${RAIZ_REPO}" || {
 	exit 1
 }
 
-MARGEN_FICH="${AQUI}/cert-margen.sh"
+MARGEN_FICH="${AQUI}/cert-margin.sh"
 if [ ! -r "${MARGEN_FICH}" ]; then
 	echo "test: there is no ${MARGEN_FICH}" >&2
 	echo "test: the three scripts that load it refuse to run without it" >&2
@@ -41,7 +41,7 @@ if [ ! -r "${MARGEN_FICH}" ]; then
 fi
 . "${MARGEN_FICH}"
 
-CAJON=$(mktemp -d "${TMPDIR:-/tmp}/cert-margen-test.XXXXXX")
+CAJON=$(mktemp -d "${TMPDIR:-/tmp}/cert-margin-test.XXXXXX")
 # In bash 3.2 a script that stops under set -e or set -u exits through an EXIT
 # trap with status 0. COMPLETO says whether the run reached its total.
 COMPLETO=0
@@ -92,16 +92,16 @@ else
 	mal "literal:  FAILING, ${literales} written by hand:${sueltos}"
 fi
 
-# ---- all of them load gate/cert-margen.sh ----
+# ---- all of them load gate/cert-margin.sh ----
 faltan=""
 for g in ${USUARIOS}; do
 	# The command that loads it is what counts. The name of the file
 	# in a comment does not.
-	grep -qE '^[[:space:]]*(\.|source)[[:space:]]+"\$\{GATE_DIR\}/cert-margen\.sh"' "${RAIZ_REPO}/gate/${g}" \
+	grep -qE '^[[:space:]]*(\.|source)[[:space:]]+"\$\{GATE_DIR\}/cert-margin\.sh"' "${RAIZ_REPO}/gate/${g}" \
 		|| faltan="${faltan} ${g}"
 done
 if [ -z "${faltan}" ]; then
-	ok "source:   OK, the three scripts load gate/cert-margen.sh"
+	ok "source:   OK, the three scripts load gate/cert-margin.sh"
 else
 	mal "source:   FAILING, these do not load it:${faltan}"
 fi
@@ -167,7 +167,7 @@ else
 	mal "limit:    FAILING, status ${largo_rc} with a margin of ${CERT_MARGEN_SEG}s and ${corto_rc} with one of ${MARGEN_LARGO}s"
 fi
 
-# ---- without gate/cert-margen.sh, each of the three refuses to run ----
+# ---- without gate/cert-margin.sh, each of the three refuses to run ----
 # Each script is run by its own first line. They are bash scripts, and under
 # another shell they would stop for another reason with the same status.
 faltan_cerrados=""
@@ -178,12 +178,12 @@ for g in ${USUARIOS}; do
 	chmod +x "${COPIA}/gate/${g}"
 	sin_rc=0
 	"${COPIA}/gate/${g}" > "${CAJON}/sin-${g}.out" 2>&1 || sin_rc=$?
-	if [ "${sin_rc}" -ne 2 ] || ! grep -q 'cert-margen.sh' "${CAJON}/sin-${g}.out"; then
+	if [ "${sin_rc}" -ne 2 ] || ! grep -q 'cert-margin.sh' "${CAJON}/sin-${g}.out"; then
 		faltan_cerrados="${faltan_cerrados} ${g}(rc=${sin_rc})"
 	fi
 done
 if [ -z "${faltan_cerrados}" ]; then
-	ok "absent:   OK, without gate/cert-margen.sh the three scripts exit 2 and name it"
+	ok "absent:   OK, without gate/cert-margin.sh the three scripts exit 2 and name it"
 else
 	mal "absent:   FAILING, these do not refuse as they should:${faltan_cerrados}"
 fi

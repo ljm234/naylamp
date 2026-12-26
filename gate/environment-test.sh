@@ -1,29 +1,29 @@
 #!/usr/bin/env bash
-# entorno-test.sh: tests that the scripts of gate/ mean the same on every
+# environment-test.sh: tests that the scripts of gate/ mean the same on every
 # machine.
 #
-# gate/entorno.sh has three checks that read the text of a script. They find a
-# grep pattern that POSIX leaves undefined, a file that is loaded and is not in
-# git, and BASH_SOURCE in a script for sh. Here each check reads every script of
-# gate/ and has to find nothing. Then it reads lines written for the purpose,
+# gate/environment.sh has three checks that read the text of a script. They find
+# a grep pattern that POSIX leaves undefined, a file that is loaded and is not
+# in git, and BASH_SOURCE in a script for sh. Here each check reads every script
+# of gate/ and has to find nothing. Then it reads lines written for the purpose,
 # and has to find what was put in them.
 #
 # The last rows run the benches that ask for sh under dash and under bash. This
 # script asks for bash, so it is not one of the benches that it runs.
 #
-# Usage: ./gate/entorno-test.sh    (from any folder)
+# Usage: ./gate/environment-test.sh    (from any folder)
 # Exit:  0 every row holds
 #        1 a row does not, or the run stopped before its total
 set -euo pipefail
 
 # The first line names the bench, which tells a saved run from a text that
 # quotes its rows.
-echo "BENCH: entorno-test"
+echo "BENCH: environment-test"
 
-. "$(dirname "$0")/entorno.sh"
+. "$(dirname "$0")/environment.sh"
 
 GATE="$(cd "$(dirname "$0")" && pwd)"
-BOX="$(mktemp -d "${TMPDIR:-/tmp}/entorno-test.XXXXXX")"
+BOX="$(mktemp -d "${TMPDIR:-/tmp}/environment-test.XXXXXX")"
 
 # In bash 3.2 a script that stops under set -e exits through an EXIT trap with
 # status 0. Only a run that reached its total may end well.
@@ -31,7 +31,7 @@ FINISHED=0
 leave() {
 	rm -rf -- "${BOX}"
 	if [ "${FINISHED}" -ne 1 ]; then
-		echo "entorno-test: stopped before its total, so the rows above are not a result" >&2
+		echo "environment-test: stopped before its total, so the rows above are not a result" >&2
 		exit 1
 	fi
 }
@@ -132,7 +132,7 @@ row load-1 'no script of gate/ loads a file that git does not track' \
 # The check takes the repository from the first file it is given, so a script of
 # gate/ goes before the one that was made here.
 printf '%s\n' '#!/bin/sh' '. "${GATE_DIR}/not-in-git.sh"' > "${BOX}/load.sh"
-( cd "${GATE}" && entorno_cargas_sin_trackear entorno.sh "${BOX}/load.sh" ) > "${BOX}/load.txt"
+( cd "${GATE}" && entorno_cargas_sin_trackear environment.sh "${BOX}/load.sh" ) > "${BOX}/load.txt"
 row load-2 'a load of a file that is not in git is found' \
 	"1" "$(grep -cF 'load.sh:2: ' "${BOX}/load.txt" || true)"
 
@@ -142,12 +142,12 @@ row load-2 'a load of a file that is not in git is found' \
 # there.
 row sh-1 'no script for sh uses BASH_SOURCE' \
 	"" "$(entorno_resolucion_no_portable "${GATE}"/*.sh)"
-printf '%s\n' '#!/bin/sh' '. "$(dirname "${BASH_SOURCE[0]}")/entorno.sh"' > "${BOX}/source.sh"
+printf '%s\n' '#!/bin/sh' '. "$(dirname "${BASH_SOURCE[0]}")/environment.sh"' > "${BOX}/source.sh"
 row sh-2 'one that uses it is found' \
 	"1" "$(entorno_resolucion_no_portable "${BOX}/source.sh" | grep -c . || true)"
 
-# The benches with #!/bin/sh in a folder that load gate/entorno.sh, with `.` or
-# with `source`, one name per line. A line that only names the file, in a
+# The benches with #!/bin/sh in a folder that load gate/environment.sh, with `.`
+# or with `source`, one name per line. A line that only names the file, in a
 # comment for example, does not count. A load written after another command on
 # the same line, or through a variable, is not seen.
 benches_for_sh() {
@@ -155,16 +155,16 @@ benches_for_sh() {
 	for b in "$1"/*.sh; do
 		[ -f "${b}" ] || continue
 		case "$(sed -n 1p "${b}")" in *bash*) continue ;; esac
-		grep -qE '^[[:space:]]*(source|[.])[[:space:]].*entorno[.]sh' "${b}" || continue
+		grep -qE '^[[:space:]]*(source|[.])[[:space:]].*environment[.]sh' "${b}" || continue
 		basename "${b}"
 	done
 }
 mkdir -p "${BOX}/family"
-printf '%s\n' '#!/bin/sh' '# it names entorno.sh and does not load it' > "${BOX}/family/names.sh"
-printf '%s\n' '#!/bin/sh' '. "$(dirname "$0")/entorno.sh"' > "${BOX}/family/dot.sh"
-printf '%s\n' '#!/bin/sh' 'source "$(dirname "$0")/entorno.sh"' > "${BOX}/family/source.sh"
-printf '%s\n' '#!/usr/bin/env bash' '. "$(dirname "$0")/entorno.sh"' > "${BOX}/family/bash.sh"
-row sh-3 'the benches for sh are the ones that load gate/entorno.sh, in either form' \
+printf '%s\n' '#!/bin/sh' '# it names environment.sh and does not load it' > "${BOX}/family/names.sh"
+printf '%s\n' '#!/bin/sh' '. "$(dirname "$0")/environment.sh"' > "${BOX}/family/dot.sh"
+printf '%s\n' '#!/bin/sh' 'source "$(dirname "$0")/environment.sh"' > "${BOX}/family/source.sh"
+printf '%s\n' '#!/usr/bin/env bash' '. "$(dirname "$0")/environment.sh"' > "${BOX}/family/bash.sh"
+row sh-3 'the benches for sh are the ones that load gate/environment.sh, in either form' \
 	"dot.sh source.sh " "$(benches_for_sh "${BOX}/family" | tr '\n' ' ')"
 
 # fails_under <script>: runs it under the two shells and prints which of them it
@@ -193,7 +193,7 @@ row sh-4 'a script that fails under dash alone, under both or under bash alone i
 # under bash is new.
 benches="$(benches_for_sh "${GATE}")"
 row sh-5 'four benches of gate/ ask for sh' \
-	"cert-margen-test.sh clean-guard-test.sh order-guard-test.sh sello-test.sh " \
+	"cert-margin-test.sh clean-guard-test.sh order-guard-test.sh seal-test.sh " \
 	"$(printf '%s\n' "${benches}" | tr '\n' ' ')"
 wrong=""
 for b in ${benches}; do
@@ -205,4 +205,4 @@ row sh-6 'each of them passes under dash and under bash' "" "${wrong}"
 FINISHED=1
 echo "RESULT: ${ROWS} rows, ${FAILING} failing"
 [ "${FAILING}" -eq 0 ] || exit 1
-echo "entorno-test: the scripts of gate/ read the same everywhere, and the three checks find what they should"
+echo "environment-test: the scripts of gate/ read the same everywhere, and the three checks find what they should"

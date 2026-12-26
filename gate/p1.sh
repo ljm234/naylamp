@@ -406,13 +406,13 @@ completa_el_sello() {
 	# because `seals` compares it between two seals.
 	if [ ! -s "${OUT_DIR}/p1-${RUN_ID}/SEALED.a-medias" ]; then
 		# The seal stays as it was, with no line `closed:`, and no
-		# SEALED.a-medias is left. Row 12 of gate/sello-test.sh checks both.
+		# SEALED.a-medias is left. Row 12 of gate/seal-test.sh checks both.
 		rm -f -- "${OUT_DIR}/p1-${RUN_ID}/SEALED.a-medias"
 		echo "gate: the seal could not be completed; it keeps the verdicts phase_hygiene wrote" >&2
 		echo "gate: nothing could be written beside it, so that seal now looks like one of an older version, which did not finish them" >&2
 	elif [ "${vistas}" -eq 0 ]; then
 		# No line `verdicts:`, so there is nothing to finish. Row 13 of
-		# gate/sello-test.sh.
+		# gate/seal-test.sh.
 		rm -f -- "${OUT_DIR}/p1-${RUN_ID}/SEALED.a-medias"
 		echo "gate: the seal has no verdicts line, so it was left as it was" >&2
 	elif [ "$(grep -m1 '^expected:' "${OUT_DIR}/p1-${RUN_ID}/SEALED.a-medias" 2>/dev/null)" = "${esperada}" ] \

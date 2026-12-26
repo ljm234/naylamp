@@ -1,5 +1,5 @@
 #!/bin/sh
-# sello-test.sh: tests that gate/p1.sh finishes its seal, so that a run
+# seal-test.sh: tests that gate/p1.sh finishes its seal, so that a run
 # killed between the seal and its last verdict can be told from a
 # complete one by its artifact.
 #
@@ -20,9 +20,9 @@ set -eu
 
 # The first line names the bench, which tells a saved run from a
 # text that quotes its rows.
-echo "BENCH: sello-test"
+echo "BENCH: seal-test"
 
-. "$(dirname "$0")/entorno.sh"
+. "$(dirname "$0")/environment.sh"
 
 RAIZ="$(cd "$(dirname "$0")/.." && pwd)"
 P1="${RAIZ}/gate/p1.sh"

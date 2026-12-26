@@ -179,7 +179,7 @@ prepara() {
 	cp "${P2}" "${copia}"
 	# gate/p2.sh loads two files from its own folder and refuses to run without
 	# them, so the copy needs the three.
-	cp "${P2%/*}/cert-margen.sh" "${P2%/*}/p2-common.sh" "${SCRATCH}/"
+	cp "${P2%/*}/cert-margin.sh" "${P2%/*}/p2-common.sh" "${SCRATCH}/"
 	corta_workload "${copia}"
 	if [ -n "${2:-}" ]; then
 		if ! /usr/bin/python3 - "${copia}" "$2" "$3" <<'PY'

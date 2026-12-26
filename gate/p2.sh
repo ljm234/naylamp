@@ -26,16 +26,16 @@ set -euo pipefail
 
 GATE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-# The margin that the TLS material must have left is in cert-margen.sh, because
+# The margin that the TLS material must have left is in cert-margin.sh, because
 # three scripts look at it. If they had different numbers, there would be a
 # stretch in which the preflight refuses to start and building again, which is
 # the remedy, leaves the certificates as they are. A missing file is a failure:
 # without the margin there is nothing to check.
-if [ ! -r "${GATE_DIR}/cert-margen.sh" ]; then
-	echo "gate: ${GATE_DIR}/cert-margen.sh is missing, and that is where the TLS margin lives" >&2
+if [ ! -r "${GATE_DIR}/cert-margin.sh" ]; then
+	echo "gate: ${GATE_DIR}/cert-margin.sh is missing, and that is where the TLS margin lives" >&2
 	exit 2
 fi
-. "${GATE_DIR}/cert-margen.sh"
+. "${GATE_DIR}/cert-margin.sh"
 case "${CERT_MARGEN_SEG:-}" in
 	''|*[!0-9]*)
 		echo "gate: CERT_MARGEN_SEG is not a number of seconds: '${CERT_MARGEN_SEG:-}'" >&2
