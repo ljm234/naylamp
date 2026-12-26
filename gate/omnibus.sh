@@ -589,19 +589,11 @@ phase_provenance() {
 	note "OM.provenance: build, deploy, the same binary on the three hosts, and the commit it comes from"
 	begin_check
 
-	# The nodes are stopped before the deploy. A run that ended leaves them up,
-	# and scp cannot write over a binary that is running: the kernel answers
-	# ETXTBSY, and scp prints only
-	#
-	#   scp: dest open "naylamp/bin/naylampd": Failure
-	#
-	# In a whole run the next phase wipes and starts them again anyway. After
-	# `omnibus.sh provenance` alone they stay down.
-	#
-	# cluster.sh stop goes by the pid file and sends TERM, so a daemon with no
-	# pid file, or one that ignores the signal, still makes the deploy fail.
+	# A run that ended leaves the nodes up. They are stopped, so that none goes
+	# on with the binary it had. In a whole run the next phase starts them
+	# again. After `omnibus.sh provenance` alone they stay down.
 	"${GATE_DIR}/cluster.sh" stop >/dev/null 2>&1 || true
-	note "OM.provenance: the fleet is stopped before deploy, so scp is not writing over a running naylampd"
+	note "OM.provenance: the nodes are stopped, so that none goes on with the binary it had"
 
 	if git -C "${REPO_DIR}" rev-parse -q --verify HEAD >/dev/null 2>&1; then
 		pass "OM.provenance: the tree is commit $(tree_commit)"

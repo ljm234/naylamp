@@ -44,7 +44,9 @@
 #
 #   NAYLAMP_READINDEX_ID             the id of the seed write, 1 by default
 #   NAYLAMP_READINDEX_VEC            its vector, which every search here asks
-#                                    for; 1,0,0 by default
+#                                    for; 3,1,2 by default. No other gate writes
+#                                    one in that direction, so what they left in
+#                                    the cluster is never nearer than the seed
 #   NAYLAMP_READINDEX_MANIFEST       a local file that gets a line for the seed
 #                                    write; none by default
 #   NAYLAMP_READINDEX_RESTART_TRIES  how many restarts to try for a leader on
@@ -77,7 +79,7 @@ RESTART_TRIES="${NAYLAMP_READINDEX_RESTART_TRIES:-8}"
 
 # ---- the workload ----
 SEED_ID="${NAYLAMP_READINDEX_ID:-1}"
-SEED_VEC="${NAYLAMP_READINDEX_VEC:-1,0,0}"
+SEED_VEC="${NAYLAMP_READINDEX_VEC:-3,1,2}"
 ACK_MANIFEST="${NAYLAMP_READINDEX_MANIFEST:-}"
 
 # The inputs are checked here. Otherwise a bad one would reach the client,

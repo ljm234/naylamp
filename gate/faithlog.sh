@@ -37,17 +37,11 @@
 # There is one shard, so nothing here shows that an id is kept in the shard it
 # belongs to.
 #
-# To run it, with a leader elected before the last step:
-#
-#     ./gate/build.sh
-#     ./gate/deploy.sh
-#     ./gate/cluster.sh start
-#     ./gate/cluster.sh status
-#     ./gate/faithlog.sh
-#
-# It writes the workload, stops the cluster to take the copies, and leaves it
-# stopped. A run that ends before it takes them, for example because there is no
-# leader, leaves the cluster as it was.
+# It needs the hosts as deploy.sh leaves them. The manifest has to be all that
+# the log holds, and an id of an earlier run would read as one that nobody wrote,
+# so this removes the data and the logs of the three hosts and starts the cluster
+# itself. Then it writes the workload, stops the cluster to take the copies, and
+# leaves it stopped.
 set -euo pipefail
 
 GATE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -272,9 +266,16 @@ remove_scratch() {
 # ---- precondition -----------------------------------------------------------
 
 precondition() {
-	note "FL.pre: cluster of three healthy, a known workload of put, del and put-then-del written and acked, the manifest built from the exit-0 operations"
+	note "FL.pre: an empty cluster of three, a known workload of put, del and put-then-del written and acked, the manifest built from the exit-0 operations"
 	begin_check
-	wait_for_leader || stop "FL.pre: no leader; run cluster.sh start and wait until cluster.sh status shows a leader"
+	local n
+	"${GATE_DIR}/cluster.sh" stop >/dev/null 2>&1 || true
+	for n in "${NODE_IDS[@]}"; do
+		run_on "$n" 'cd naylamp && rm -rf data logs && mkdir -p data logs' \
+			|| stop "FL.pre: the data of node ${n} could not be removed, and the log would hold ids of an earlier run"
+	done
+	"${GATE_DIR}/cluster.sh" start || stop "FL.pre: a node did not start; its logs/node.log says why"
+	wait_for_leader || stop "FL.pre: no leader within ${ELECT_TIMEOUT_S}s; the logs/node.log of each host says which node it cannot reach"
 	note "FL.pre: leader is node $(find_leader)"
 	: > "${MANIFEST_LOCAL}"
 	# A small workload for every verdict: two ids that stay, one that is written
