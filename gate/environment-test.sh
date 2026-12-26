@@ -2,19 +2,17 @@
 # environment-test.sh: tests that the scripts of gate/ mean the same on every
 # machine.
 #
-# gate/environment.sh has three checks that read the text of a script. They find
-# a grep pattern that POSIX leaves undefined, a file that is loaded and is not
-# in git, and BASH_SOURCE in a script for sh. Here each check reads every script
-# of gate/ and has to find nothing. Then it reads lines written for the purpose,
-# and has to find what was put in them.
-#
-# The last rows run the benches that ask for sh under dash and under bash. This
-# script asks for bash, so it is not one of the benches that it runs.
+# gate/environment.sh has two checks that read the text of a script. They find a
+# grep pattern that POSIX leaves undefined, and a file that is loaded and is not
+# in git. The last rows look at the shell that each script asks for and at its
+# options. Each check reads every script of gate/ and has to find nothing. Then
+# it reads lines written for the purpose, and has to find what was put in them.
 #
 # Usage: ./gate/environment-test.sh    (from any folder)
 # Exit:  0 every row holds
 #        1 a row does not, or the run stopped before its total
 set -euo pipefail
+export LC_ALL=C
 
 # The first line names the bench, which tells a saved run from a text that
 # quotes its rows.
@@ -136,73 +134,42 @@ printf '%s\n' '#!/bin/sh' '. "${GATE_DIR}/not-in-git.sh"' > "${BOX}/load.sh"
 row load-2 'a load of a file that is not in git is found' \
 	"1" "$(grep -cF 'load.sh:2: ' "${BOX}/load.txt" || true)"
 
-# ---- the scripts that ask for sh ----
+# ---- the shell and its options ----
 #
-# On Linux sh is often dash, and some things that bash accepts end a script
-# there.
-row sh-1 'no script for sh uses BASH_SOURCE' \
-	"" "$(bash_source_in_sh "${GATE}"/*.sh)"
-printf '%s\n' '#!/bin/sh' '. "$(dirname "${BASH_SOURCE[0]}")/environment.sh"' > "${BOX}/source.sh"
-row sh-2 'one that uses it is found' \
-	"1" "$(bash_source_in_sh "${BOX}/source.sh" | grep -c . || true)"
+# Every script asks for bash and begins with the same options. Without pipefail,
+# a command that fails inside a pipe is not seen when the last one of the pipe
+# ends well. Without LC_ALL=C, the order in which ls and sort give their lines is
+# the one of the language of the machine. A file that others load takes the
+# options of the one that loads it.
 
-# The benches with #!/bin/sh in a folder that load gate/environment.sh, with `.`
-# or with `source`, one name per line. A line that only names the file, in a
-# comment for example, does not count. A load written after another command on
-# the same line, or through a variable, is not seen.
-benches_for_sh() {
-	local b
-	for b in "$1"/*.sh; do
-		[ -f "${b}" ] || continue
-		case "$(sed -n 1p "${b}")" in *bash*) continue ;; esac
-		grep -qE '^[[:space:]]*(source|[.])[[:space:]].*environment[.]sh' "${b}" || continue
-		basename "${b}"
+# begins <script>: the line with its options, and the one after it.
+begins() { awk '/^set / { print; getline; print; exit }' "$1"; }
+
+# other_options <script>...: the ones that ask for another shell, and the ones
+# that run by themselves and do not begin with -u, pipefail and LC_ALL=C.
+other_options() {
+	local f name
+	for f in "$@"; do
+		name="$(basename "${f}")"
+		if [ "$(sed -n 1p "${f}")" != '#!/usr/bin/env bash' ]; then
+			echo "${name} asks for another shell"
+		elif ! grep -qE "^[[:space:]]*(source|[.])[[:space:]].*/${name}\"" "${GATE}"/*.sh \
+			&& ! [[ "$(begins "${f}" | tr '\n' ' ')" =~ ^set\ -e?uo\ pipefail\ export\ LC_ALL=C\ $ ]]; then
+			echo "${name} begins with other options"
+		fi
 	done
 }
-mkdir -p "${BOX}/family"
-printf '%s\n' '#!/bin/sh' '# it names environment.sh and does not load it' > "${BOX}/family/names.sh"
-printf '%s\n' '#!/bin/sh' '. "$(dirname "$0")/environment.sh"' > "${BOX}/family/dot.sh"
-printf '%s\n' '#!/bin/sh' 'source "$(dirname "$0")/environment.sh"' > "${BOX}/family/source.sh"
-printf '%s\n' '#!/usr/bin/env bash' '. "$(dirname "$0")/environment.sh"' > "${BOX}/family/bash.sh"
-row sh-3 'the benches for sh are the ones that load gate/environment.sh, in either form' \
-	"dot.sh source.sh " "$(benches_for_sh "${BOX}/family" | tr '\n' ' ')"
-
-# fails_under <script>: runs it under the two shells and prints which of them it
-# fails under: dash, bash, both or neither. One that fails under dash alone is
-# not portable, and one that fails under both is broken. What the last one that
-# failed said stays in ${BOX}/said.
-fails_under() {
-	local d=0 b=0
-	/bin/dash "$1" > "${BOX}/out" 2>&1 || { d=1; cp "${BOX}/out" "${BOX}/said"; }
-	bash "$1" > "${BOX}/out" 2>&1 || { b=1; cp "${BOX}/out" "${BOX}/said"; }
-	case "${d}${b}" in
-		10) echo dash ;;
-		01) echo bash ;;
-		11) echo both ;;
-		*) echo neither ;;
-	esac
-}
-printf '%s\n' '#!/bin/sh' 'here="${BASH_SOURCE[0]}"' 'exit 0' > "${BOX}/not-portable.sh"
-printf '%s\n' '#!/bin/sh' 'exit 7' > "${BOX}/broken.sh"
-printf '%s\n' '#!/bin/sh' '[ -z "${BASH_VERSION:-}" ] || exit 9' > "${BOX}/not-bash.sh"
-row sh-4 'a script that fails under dash alone, under both or under bash alone is told apart' \
-	"dash both bash" \
-	"$(fails_under "${BOX}/not-portable.sh") $(fails_under "${BOX}/broken.sh") $(fails_under "${BOX}/not-bash.sh")"
-
-# These four are also steps of CI. The run under dash repeats those, and the one
-# under bash is new.
-benches="$(benches_for_sh "${GATE}")"
-row sh-5 'four benches of gate/ ask for sh' \
-	"cert-margin-test.sh clean-guard-test.sh order-guard-test.sh seal-test.sh " \
-	"$(printf '%s\n' "${benches}" | tr '\n' ' ')"
-wrong=""
-for b in ${benches}; do
-	under="$(fails_under "${GATE}/${b}")"
-	[ "${under}" = neither ] || wrong="${wrong}${b} fails under ${under} and says [$(tail -n 1 "${BOX}/said")]; "
-done
-row sh-6 'each of them passes under dash and under bash' "" "${wrong}"
+row options-1 'every script asks for bash, stops at an unset variable and at a failure inside a pipe, and has the same language' \
+	"" "$(other_options "${GATE}"/*.sh "${GATE}"/../.github/*.sh)"
+printf '%s\n' '#!/bin/sh' 'set -euo pipefail' 'export LC_ALL=C' > "${BOX}/shell.sh"
+printf '%s\n' '#!/usr/bin/env bash' 'set -eu' 'export LC_ALL=C' > "${BOX}/pipes.sh"
+printf '%s\n' '#!/usr/bin/env bash' 'set -uo pipefail' 'date' > "${BOX}/language.sh"
+printf '%s\n' '#!/usr/bin/env bash' 'set -uo pipefail' 'export LC_ALL=C' > "${BOX}/good.sh"
+row options-2 'one with another shell, one without pipefail and one in the language of the machine are found' \
+	"shell.sh asks for another shell, pipes.sh begins with other options, language.sh begins with other options, " \
+	"$(other_options "${BOX}/shell.sh" "${BOX}/pipes.sh" "${BOX}/language.sh" "${BOX}/good.sh" | tr '\n' ',' | sed 's/,/, /g')"
 
 FINISHED=1
 echo "RESULT: ${ROWS} rows, ${FAILING} failing"
 [ "${FAILING}" -eq 0 ] || exit 1
-echo "environment-test: the scripts of gate/ read the same everywhere, and the three checks find what they should"
+echo "environment-test: the scripts of gate/ read the same everywhere, and the checks find what they should"

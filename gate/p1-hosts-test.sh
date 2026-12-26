@@ -17,6 +17,7 @@
 # Usage: ./gate/p1-hosts-test.sh [row]...    every row, or the ones named
 # Exit:  0 when every row gives what it has to
 set -uo pipefail
+export LC_ALL=C
 
 # The first line names the bench, which tells a saved run from a text that
 # quotes its rows.

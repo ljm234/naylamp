@@ -20,6 +20,7 @@
 # After a restart of the host, the number in the pid file may be the one of
 # another process.
 set -euo pipefail
+export LC_ALL=C
 
 GATE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=common.sh

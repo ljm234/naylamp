@@ -63,6 +63,7 @@
 # not checked. So the caller names the id, and this script reports how its own
 # write ended.
 set -euo pipefail
+export LC_ALL=C
 
 GATE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=common.sh

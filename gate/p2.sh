@@ -23,6 +23,7 @@
 # it was synced. The verdicts that need a real cut do not run there, and the
 # output names them. The usage at the end of this file has both forms.
 set -euo pipefail
+export LC_ALL=C
 
 GATE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 

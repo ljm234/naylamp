@@ -24,6 +24,7 @@
 # some only look at what is left behind. The end counts each kind, and counts one
 # more failure when the kinds do not add up to the rows that ran.
 set -euo pipefail
+export LC_ALL=C
 
 # The first line names the bench, which tells a saved run from a
 # text that quotes its rows.

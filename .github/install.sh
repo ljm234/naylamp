@@ -9,6 +9,7 @@
 #
 # Usage: .github/install.sh <go|golangci-lint>...
 set -euo pipefail
+export LC_ALL=C
 
 GO_VERSION=1.27.5
 GO_AMD64=174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91

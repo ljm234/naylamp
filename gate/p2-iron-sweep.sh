@@ -13,10 +13,11 @@
 # Usage:
 #   bash gate/p2-iron-sweep.sh <repository path> <parent directory>
 set -uo pipefail
+export LC_ALL=C
 
-# What is removed is a folder that this script makes inside the one it is given,
-# with a name of its own and the pid. The folder that is given has to exist and
-# is not touched. Without arguments it prints the usage.
+# What is removed is a folder that this script makes inside the one it is given.
+# The folder that is given has to exist and is not touched. Without arguments it
+# prints the usage.
 if [ "$#" -lt 2 ]; then
 	cat >&2 <<'USAGE'
 usage: bash gate/p2-iron-sweep.sh <repository path> <parent directory>
@@ -43,12 +44,8 @@ if [ -n "${REPEATED_IDS%% }" ]; then
 	echo "p2-iron-sweep: these names are repeated: ${REPEATED_IDS}" >&2
 	exit 2
 fi
-WORK="${PARENT}/naylamp-p2-iron-sweep-$$"
-case "${WORK}" in
-	"${PARENT}/naylamp-p2-iron-sweep-"[0-9]*) ;;
-	*) echo "p2-iron-sweep: refusing to run: ${WORK} does not have the form of the folders this script removes" >&2; exit 2 ;;
-esac
-rm -rf -- "${PARENT}/naylamp-p2-iron-sweep-$$"; mkdir -p "${WORK}/gate/out"
+WORK="$(mktemp -d "${PARENT}/naylamp-p2-iron-sweep.XXXXXX")" || exit 2
+mkdir -p "${WORK}/gate/out"
 
 T_START="$(/usr/bin/python3 -c 'import time; print("%.3f" % time.time())' 2>/dev/null || echo 0)"
 echo "SWEEP: gate/p2-iron-test.sh against one mistake at a time in gate/p2.sh"
@@ -480,6 +477,6 @@ fi
 T_END="$(/usr/bin/python3 -c 'import time; print("%.3f" % time.time())' 2>/dev/null || echo 0)"
 /usr/bin/python3 -c "print('%.0f s for %s runs of the bench' % (${T_END} - ${T_START}, ${MISTAKES} + 1))" 2>/dev/null || true
 echo "RESULT: ${MISTAKES} rows, $((SILENT + HALVES_WRONG)) failing"
-rm -rf -- "${PARENT}/naylamp-p2-iron-sweep-$$"
+rm -rf -- "${WORK}"
 [ "${SILENT}" -eq 0 ] && [ "${HALVES_WRONG}" -eq 0 ] && [ "${CONTROL}" -eq 0 ] || exit 1
 exit 0

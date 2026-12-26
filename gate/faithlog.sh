@@ -43,6 +43,7 @@
 # itself. Then it writes the workload, stops the cluster to take the copies, and
 # leaves it stopped.
 set -euo pipefail
+export LC_ALL=C
 
 GATE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=common.sh

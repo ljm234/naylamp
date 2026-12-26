@@ -16,6 +16,7 @@
 # ignores it, every run makes it again, and it is removed when every row passes.
 # Nothing is exported to the shell that calls this script.
 set -euo pipefail
+export LC_ALL=C
 
 # The first line names the bench, which tells a saved run from a text that
 # quotes its rows.

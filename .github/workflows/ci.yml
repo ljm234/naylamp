@@ -137,8 +137,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: ./gate/common_red.sh
       # Tests that the scripts of gate/ read the same on every machine: the
-      # patterns of grep, the files they load, and the benches for sh, which it
-      # runs again under dash and under bash.
+      # patterns of grep, the files they load, the shell and its options.
       - name: Portability guard
         if: ${{ !cancelled() }}
         run: ./gate/environment-test.sh

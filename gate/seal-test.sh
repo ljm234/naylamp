@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/usr/bin/env bash
 # seal-test.sh: tests that gate/p1.sh finishes its seal, so that a run
 # killed between the seal and its last verdict can be told from a
 # complete one by its artifact.
@@ -16,7 +16,8 @@
 # The function is taken from gate/p1.sh itself. If it is renamed or removed,
 # nothing is found and the script says so.
 
-set -eu
+set -euo pipefail
+export LC_ALL=C
 
 # The first line names the bench, which tells a saved run from a
 # text that quotes its rows.
@@ -28,8 +29,8 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 P1="${ROOT}/gate/p1.sh"
 [ -r "${P1}" ] || { echo "test: cannot read ${P1}" >&2; exit 2; }
 
-WORK="${TMPDIR:-/tmp}/naylamp-seal-$$"
-mkdir -p "${WORK}/out"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/naylamp-seal.XXXXXX")"
+mkdir "${WORK}/out"
 
 ROW_LOG="${WORK}/bench-rows"
 : > "${ROW_LOG}"
@@ -44,12 +45,11 @@ not_applicable() { echo "$1" >&2; skipped=$((skipped + 1)); }
 
 WHOLE=0
 leave() {
+	rm -rf -- "${WORK}"
 	if [ "${WHOLE}" -ne 1 ]; then
 		echo "test: stopped before its total, so the rows above are not a result" >&2
-		rm -rf -- "${TMPDIR:-/tmp}/naylamp-seal-$$" 2>/dev/null || true
 		exit 1
 	fi
-	rm -rf -- "${TMPDIR:-/tmp}/naylamp-seal-$$" 2>/dev/null || true
 }
 trap leave EXIT
 
@@ -72,8 +72,8 @@ WANTED="P1.pre P1.provenance P1.exact P1.ledger P1.reach P1.recall.500 P1.recall
 
 plant() {
 	# $1 = run id, $2 = the verdicts the seal already has
-	rm -rf -- "${TMPDIR:-/tmp}/naylamp-seal-$$/out/p1-$1"
-	mkdir -p "${TMPDIR:-/tmp}/naylamp-seal-$$/out/p1-$1"
+	rm -rf -- "${WORK}/out/p1-$1"
+	mkdir -p "${WORK}/out/p1-$1"
 	{
 		echo "Phase 1 iron gate artifact, sealed by gate/p1.sh."
 		echo
@@ -90,7 +90,7 @@ plant() {
 		echo "verdicts:    $2"
 		echo
 		echo "This file is what keeps make clean from taking the directory."
-	} > "${TMPDIR:-/tmp}/naylamp-seal-$$/out/p1-$1/SEALED"
+	} > "${WORK}/out/p1-$1/SEALED"
 }
 
 count() { grep -m1 "^$2:" "$1" | sed "s/^$2: *//" | tr ' ' '\n' | grep -c . || true; }
@@ -113,7 +113,7 @@ run_one() {
 		# need the same setting.
 		set +e
 		. "${SOURCE}"
-		OUT_DIR="${TMPDIR:-/tmp}/naylamp-seal-$$/out"
+		OUT_DIR="${WORK}/out"
 		RUN_ID="$1"
 		SEAL_WRITTEN_HERE="$2"
 		OUT_LOCAL="$3"
@@ -232,10 +232,10 @@ plant 20260908T100000Z-445 "${VERDICTS_PART}"
 S5b="${WORK}/out/p1-20260908T100000Z-445/SEALED"
 (
 	. "${SOURCE}"
-	OUT_DIR="${TMPDIR:-/tmp}/naylamp-seal-$$/out"
+	OUT_DIR="${WORK}/out"
 	RUN_ID=20260908T100000Z-445
 	SEAL_WRITTEN_HERE=1
-	OUT_LOCAL="${TMPDIR:-/tmp}/naylamp-seal-$$/out/p1-20260908T100000Z-445"
+	OUT_LOCAL="${WORK}/out/p1-20260908T100000Z-445"
 	VERDICTS=" P1.pre=pass P1.provenance=pass"
 	finish_seal
 ) 2>/dev/null || true
@@ -260,10 +260,10 @@ else
 	m_before=$(md5 -q "${S6}" 2>/dev/null || md5sum "${S6}" | cut -d' ' -f1)
 	(
 		. "${WORK}/mutant.sh"
-		OUT_DIR="${TMPDIR:-/tmp}/naylamp-seal-$$/out"
+		OUT_DIR="${WORK}/out"
 		RUN_ID=20260908T100000Z-555
 		SEALED_THIS_RUN=1
-		OUT_LOCAL="${TMPDIR:-/tmp}/naylamp-seal-$$/out/p1-20260908T100000Z-555"
+		OUT_LOCAL="${WORK}/out/p1-20260908T100000Z-555"
 		VERDICTS=" P1.pre=pass P1.hygiene=pass"
 		finish_seal
 	) 2>/dev/null || true
@@ -306,10 +306,10 @@ else
 	(
 		set +e
 		. "${WORK}/broken-11.sh"
-		OUT_DIR="${TMPDIR:-/tmp}/naylamp-seal-$$/out"
+		OUT_DIR="${WORK}/out"
 		RUN_ID=20260908T100011Z-777
 		SEAL_WRITTEN_HERE=1
-		OUT_LOCAL="${TMPDIR:-/tmp}/naylamp-seal-$$/out/p1-20260908T100011Z-777"
+		OUT_LOCAL="${WORK}/out/p1-20260908T100011Z-777"
 		VERDICTS=" ${VERDICTS_WHOLE}"
 		finish_seal
 	) 2> "${WORK}/err" || true
@@ -371,10 +371,10 @@ else
 	(
 		set +e
 		. "${WORK}/broken-15.sh"
-		OUT_DIR="${TMPDIR:-/tmp}/naylamp-seal-$$/out"
+		OUT_DIR="${WORK}/out"
 		RUN_ID=20260908T100015Z-777
 		SEAL_WRITTEN_HERE=1
-		OUT_LOCAL="${TMPDIR:-/tmp}/naylamp-seal-$$/out/p1-20260908T100015Z-777"
+		OUT_LOCAL="${WORK}/out/p1-20260908T100015Z-777"
 		VERDICTS=" ${VERDICTS_WHOLE}"
 		finish_seal
 	) 2> "${WORK}/err" || true

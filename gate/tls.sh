@@ -33,6 +33,7 @@
 # removed at the end, and also at the start. The hosts need tcpdump, openssl,
 # nc, od and timeout. It installs nothing: a missing tool stops the run.
 set -euo pipefail
+export LC_ALL=C
 
 GATE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=common.sh

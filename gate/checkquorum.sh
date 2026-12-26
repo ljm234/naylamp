@@ -37,6 +37,7 @@
 #
 # Whatever isolation this run installs is healed by the exit trap on every path.
 set -euo pipefail
+export LC_ALL=C
 
 GATE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=common.sh

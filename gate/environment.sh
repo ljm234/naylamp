@@ -13,9 +13,8 @@
 #     . "$(dirname "$0")/environment.sh"
 # It is loaded and not run, so that the exit in here ends the whole bench.
 #
-# It has two more checks: a script that loads a file that is not in git, and
-# BASH_SOURCE in a script for sh. gate/environment-test.sh runs the three on
-# every script of gate/.
+# It has another check, for a script that loads a file that is not in git.
+# gate/environment-test.sh runs both on every script of gate/.
 
 environment_tab() {
 	local n
@@ -186,35 +185,6 @@ for f in sys.argv[1:]:
 LOADS
 }
 
-# The third check: BASH_SOURCE in a script that asks for sh. On Linux sh is
-# often dash, which does not know it: the path comes out empty and the load
-# fails. `$0` works in every shell.
-#
-# This finds that one case and not every piece of bash in a script for sh.
-# gate/environment-test.sh runs those scripts under dash.
-bash_source_in_sh() {
-	python3 - "$@" <<'PORTABLE'
-import re, sys
-
-for f in sys.argv[1:]:
-	try:
-		lines = open(f, errors="ignore").read().splitlines()
-	except OSError:
-		continue
-	if not lines:
-		continue
-	# A script that asks for bash may use what bash has.
-	if "bash" in lines[0]:
-		continue
-	for number, l in enumerate(lines, 1):
-		# A comment is not run.
-		if l.lstrip().startswith("#"):
-			continue
-		if "BASH_SOURCE" in l:
-			print("%s:%d: %s" % (f, number, l.strip()[:100]))
-PORTABLE
-}
-
 # The checks need python3. Without it they would find nothing and the bench
 # would go on as if all were well, so its absence stops the bench.
 if ! command -v python3 >/dev/null 2>&1; then
@@ -223,7 +193,7 @@ if ! command -v python3 >/dev/null 2>&1; then
 fi
 
 printf 'environment: %s | %s | %s | in a pattern, grep reads \\t as %s\n' \
-	"$(uname -s -r -m)" "${BASH_VERSION:+bash }${BASH_VERSION:-sh, not bash}" \
+	"$(uname -s -r -m)" "bash ${BASH_VERSION}" \
 	"$(grep --version 2>/dev/null | sed -n 1p)" "$(environment_tab)"
 
 SUSPECTS="$(undefined_patterns "$0")"

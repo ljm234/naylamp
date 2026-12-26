@@ -56,6 +56,7 @@
 # the state from the log, so this gate cannot check them. The seeded
 # simulation does.
 set -euo pipefail
+export LC_ALL=C
 
 GATE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=common.sh

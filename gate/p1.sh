@@ -22,6 +22,7 @@
 # rehearsal, and its output goes to p1-local-<run id>. It is for testing this
 # script before machines are rented.
 set -euo pipefail
+export LC_ALL=C
 
 GATE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=common.sh

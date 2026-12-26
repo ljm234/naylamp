@@ -45,6 +45,7 @@
 #
 # Usage: servicehealth.sh <all|heal>
 set -euo pipefail
+export LC_ALL=C
 
 GATE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=common.sh

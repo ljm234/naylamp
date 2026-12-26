@@ -17,6 +17,7 @@
 # The work folder is gate/out/p2-iron-bench. It is made again on every run and
 # removed when every row passes.
 set -uo pipefail
+export LC_ALL=C
 
 # The first line names the bench, which tells a saved run from a text that
 # quotes its rows.

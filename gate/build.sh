@@ -5,6 +5,7 @@
 # natively only to mint certificates with its gencerts subcommand. Certificates
 # are minted once and reused, so re-running does not rotate identities.
 set -euo pipefail
+export LC_ALL=C
 
 GATE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 

@@ -17,6 +17,7 @@
 # here. Nothing outside this machine reaches them: their addresses are only on a
 # bridge that has no other port.
 set -euo pipefail
+export LC_ALL=C
 
 LAB=/var/lib/naylamp-lab
 BRIDGE=naylamp0

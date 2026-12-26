@@ -21,6 +21,7 @@
 # cloud: they make and remove snapshots, and turn machines off. Turning them on
 # is done by hand.
 set -euo pipefail
+export LC_ALL=C
 
 GATE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 

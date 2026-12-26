@@ -5,6 +5,7 @@
 # at any time. A node that is running goes on with the binary it was started
 # with, until cluster.sh starts it again.
 set -euo pipefail
+export LC_ALL=C
 
 GATE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=common.sh

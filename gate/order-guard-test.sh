@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/usr/bin/env bash
 # order-guard-test.sh: the red arms of the two tests that defend an order of
 # steps, TestPowerCutSweep_EveryReplicaStillBoots in engine/naylamp and
 # TestCrashInsideCheckpoint_AckedWritesSurvive in engine/persist.
@@ -56,7 +56,8 @@
 # first test three times and the second one twice; the canaries run nothing,
 # since they do not compile.
 
-set -eu
+set -euo pipefail
+export LC_ALL=C
 
 # The first line names the bench, which tells a saved run from a
 # text that quotes its rows.

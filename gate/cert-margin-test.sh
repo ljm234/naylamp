@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/usr/bin/env bash
 # cert-margin-test.sh: tests that every script agrees on how long the TLS
 # certificates have to be valid.
 #
@@ -15,7 +15,8 @@
 # Usage: ./gate/cert-margin-test.sh    (from any folder)
 # Exit:  0 if every row holds
 
-set -eu
+set -euo pipefail
+export LC_ALL=C
 
 # The first line names the bench, which tells a saved run from a
 # text that quotes its rows.

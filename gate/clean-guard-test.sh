@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/usr/bin/env bash
 # clean-guard-test.sh: tests the guard of `make clean`, and the lock that keeps
 # two runs of gate/p2-guard-test.sh apart.
 #
@@ -41,7 +41,8 @@
 # Usage: ./gate/clean-guard-test.sh    (from any folder)
 # Exit:  0 if every row holds
 
-set -eu
+set -euo pipefail
+export LC_ALL=C
 
 # The first line names the bench, which tells a saved run from a
 # text that quotes its rows.
@@ -508,15 +509,18 @@ if [ "${BENCH_OK}" -eq 1 ]; then
 	fi
 	past_the_start() { cat "$@" 2>/dev/null | grep -c "got past the start" || true; }
 
+	# How many folders of that bench there are. find ends well when there are none.
+	bench_folders() { find "${TMPDIR:-/tmp}/" -maxdepth 1 -name 'naylamp-p2-guard-2*' | wc -l | tr -d ' '; }
+
 	# 13: with another bench alive, it refuses and makes no folder
 	: > "${WORK}/stay"
 	STAY="${WORK}/stay" bash "${WORK}/whole.sh" > "${WORK}/a13-bait.txt" 2>&1 &
 	pid_bait=$!
 	wait_for_line "${WORK}/a13-bait.txt" "got past the start" 15 || true
-	dirs_before=$(ls -d "${TMPDIR:-/tmp}"/naylamp-p2-guard-2* 2>/dev/null | wc -l | tr -d ' ')
+	dirs_before=$(bench_folders)
 	rc=0
 	output_b="$(bash "${WORK}/whole.sh" 2>&1)" || rc=$?
-	dirs_after=$(ls -d "${TMPDIR:-/tmp}"/naylamp-p2-guard-2* 2>/dev/null | wc -l | tr -d ' ')
+	dirs_after=$(bench_folders)
 	if [ "${rc}" -eq 2 ] && [ "${dirs_before}" = "${dirs_after}" ] \
 	   && echo "${output_b}" | grep -q "another bench is already running, pid ${pid_bait}\$" \
 	   && ! echo "${output_b}" | grep -q "got past the start"; then

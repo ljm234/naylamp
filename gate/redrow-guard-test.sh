@@ -21,6 +21,7 @@
 # Usage: ./gate/redrow-guard-test.sh    (from any folder)
 # Exit:  0 when every row holds
 set -euo pipefail
+export LC_ALL=C
 
 # The first line names the bench, which tells a saved run from a text that
 # quotes its rows.

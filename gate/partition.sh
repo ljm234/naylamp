@@ -16,6 +16,7 @@
 # answers to the client are lost, so the client sees a target that is silent and
 # not one that is down. unmute deletes that rule, and can be run more than once.
 set -euo pipefail
+export LC_ALL=C
 
 GATE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=common.sh
