@@ -12,6 +12,10 @@
 # naylampd on every node. The service-health gate uses it to turn
 # -service-health on in the whole fleet.
 #
+# NAYLAMP_GATE_PROGRAM, if set, is the program of naylamp/bin that the nodes run
+# in place of naylampd. Its name has to begin with naylampd, by which stop and
+# start know a node. The red arm of checkquorum.sh uses it.
+#
 # Whether a node runs is read from /proc/<pid>/exe and not from the pid alone.
 # After a restart of the host, the number in the pid file may be the one of
 # another process.
@@ -20,6 +24,13 @@ set -euo pipefail
 GATE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=common.sh
 source "${GATE_DIR}/common.sh"
+
+PROGRAM="${NAYLAMP_GATE_PROGRAM:-naylampd}"
+case "${PROGRAM}" in
+	*[!a-z-]*) echo "gate: NAYLAMP_GATE_PROGRAM is '${PROGRAM}', and only small letters and hyphens are taken" >&2; exit 2 ;;
+	naylampd*) ;;
+	*) echo "gate: NAYLAMP_GATE_PROGRAM is '${PROGRAM}', and it has to begin with naylampd" >&2; exit 2 ;;
+esac
 
 launch_node() {
 	local n="$1" peers="" j listen client extra
@@ -49,7 +60,7 @@ launch_node() {
 	#
 	# A node that runs keeps its port, so a second one would end at once. Its
 	# number would be in the pid file by then, and nothing could stop the first.
-	run_on "$n" "cd naylamp || exit 1; pid=\$(cat naylampd.pid 2>/dev/null); case \"\$(readlink \"/proc/\${pid}/exe\")\" in */naylampd*) echo \"gate: node ${n} is already running (pid \${pid}), so it is not started again\" >&2; exit 1 ;; esac; NAYLAMP_TLS_CERT=certs/node-${n}.pem NAYLAMP_TLS_KEY=certs/node-${n}-key.pem NAYLAMP_TLS_CA=certs/ca.pem nohup ./bin/naylampd node -id ${n} -listen ${listen} -peers ${peers} -client ${client} -dir data -tick 10ms${extra} >> logs/node.log 2>&1 < /dev/null & echo \$! > naylampd.pid; sleep 1; echo node ${n} pid \$(cat naylampd.pid)"
+	run_on "$n" "cd naylamp || exit 1; pid=\$(cat naylampd.pid 2>/dev/null); case \"\$(readlink \"/proc/\${pid}/exe\")\" in */naylampd*) echo \"gate: node ${n} is already running (pid \${pid}), so it is not started again\" >&2; exit 1 ;; esac; NAYLAMP_TLS_CERT=certs/node-${n}.pem NAYLAMP_TLS_KEY=certs/node-${n}-key.pem NAYLAMP_TLS_CA=certs/ca.pem nohup ./bin/${PROGRAM} node -id ${n} -listen ${listen} -peers ${peers} -client ${client} -dir data -tick 10ms${extra} >> logs/node.log 2>&1 < /dev/null & echo \$! > naylampd.pid; sleep 1; echo node ${n} pid \$(cat naylampd.pid)"
 }
 
 stop_node() {

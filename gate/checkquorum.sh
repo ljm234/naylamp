@@ -3,25 +3,25 @@
 # majority steps down. It cuts the leader off from its two peers with
 # `partition.sh apply` and reads what happens from the role log of each node.
 #
-#   red    with a binary from before the quorum check (commit d19bb19), the
-#          leader that is cut off stays leader: its last role line is still
-#          role=leader and no new one appears (CQ.red)
-#   green  with a binary that has the check (commit 8f01feb), the old leader
-#          goes to role=follower leader=0 within the bound (CQ.demote), the
-#          majority elects another one while the partition is still there
-#          (CQ.elect), and after the heal the old leader comes back as a
-#          follower of the new one (CQ.rejoin). With no partition the leader
+#   green  the old leader goes to role=follower leader=0 within the bound
+#          (CQ.demote), the majority elects another one while the partition is
+#          still there (CQ.elect), and after the heal the old leader comes back
+#          as a follower of the new one (CQ.rejoin). With no partition the leader
 #          does not step down (CQ.negative)
+#   red    the same cut over nodes that were built without the check. The leader
+#          that is cut off stays leader: its last role line is still role=leader
+#          and no new one appears (CQ.red). So it is the check that makes it step
+#          down in green, and nothing else
+#   all    green and then red
 #
-# Usage: checkquorum.sh <red|green>
+# Usage: checkquorum.sh <all|green|red>
 #
-# The operator deploys the older binary and runs red, then deploys the newer one
-# and runs green. This script builds and deploys nothing. It needs a cluster
-# that cluster.sh has started and that has a leader.
+# It needs a cluster that cluster.sh has started and that has a leader. red starts
+# it again with a program made for it (see mutant.sh), and at the end, on every
+# path, with the real one.
 #
 # No verdict reads a term. The log shows one only on a change of role or leader,
-# and the two binaries named above do not print it at all. What is needed comes
-# from the changes:
+# and what is needed comes from the changes:
 #
 #   same term    the leader that is cut off goes to role=follower leader=0. It
 #                hears neither peer, so it cannot have heard of a higher term,
@@ -41,6 +41,8 @@ set -euo pipefail
 GATE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=common.sh
 source "${GATE_DIR}/common.sh"
+# shellcheck source=mutant.sh
+source "${GATE_DIR}/mutant.sh"
 
 # BOUND_MS is the time the step-down is expected to take, from the tick and the
 # election window. The waits below are far above it.
@@ -142,6 +144,7 @@ cleanup() {
 	trap '' INT TERM   # a second signal would leave the hosts half cleaned
 	set +e
 	teardown
+	end_mutant
 	if ! emit_final_verdict; then
 		[ "${rc}" -eq 0 ] && rc=1
 	fi
@@ -329,8 +332,7 @@ LEADER=""
 BASE_COUNT=0
 
 # precondition (F0) requires a converged cluster of three with one leader, and
-# records the leader and its count of role lines. The header says why it
-# records no term.
+# records the leader and its count of role lines.
 precondition() {
 	note "F0 precondition: cluster of three healthy, one leader elected, baseline captured"
 	local n
@@ -366,18 +368,17 @@ precondition() {
 	[ -n "${LEADER}" ] || stop "F0: no leader found after convergence"
 	BASE_COUNT="$(role_line_count "${LEADER}")" || stop "F0: the role-line count on the leader could not be read; the baseline cannot be taken"
 	note "F0: leader is node ${LEADER}; baseline role-line count on the leader is ${BASE_COUNT}"
-	note "F0: a daemon older than dca7e2b writes no term in its role lines, so whether the term stays or grows is read from the changes of role"
 }
 
-# f1_red (old binary): isolates the leader, waits, and requires it to be leader
-# still; then heals and notes whether the cluster converged again.
+# f1_red (without the check): isolates the leader, waits, and requires it to be
+# leader still; then heals and notes whether the cluster converged again.
 f1_red() {
 	local L="${LEADER}"
-	note "F1 red: isolating leader node ${L} from its two peers with the OLD binary (pre-quorum-check d19bb19)"
+	note "F1 red: isolating leader node ${L} from its two peers, over nodes without the quorum check"
 	"${GATE_DIR}/partition.sh" apply "${L}"
 	partition_installed "${L}" || stop "F1: the isolation rules are not installed on node ${L}"
 	note "F1: isolation confirmed on node ${L}"
-	assert_stays_leader "${L}" "${SETTLE_S}" CQ.red "node ${L} is still role=leader with no new role transition after ${SETTLE_S}s of isolation; without the quorum check the isolated leader holds its term as a mute leader, the phenomenon the fix removes"
+	assert_stays_leader "${L}" "${SETTLE_S}" CQ.red "node ${L} is still role=leader with no new role transition after ${SETTLE_S}s of isolation, because nothing but the quorum check makes a leader that is cut off step down"
 	note "F1: healing node ${L}"
 	"${GATE_DIR}/partition.sh" heal "${L}"
 	# There are three answers, and each gives a note of its own. None is a
@@ -404,11 +405,11 @@ f1_red() {
 	fi
 }
 
-# f3_green (new binary): isolate the leader and read the three green signatures off
-# the logs with the partition still live for (a) and (b), then heal for (c).
+# f3_green isolates the leader and reads the three green signatures off the logs,
+# (a) and (b) with the partition still live, and (c) after the heal.
 f3_green() {
-	local L="${LEADER}" newl="" newleader="" t0 now
-	note "F3 green: isolating leader node ${L} from its two peers with the NEW binary (quorum check on)"
+	local L="${LEADER}" newleader="" n t0 now
+	note "F3 green: isolating leader node ${L} from its two peers"
 	"${GATE_DIR}/partition.sh" apply "${L}"
 	partition_installed "${L}" || stop "F3: the isolation rules are not installed on node ${L}"
 	note "F3: isolation confirmed on node ${L}"
@@ -425,10 +426,14 @@ f3_green() {
 	end_check CQ.demote
 
 	# (b) CQ.elect: the majority elects a new leader with the partition still live.
+	# Only the other two are asked. The one that is cut off could still say that it
+	# leads, and that would hide the new one.
 	t0=$(date +%s)
 	while :; do
-		newl="$(find_leader || true)"
-		[ -n "${newl}" ] && [ "${newl}" != "${L}" ] && { newleader="${newl}"; break; }
+		for n in "${NODE_IDS[@]}"; do
+			[ "$n" = "${L}" ] && continue
+			if [ "$(role_of "$n")" = leader ]; then newleader="$n"; break 2; fi
+		done
 		now=$(date +%s); [ $(( now - t0 )) -ge "${ELECT_TIMEOUT_S}" ] && break
 		sleep "${POLL_S}"
 	done
@@ -437,7 +442,7 @@ f3_green() {
 		pass "CQ.elect: the majority elected node ${newleader} while node ${L} was still cut off. A new leader wins at a higher term, so its term is above the one of the old leader"
 		note "CQ.elect evidence, last role line on node ${newleader}: $(leader_role "${newleader}")"
 	else
-		fail "CQ.elect: no new leader distinct from ${L} appeared on the majority side within ${ELECT_TIMEOUT_S}s with the partition live (found '${newl}')"
+		fail "CQ.elect: neither of the other two took office within ${ELECT_TIMEOUT_S}s with the partition live"
 	fi
 	end_check CQ.elect
 
@@ -463,8 +468,7 @@ f3_green() {
 	end_check CQ.rejoin
 }
 
-# f4_negative (new binary, healthy cluster): with no partition the leader must
-# not step down.
+# f4_negative: with no partition the leader must not step down.
 f4_negative() {
 	local hl
 	note "F4 negative control: healthy cluster, no partition; the leader must not degrade"
@@ -475,27 +479,36 @@ f4_negative() {
 
 cmd="${1:-}"
 case "$cmd" in
-	red)
-		EXPECTED="CQ.red"
-		say_run "checkquorum.sh red"
-		teardown
-		precondition
-		f1_red
-		COMPLETED=1
+	all)
+		EXPECTED="CQ.demote CQ.elect CQ.rejoin CQ.negative CQ.red"
 		;;
 	green)
 		EXPECTED="CQ.demote CQ.elect CQ.rejoin CQ.negative"
-		say_run "checkquorum.sh green"
-		teardown
-		precondition
-		f3_green
-		f4_negative
-		COMPLETED=1
+		;;
+	red)
+		EXPECTED="CQ.red"
 		;;
 	*)
-		echo "usage: checkquorum.sh <red|green>" >&2
-		echo "  red    run against the OLD binary (d19bb19): isolated leader stays a mute leader (CQ.red)" >&2
-		echo "  green  run against the NEW binary (8f01feb): self-degrade, majority elects, rejoin, negative control" >&2
+		echo "usage: checkquorum.sh <all|green|red>" >&2
+		echo "  green  the leader that is cut off steps down, the others elect another, and it comes back as a follower" >&2
+		echo "  red    the same cut over nodes built without the quorum check: the leader stays" >&2
+		echo "  all    green and then red" >&2
 		exit 2
 		;;
 esac
+
+say_run "checkquorum.sh ${cmd}"
+teardown
+if [ "${cmd}" != red ]; then
+	precondition
+	f3_green
+	f4_negative
+fi
+if [ "${cmd}" != green ]; then
+	note "F1: starting the cluster with a naylampd that is built without the quorum check"
+	start_mutant naylampd-no-quorum-check naylamp/node.go 'raftOpts.CheckQuorum = true' 'raftOpts.CheckQuorum = false' \
+		|| stop "F1: the nodes without the quorum check did not start"
+	precondition
+	f1_red
+fi
+COMPLETED=1

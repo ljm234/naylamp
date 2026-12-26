@@ -668,7 +668,7 @@ row "H5" "1" "${got}" "f1_red: with a 1 from find_leader it says that no node re
 # call it with no time to wait, so they go through its loop once.
 # cluster_converged is replaced here, because the row is about the loop and
 # not about the reading.
-h_bucle() { # $1 the value of the first turn, $2 the one of the others
+h_bucle() { # $1 the value of the first turn, $2 the one of the others, $3 the step of the clock
 	(
 		set +e
 		POLL_S=0
@@ -678,9 +678,12 @@ h_bucle() { # $1 the value of the first turn, $2 the one of the others
 		# after the 201st read in whatever second the arm runs. On the real clock
 		# it runs out at the first change of second, which can come right after
 		# the first read, and H6 then answers 2. A file carries the count, because
-		# each $(date +%s) runs in a subshell of its own.
+		# each $(date +%s) runs in a subshell of its own. With a step of 2 the
+		# clock never shows the second in which the budget runs out, only the one
+		# after it, as a slow ssh can make it.
+		h_step="${3:-1}"
 		echo 0 > "${RED}/state/h-clock"
-		date() { [ "$*" = "+%s" ] || return 1; local n; n="$(cat "${RED}/state/h-clock")"; echo "$((n + 1))" > "${RED}/state/h-clock"; if [ "${n}" -le 200 ]; then echo 100; else echo "$((n - 100))"; fi; }
+		date() { [ "$*" = "+%s" ] || return 1; local n; n="$(cat "${RED}/state/h-clock")"; echo "$((n + 1))" > "${RED}/state/h-clock"; if [ "${n}" -le 200 ]; then echo 100; else echo "$((100 + (n - 200) * h_step))"; fi; }
 		# The cluster_converged of this row ends the row after 1000 reads, about
 		# five times the 201 a sound loop makes, with an answer that begins with
 		# rc= and says why. A loop whose budget never runs out then fails the
@@ -703,6 +706,8 @@ got="$(h_bucle 2 1 | tail -1)"
 row "H6" "rc=1" "${got}" "wait_converged: the answer comes from its last look, and not from one before it"
 got="$(h_bucle 2 2 | tail -1)"
 row "H7" "rc=2" "${got}" "wait_converged: when time runs out and its last look could not read a host: 2"
+got="$(h_bucle 1 1 2 | tail -1)"
+row "H10" "rc=1" "${got}" "wait_converged: it also ends when the clock jumps over the second in which time runs out"
 
 # H8 and H9: the two branches of the precondition of F0.
 p_src="$(awk '/^precondition\(\) \{/{f=1} f{print} f&&/^\}$/{exit}' "${GATE_DIR}/checkquorum.sh")"
