@@ -138,7 +138,7 @@ for the key.
 | `order-guard-test.sh` | that two tests of the engine fail when the steps of a write change places | yes |
 | `p2-guard-test.sh` | whole rehearsals of `p2.sh`, each with one mistake | yes |
 | `sello-mutantes-p2.sh` | `p2-iron-test.sh`, against one mistake at a time in `p2.sh` | no, it finds each mistake by its text, so a good change of that line would make it fail |
-| `redrow-guard-test.sh` | that `p1.sh` tells an output that was cut short from a whole one | no, it reads the output of two iron runs |
+| `redrow-guard-test.sh` | that `p1.sh` tells an output that was cut short from a whole one | yes |
 
 ## When something fails
 

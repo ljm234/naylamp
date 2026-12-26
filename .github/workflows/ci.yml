@@ -86,9 +86,6 @@ jobs:
       # each part of the recipe. It works on a copy of the Makefile in a
       # temporary folder. The rows that start two benches at once wait on
       # purpose, so the step takes some seconds.
-      #
-      # gate/redrow-guard-test.sh is not run here. It reads the saved outputs of
-      # two runs on real machines, and those are not in the repository.
       - name: Shell guard
         if: ${{ !cancelled() }}
         run: ./gate/clean-guard-test.sh
@@ -121,6 +118,11 @@ jobs:
       - name: Seal completion guard
         if: ${{ !cancelled() }}
         run: ./gate/sello-test.sh
+      # Tests that gate/p1.sh tells an output that was cut short from a whole
+      # one, and concludes nothing from it. The outputs are written in the test.
+      - name: Cut output guard
+        if: ${{ !cancelled() }}
+        run: ./gate/redrow-guard-test.sh
       # Tests the functions of gate/p2.sh that only a run on the hosts uses, one
       # by one, and reaches no host. It writes under gate/out, always removes the
       # artifact it makes, and removes its working folder when every row is
