@@ -157,10 +157,7 @@ func (idx *Index) Search(query []float32, k int) []vector.Neighbor {
 		}
 	}
 
-	ef := idx.params.EfSearch
-	if k > ef {
-		ef = k
-	}
+	ef := max(k, idx.params.EfSearch)
 	found := idx.searchLayer(query, queryNorm, entry, ef, 0)
 
 	if k < len(found) {

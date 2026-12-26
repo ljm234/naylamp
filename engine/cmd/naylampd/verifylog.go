@@ -9,7 +9,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -338,7 +338,7 @@ func sortedIDs(m map[uint64]bool) []uint64 {
 	for id := range m {
 		out = append(out, id)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	slices.Sort(out)
 	return out
 }
 
@@ -355,7 +355,7 @@ func configFromFlags(self cluster.NodeID, peers string) (cluster.Config, error) 
 	for _, p := range peerList {
 		ids = append(ids, p.id)
 	}
-	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	slices.Sort(ids)
 	members := make([]cluster.NodeAddr, len(ids))
 	for i, mid := range ids {
 		members[i] = cluster.NodeAddr{ID: mid}
@@ -481,7 +481,7 @@ func sortedDiff(a, b map[uint64]bool) []uint64 {
 			out = append(out, k)
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	slices.Sort(out)
 	return out
 }
 
@@ -491,6 +491,6 @@ func sortedKeys(m map[uint64][]float32) []uint64 {
 	for k := range m {
 		out = append(out, k)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	slices.Sort(out)
 	return out
 }

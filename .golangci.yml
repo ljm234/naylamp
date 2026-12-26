@@ -14,6 +14,17 @@ linters:
     - unused
     - misspell
     - unconvert
+    # Code that a newer Go says in a shorter way.
+    - modernize
+    - intrange
+    - copyloopvar
+    - usetesting
+    # An error that is compared or wrapped so that errors.Is misses it.
+    - errorlint
+    # A //nolint that silences nothing.
+    - nolintlint
+    - predeclared
+    - wastedassign
 
 formatters:
   enable:

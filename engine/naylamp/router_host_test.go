@@ -96,9 +96,7 @@ func TestRouterHost_ClusterOverRealTCP(t *testing.T) {
 	defer haltTickers()
 	for _, id := range ids {
 		h := hosts[id]
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			ticker := time.NewTicker(5 * time.Millisecond)
 			defer ticker.Stop()
 			for {
@@ -112,7 +110,7 @@ func TestRouterHost_ClusterOverRealTCP(t *testing.T) {
 					}
 				}
 			}
-		}()
+		})
 	}
 
 	// (d) Deadline-bounded polling, never blind sleeps. Every turn checks the
@@ -201,9 +199,7 @@ func TestRouterHost_ClusterOverRealTCP(t *testing.T) {
 	// The router needs a clock too. The first member that it asks may not have
 	// heard of the leader yet, and without one it would ask nine times at once
 	// and give up. An error stays in rh.Err, which checkHealth reads.
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		ticker := time.NewTicker(5 * time.Millisecond)
 		defer ticker.Stop()
 		for now := cluster.Tick(1); ; now++ {
@@ -216,7 +212,7 @@ func TestRouterHost_ClusterOverRealTCP(t *testing.T) {
 				}
 			}
 		}
-	}()
+	})
 
 	// (f) A write through the router. Its first target is a follower, so this
 	// one path already proves the NotLeader redirect over real TCP.

@@ -27,20 +27,20 @@ func buildAndReupsert(t *testing.T, n, dim int, seed uint64) (*vector.Store, *In
 		return v.Data, true
 	}, seed)
 
-	for i := 0; i < n; i++ {
+	for i := range n {
 		data := make([]float32, dim)
 		for j := range data {
 			data[j] = float32(rng.NormFloat64())
 		}
-		if err := store.Insert(vector.Vector{ID: uint64(i + 1), Data: data}); err != nil { //nolint:gosec // i is a small loop bound
+		if err := store.Insert(vector.Vector{ID: uint64(i + 1), Data: data}); err != nil {
 			t.Fatalf("store insert: %v", err)
 		}
-		if err := idx.Insert(uint64(i + 1)); err != nil { //nolint:gosec // i is a small loop bound
+		if err := idx.Insert(uint64(i + 1)); err != nil {
 			t.Fatalf("index insert: %v", err)
 		}
 	}
-	for i := 0; i < n; i++ {
-		if err := idx.Insert(uint64(i + 1)); err != nil { //nolint:gosec // i is a small loop bound
+	for i := range n {
+		if err := idx.Insert(uint64(i + 1)); err != nil {
 			t.Fatalf("re-upsert: %v", err)
 		}
 	}
@@ -130,8 +130,8 @@ func TestHNSW_ReupsertKeepsGraphNavigable(t *testing.T) {
 	// And the property itself: every live id comes back as its own nearest
 	// neighbor. See the declared blind spot above for what this does and does not
 	// catch at this size.
-	for i := 0; i < n; i++ {
-		want := uint64(i + 1) //nolint:gosec // i is a small loop bound
+	for i := range n {
+		want := uint64(i + 1)
 		v, err := store.Get(want)
 		if err != nil {
 			t.Fatalf("store lost id %d: %v", want, err)

@@ -7,7 +7,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"os/signal"
-	"sort"
+	"slices"
 	"sync"
 	"syscall"
 	"time"
@@ -81,7 +81,7 @@ func runNode(args []string) {
 	for _, p := range peerList {
 		memberIDs = append(memberIDs, p.id)
 	}
-	sort.Slice(memberIDs, func(i, j int) bool { return memberIDs[i] < memberIDs[j] })
+	slices.Sort(memberIDs)
 	members := make([]cluster.NodeAddr, len(memberIDs))
 	for i, mid := range memberIDs {
 		members[i] = cluster.NodeAddr{ID: mid}

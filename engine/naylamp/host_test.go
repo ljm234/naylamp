@@ -51,7 +51,7 @@ func tickHosts(t *testing.T, hosts map[cluster.NodeID]*Host, ids []cluster.NodeI
 // then the fabric: one deterministic schedule.
 func driveHosts(t *testing.T, net *cluster.SimNet, hosts map[cluster.NodeID]*Host, ids []cluster.NodeID, rounds int) {
 	t.Helper()
-	for i := 0; i < rounds; i++ {
+	for range rounds {
 		tickHosts(t, hosts, ids)
 		net.Tick()
 	}
@@ -70,7 +70,7 @@ func hostLeaderOf(hosts map[cluster.NodeID]*Host, ids []cluster.NodeID) cluster.
 // driveHostsUntilLeader drives until a host takes office.
 func driveHostsUntilLeader(t *testing.T, net *cluster.SimNet, hosts map[cluster.NodeID]*Host, ids []cluster.NodeID, budget int) cluster.NodeID {
 	t.Helper()
-	for i := 0; i < budget; i++ {
+	for range budget {
 		if lead := hostLeaderOf(hosts, ids); lead != cluster.None {
 			return lead
 		}
@@ -110,7 +110,7 @@ func hostsConverged(hosts map[cluster.NodeID]*Host, ids []cluster.NodeID) bool {
 // spent.
 func driveHostsUntilConverged(t *testing.T, net *cluster.SimNet, hosts map[cluster.NodeID]*Host, ids []cluster.NodeID, budget int) bool {
 	t.Helper()
-	for i := 0; i < budget; i++ {
+	for range budget {
 		tickHosts(t, hosts, ids)
 		net.Tick()
 		if hostsConverged(hosts, ids) {
@@ -270,10 +270,10 @@ func TestHost_NodeErrorPoisonsLoudly(t *testing.T) {
 		t.Fatalf("garbage frame did not poison the host")
 	}
 	// Every later call returns the same sticky error without touching the Node.
-	if _, uerr := host.Upsert(1, []float32{1, 0, 0}); uerr != poisoned {
+	if _, uerr := host.Upsert(1, []float32{1, 0, 0}); !errors.Is(uerr, poisoned) {
 		t.Fatalf("poisoned Upsert returned %v, want the sticky %v", uerr, poisoned)
 	}
-	if terr := host.Tick(); terr != poisoned {
+	if terr := host.Tick(); !errors.Is(terr, poisoned) {
 		t.Fatalf("poisoned Tick returned %v, want the sticky %v", terr, poisoned)
 	}
 
@@ -283,7 +283,7 @@ func TestHost_NodeErrorPoisonsLoudly(t *testing.T) {
 		t.Fatalf("close: %v", cerr)
 	}
 	captured(2, []byte("late frame after close"))
-	if host.Err() != poisoned {
+	if !errors.Is(host.Err(), poisoned) {
 		t.Fatalf("close replaced the sticky poison: %v", host.Err())
 	}
 }

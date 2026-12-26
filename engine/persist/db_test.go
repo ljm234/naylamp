@@ -13,7 +13,7 @@ import (
 func insertRandom(t *testing.T, db *DB, n, dim int, seed uint64) {
 	t.Helper()
 	rng := rand.New(rand.NewPCG(seed, 0)) //nolint:gosec // deterministic RNG for reproducible test data, not security
-	for i := 0; i < n; i++ {
+	for i := range n {
 		data := make([]float32, dim)
 		for j := range data {
 			data[j] = float32(rng.NormFloat64())
@@ -252,7 +252,7 @@ func TestDB_Idempotent(t *testing.T) {
 		if first.ReplayedRecords != replayed {
 			t.Fatalf("checkpoint %v: %d records were replayed, want %d", checkpoint, first.ReplayedRecords, replayed)
 		}
-		for again := 0; again < 3; again++ {
+		for again := range 3 {
 			// Opening the database, and not only reading it, must change nothing.
 			db, err := Open(dir, vector.CosineDistance, FsyncAlways, seed)
 			if err != nil {

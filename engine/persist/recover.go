@@ -94,7 +94,7 @@ func Recover(dir string, metric vector.MetricFunc, seed uint64) (*RecoveredState
 		if rec.LSN <= watermark {
 			continue
 		}
-		if want := watermark + uint64(replayed) + 1; rec.LSN != want { //nolint:gosec // replayed counts up from zero
+		if want := watermark + uint64(replayed) + 1; rec.LSN != want {
 			return nil, fmt.Errorf("%w: lsn %d is missing, the log goes on at %d", ErrCorruptWAL, want, rec.LSN)
 		}
 		if aerr := applyRecord(store, idx, rec); aerr != nil {

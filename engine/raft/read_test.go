@@ -142,7 +142,7 @@ func TestRead_IsOfferedUntilConfirmed(t *testing.T) {
 		t.Fatalf("request read: %v", err)
 	}
 	beats := 0
-	for i := 0; i < 4*r.opts.HeartbeatTicks; i++ {
+	for range 4 * r.opts.HeartbeatTicks {
 		for _, ctx := range readContexts(r.Tick(), 2) {
 			beats++
 			if ctx != seq {
@@ -159,7 +159,7 @@ func TestRead_IsOfferedUntilConfirmed(t *testing.T) {
 	if rd = r.Step(answer); len(rd.ReadStates) != 1 || rd.ReadStates[0].Ctx != seq {
 		t.Fatalf("the answer confirmed %+v, want the read %d", rd.ReadStates, seq)
 	}
-	for i := 0; i < 2*r.opts.HeartbeatTicks; i++ {
+	for range 2 * r.opts.HeartbeatTicks {
 		for _, ctx := range readContexts(r.Tick(), 2) {
 			if ctx != 0 {
 				t.Fatalf("a heartbeat still carries the context %d", ctx)
@@ -175,7 +175,7 @@ func TestRead_AnAnswerConfirmsTheReadsBefore(t *testing.T) {
 	r := makeReadLeader(t, 66)
 	r.Step(accepted(r, r.LastIndex()))
 	var want []ReadState
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		seq, rd, err := r.RequestRead()
 		if err != nil {
 			t.Fatalf("request read %d: %v", i, err)

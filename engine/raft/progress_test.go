@@ -3,6 +3,7 @@ package raft
 import (
 	"bytes"
 	"fmt"
+	"maps"
 	"testing"
 
 	"naylamp/engine/cluster"
@@ -18,10 +19,8 @@ func TestReplicate_WritesFasterThanTheAnswers(t *testing.T) {
 	h.quiesce(400)
 	sent, msgs := h.entriesSent, h.fab.Stats().Sent
 	stored := map[cluster.NodeID]int{}
-	for id, n := range h.entriesStored {
-		stored[id] = n
-	}
-	for i := 0; i < writes; i++ {
+	maps.Copy(stored, h.entriesStored)
+	for i := range writes {
 		if !h.propose(fmt.Appendf(nil, "w%d", i)) {
 			t.Fatalf("write %d was refused", i)
 		}
@@ -194,7 +193,7 @@ func TestReplicate_ARefusalIsRepairedOnce(t *testing.T) {
 	// An old answer says nothing about the position of the probe, so what is
 	// sent until its own answer comes carries no entries either.
 	leader.Step(accepted(leader, 0))
-	for i := 0; i < 4*leader.opts.HeartbeatTicks; i++ {
+	for range 4 * leader.opts.HeartbeatTicks {
 		if out := dataTo(leader.Tick(), 2); len(out) != 0 {
 			t.Fatalf("entries left for a position that was not accepted: %+v", out)
 		}
@@ -251,9 +250,9 @@ func TestReplicate_WritesDuringASnapshot(t *testing.T) {
 			onTheWay = append(onTheWay, m)
 		}
 	}
-	for round := 0; round < 60; round++ {
+	for round := range 60 {
 		take(leader.Tick())
-		for i := 0; i < 3; i++ {
+		for range 3 {
 			_, rd, perr := leader.Propose([]byte("w"))
 			if perr != nil {
 				t.Fatalf("propose: %v", perr)
@@ -292,14 +291,14 @@ func TestReplicate_TheWaitFollowsTheAnswers(t *testing.T) {
 			t.Fatalf("propose: %v", err)
 		}
 		n := len(dataTo(rd, 2))
-		for i := 0; i < ticks; i++ {
+		for range ticks {
 			n += len(dataTo(leader.Tick(), 2))
 		}
 		leader.Step(accepted(leader, leader.LastIndex()))
 		return n
 	}
 	var slow []int
-	for i := 0; i < 5; i++ {
+	for range 5 {
 		slow = append(slow, copies(6))
 	}
 	if want := []int{2, 1, 1, 1, 1}; fmt.Sprint(slow) != fmt.Sprint(want) {
@@ -318,7 +317,7 @@ func TestReplicate_HeartbeatsGoOutWhileWriting(t *testing.T) {
 	leader := makeReadLeader(t, 79)
 	const ticks = 20
 	got := 0
-	for i := 0; i < ticks; i++ {
+	for range ticks {
 		if _, _, err := leader.Propose([]byte("w")); err != nil {
 			t.Fatalf("propose: %v", err)
 		}

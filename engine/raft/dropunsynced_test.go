@@ -180,10 +180,10 @@ func appendBatches(s *Storage, seed uint64, onAck func()) []Entry {
 	var acked []Entry
 	index, term := uint64(1), uint64(7)
 	batches := 8 + rng.IntN(12)
-	for b := 0; b < batches; b++ {
+	for range batches {
 		n := 1 + rng.IntN(4)
 		batch := make([]Entry, 0, n)
-		for i := 0; i < n; i++ {
+		for range n {
 			batch = append(batch, Entry{
 				Index: index,
 				Term:  term,

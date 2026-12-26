@@ -150,7 +150,7 @@ func DecodeMsgEnvelope(env cluster.Envelope) (Message, error) {
 	if n > 0 {
 		m.Entries = make([]Entry, 0, n)
 	}
-	for i := uint32(0); i < n; i++ {
+	for range n {
 		if len(b)-off < entryFixedSize {
 			return Message{}, ErrMalformedMessage
 		}

@@ -275,7 +275,7 @@ func applyOps(t *testing.T, db *DB, oracle *crashOracle, rng *rand.Rand, dim int
 	t.Helper()
 	ops := 20 + rng.IntN(60)
 	acked, nextID := 0, uint64(1)
-	for i := 0; i < ops; i++ {
+	for range ops {
 		if len(oracle.live) > 0 && rng.IntN(4) == 0 {
 			victim := pickLiveID(rng, oracle)
 			if err := db.Delete(victim); err != nil {

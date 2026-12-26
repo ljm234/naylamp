@@ -46,7 +46,7 @@ func DecodeIndex(r io.Reader) (hnsw.IndexSnapshot, error) {
 	}
 
 	snap.Nodes = make([]hnsw.NodeSnapshot, 0, numNodes)
-	for i := uint64(0); i < numNodes; i++ {
+	for i := range numNodes {
 		typ, payload, err := readBlock(r)
 		if err != nil {
 			return snap, fmt.Errorf("persist: read node %d: %w", i, err)

@@ -52,7 +52,7 @@ func measureRecall(t *testing.T, store *vector.Store, idx *Index, dim, k, nQuery
 	t.Helper()
 	qRng := rand.New(rand.NewPCG(querySeed, 0)) //nolint:gosec // deterministic RNG for test data
 	var totalHits int
-	for q := 0; q < nQuery; q++ {
+	for range nQuery {
 		query := make([]float32, dim)
 		for j := range query {
 			query[j] = float32(qRng.NormFloat64())

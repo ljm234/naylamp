@@ -125,7 +125,7 @@ func (d *staleReadNet) deliver(seed [][]byte, budget int) {
 // times. It is the scenario's only clock: no wall time anywhere.
 func (d *staleReadNet) advance(rounds int) {
 	d.t.Helper()
-	for r := 0; r < rounds; r++ {
+	for range rounds {
 		var msgs [][]byte
 		for _, id := range d.ids {
 			out, err := d.nodes[id].Tick()

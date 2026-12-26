@@ -30,8 +30,8 @@ func runSeededHistory(t *testing.T, seed uint64) []string {
 	}
 
 	payload := byte(0)
-	for round := 0; round < 10; round++ {
-		for i := 0; i < 6; i++ {
+	for range 10 {
+		for i := range 6 {
 			from := NodeID(i%3) + 1
 			to := NodeID((i+1)%3) + 1
 			if err := eps[from].Send(to, []byte{payload}); err != nil {
@@ -225,7 +225,7 @@ func TestSimNet_FreezeOffIsInert(t *testing.T) {
 	if err != nil {
 		t.Fatalf("endpoint 1: %v", err)
 	}
-	for i := 0; i < 5; i++ {
+	for i := range 5 {
 		if serr := ep1.Send(2, []byte{byte(i)}); serr != nil {
 			t.Fatalf("send %d: %v", i, serr)
 		}
@@ -302,7 +302,7 @@ func awaitRecv(t *testing.T, name string, ch chan recvMsg, pump func()) recvMsg 
 			t.Fatalf("%s: timeout waiting for delivery", name)
 		}
 	}
-	for i := 0; i < 200; i++ {
+	for range 200 {
 		select {
 		case m := <-ch:
 			return m
@@ -342,13 +342,13 @@ func runTransportContract(t *testing.T, name string, ep1, ep2 Transport, ch1, ch
 
 	// Several messages all arrive on a fault-free link; order is not part of
 	// the contract, so assert the set.
-	for i := 0; i < 5; i++ {
+	for i := range 5 {
 		if err := ep1.Send(2, []byte{byte(i)}); err != nil {
 			t.Fatalf("%s: burst send %d: %v", name, i, err)
 		}
 	}
 	seen := make(map[byte]bool)
-	for i := 0; i < 5; i++ {
+	for range 5 {
 		m = awaitRecv(t, name, ch2, pump)
 		seen[m.data[0]] = true
 	}

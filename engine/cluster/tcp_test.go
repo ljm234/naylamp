@@ -519,7 +519,7 @@ func TestTCP_SimultaneousDialConverges(t *testing.T) {
 	// would block for the full default socket timeout, so this 5s bound fails
 	// fast. On success the frames arrive in milliseconds.
 	deadline := time.After(5 * time.Second)
-	for i := 0; i < 2; i++ {
+	for range 2 {
 		select {
 		case from := <-got1:
 			if from != 2 {
@@ -643,7 +643,7 @@ func TestTCPSendBoundedWhenPeerStopsDraining(t *testing.T) {
 	payload := make([]byte, 512<<10)
 	const bound = 500 * time.Millisecond
 	var worst time.Duration
-	for i := 0; i < 64; i++ {
+	for i := range 64 {
 		start := time.Now()
 		_ = sender.Send(2, payload) // result ignored on purpose: the contract is the caller's latency, not delivery
 		elapsed := time.Since(start)

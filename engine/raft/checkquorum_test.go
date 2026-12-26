@@ -51,7 +51,7 @@ func stallLeaderOneWindow(t *testing.T, h *harness, leadID cluster.NodeID) {
 	// start of a fresh window so the block starves exactly one evaluation.
 	h.runTicks(3 * et)
 	aligned := false
-	for i := 0; i < 2*et; i++ {
+	for range 2 * et {
 		if h.nodes[leadID].checkElapsed == 0 {
 			aligned = true
 			break
@@ -66,7 +66,7 @@ func stallLeaderOneWindow(t *testing.T, h *harness, leadID cluster.NodeID) {
 			h.fab.Partition(id, leadID) // drop acks TO the leader; its heartbeats still flow out
 		}
 	}
-	for i := 0; i < et; i++ {
+	for range et {
 		h.tick()
 	}
 	h.fab.HealAll()
@@ -123,7 +123,7 @@ func TestRaft_CheckQuorum_IsolatedLeaderDemotes(t *testing.T) {
 	isolateLeader(h, leadID)
 
 	var demoteAt, recoverAt int
-	for i := 0; i < 60*et; i++ {
+	for range 60 * et {
 		h.tick()
 		if demoteAt == 0 && h.nodes[leadID].Role() != RoleLeader {
 			demoteAt = h.ticks
@@ -177,7 +177,7 @@ func TestRaft_CheckQuorum_HealthyLeaderHolds(t *testing.T) {
 				leadID := lead.ID()
 				leadTerm := lead.Term()
 				et := lead.opts.ElectionTicks
-				for i := 0; i < 40*et; i++ {
+				for range 40 * et {
 					h.tick()
 					n := h.nodes[leadID]
 					if n.Role() != RoleLeader || n.Term() != leadTerm {
@@ -216,7 +216,7 @@ func TestRaft_CheckQuorum_MinorityLossNoDemotion(t *testing.T) {
 			h.fab.Partition(id, iso)
 		}
 	}
-	for i := 0; i < 40*et; i++ {
+	for range 40 * et {
 		h.tick()
 		if h.nodes[leadID].Role() != RoleLeader || h.nodes[leadID].Term() != termBefore {
 			t.Fatalf("leader demoted while only a minority (%d) was isolated: role=%v term=%d, want leader at %d",
@@ -248,7 +248,7 @@ func TestRaft_CheckQuorum_FreshLeaderGrace(t *testing.T) {
 	isolateLeader(h, leadID)
 
 	survived := 0
-	for i := 0; i < 60*et; i++ {
+	for range 60 * et {
 		if h.nodes[leadID].Role() != RoleLeader {
 			break
 		}
@@ -278,7 +278,7 @@ func TestRaft_CheckQuorum_AntiFlapping(t *testing.T) {
 	lead := h.waitLeader(300)
 	leadID := lead.ID()
 	termBefore := lead.Term()
-	for round := 0; round < 5; round++ {
+	for round := range 5 {
 		stallLeaderOneWindow(t, h, leadID)
 		if h.nodes[leadID].Role() != RoleLeader || h.nodes[leadID].Term() != termBefore {
 			t.Fatalf("round %d: leader flapped under a repeated transient stall: role=%v term=%d, want leader at %d",
@@ -310,7 +310,7 @@ func TestRaft_CheckQuorum_HysteresisSuppressesTransientFalsePositive(t *testing.
 		case n.Role() != RoleLeader && n.Term() == termBefore:
 			falseStepDown = true
 			demoteAt := h.ticks
-			for i := 0; i < 60*et; i++ {
+			for range 60 * et {
 				h.tick()
 				if l := h.leader(); l != nil {
 					hole = h.ticks - demoteAt

@@ -110,7 +110,7 @@ func (h *harness) tick() {
 }
 
 func (h *harness) runTicks(n int) {
-	for i := 0; i < n; i++ {
+	for range n {
 		h.tick()
 	}
 }
@@ -187,7 +187,7 @@ func (h *harness) observeRoles() {
 // below it must be identical in term and data.
 func (h *harness) checkLogMatching() {
 	ids := h.cfg.IDs()
-	for a := 0; a < len(ids); a++ {
+	for a := range ids {
 		for b := a + 1; b < len(ids); b++ {
 			la, lb := h.nodes[ids[a]].log, h.nodes[ids[b]].log
 			m := min(la.LastIndex(), lb.LastIndex())
@@ -237,7 +237,7 @@ func (h *harness) leader() *Raft {
 
 // waitLeader ticks until some node leads, bounded.
 func (h *harness) waitLeader(maxTicks int) *Raft {
-	for i := 0; i < maxTicks; i++ {
+	for range maxTicks {
 		if lead := h.leader(); lead != nil {
 			return lead
 		}
@@ -263,7 +263,7 @@ func (h *harness) propose(data []byte) bool {
 
 // waitCommittedData ticks until the oracle sees data committed, bounded.
 func (h *harness) waitCommittedData(data string, maxTicks int) {
-	for i := 0; i < maxTicks; i++ {
+	for range maxTicks {
 		for _, e := range h.committed {
 			if string(e.Data) == data {
 				return

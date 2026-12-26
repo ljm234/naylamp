@@ -12,7 +12,7 @@ func shardGroups(k int) []Config {
 	id := NodeID(1)
 	for s := range groups {
 		var nodes []NodeAddr
-		for r := 0; r < 3; r++ {
+		for range 3 {
 			nodes = append(nodes, NodeAddr{ID: id})
 			id++
 		}
@@ -49,7 +49,7 @@ func TestShardMap_DeterministicRouting(t *testing.T) {
 		t.Fatalf("valid map rejected: %v", err)
 	}
 	m2 := ShardMap{Groups: shardGroups(4)}
-	for id := uint64(0); id < 10000; id++ {
+	for id := range uint64(10000) {
 		s := m.ShardFor(id)
 		if s < 0 || s >= m.K() {
 			t.Fatalf("shard out of range for id %d: %d", id, s)
@@ -68,7 +68,7 @@ func TestShardMap_SequentialIDsSpreadEvenly(t *testing.T) {
 	const n, k = 10000, 4
 	m := ShardMap{Groups: shardGroups(k)}
 	counts := make([]int, k)
-	for id := uint64(0); id < n; id++ {
+	for id := range uint64(n) {
 		counts[m.ShardFor(id)]++
 	}
 	for s, c := range counts {

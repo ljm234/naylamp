@@ -104,7 +104,7 @@ func TestMergeTopK_SweepAgainstReference(t *testing.T) {
 	// including cross-list ties, checked against the reference at every k.
 	var lists [][]vector.Neighbor
 	id := uint64(1)
-	for li := 0; li < 4; li++ {
+	for li := range 4 {
 		var list []vector.Neighbor
 		for p := 0; p <= li*2; p++ {
 			d := float32(li+p) * 0.25 // collides across lists on purpose

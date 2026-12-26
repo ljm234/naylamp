@@ -44,7 +44,7 @@ func runPartialCheckpointSeed(t *testing.T, seed uint64, dim int) {
 	// First batch of durable writes.
 	nextID := uint64(1)
 	firstBatch := 15 + rng.IntN(25)
-	for i := 0; i < firstBatch; i++ {
+	for range firstBatch {
 		v := vector.Vector{ID: nextID, Data: randData(rng, dim)}
 		nextID++
 		if err := db.Upsert(v); err != nil {
@@ -86,7 +86,7 @@ func runPartialCheckpointSeed(t *testing.T, seed uint64, dim int) {
 		t.Fatalf("seed %d: reopen after partial checkpoint: %v", seed, err)
 	}
 	secondBatch := 10 + rng.IntN(20)
-	for i := 0; i < secondBatch; i++ {
+	for range secondBatch {
 		v := vector.Vector{ID: nextID, Data: randData(rng, dim)}
 		nextID++
 		if err := db2.Upsert(v); err != nil {

@@ -56,11 +56,9 @@ func TestCollection_NoReaderCanSeeTheStoreAheadOfTheIndex(t *testing.T) {
 	c.mu.Lock() // the test stands where a reader stands
 
 	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		_ = c.Upsert(target, []float32{1, 1, 1})
-	}()
+	})
 
 	// Both objects are asked, because the claim is that they disagree.
 	// Export takes the lock of the index and not the one of the collection,

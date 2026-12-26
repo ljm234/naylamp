@@ -30,7 +30,7 @@ func TestIndex_RoundTripSearchMatches(t *testing.T) {
 	}, 1)
 
 	rng := rand.New(rand.NewPCG(1, 0)) //nolint:gosec // deterministic RNG for reproducible test data, not security
-	for i := 0; i < n; i++ {
+	for i := range n {
 		data := make([]float32, dim)
 		for j := range data {
 			data[j] = float32(rng.NormFloat64())

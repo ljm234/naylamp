@@ -229,7 +229,7 @@ func runClusterSeed(t *testing.T, seed uint64) clusterSeedOutcome {
 	// does not tick the RouterHost, so nothing is sent again, and an operation
 	// that does not resolve in that time is never acknowledged.
 	drivePoll := func(opID uint64, budget int) (RouteResult, bool) {
-		for i := 0; i < budget; i++ {
+		for range budget {
 			advance()
 			if res, ok := rh.Result(opID); ok {
 				return res, true
@@ -248,10 +248,8 @@ func runClusterSeed(t *testing.T, seed uint64) clusterSeedOutcome {
 
 	shardOfNode := func(v cluster.NodeID) int {
 		for sh := range shardIDs {
-			for _, id := range shardIDs[sh] {
-				if id == v {
-					return sh
-				}
+			if slices.Contains(shardIDs[sh], v) {
+				return sh
 			}
 		}
 		return 0
@@ -295,7 +293,7 @@ func runClusterSeed(t *testing.T, seed uint64) clusterSeedOutcome {
 	// runs one client op, then with the lower probability injects one fault.
 	const initBudget = 600
 	elected := false
-	for i := 0; i < initBudget; i++ {
+	for range initBudget {
 		advance()
 		if hostLeaderOf(hosts, shardIDs[0]) != cluster.None && hostLeaderOf(hosts, shardIDs[1]) != cluster.None {
 			elected = true
@@ -573,7 +571,7 @@ func runClusterSeed(t *testing.T, seed uint64) clusterSeedOutcome {
 	}
 
 	const chaosRounds = 16
-	for step := 0; step < chaosRounds; step++ {
+	for range chaosRounds {
 		advance()
 		if chaos.Float64() < 0.6 {
 			runOp()
@@ -593,7 +591,7 @@ func runClusterSeed(t *testing.T, seed uint64) clusterSeedOutcome {
 
 	const quiesceBudget = 1500
 	converged := false
-	for i := 0; i < quiesceBudget; i++ {
+	for range quiesceBudget {
 		advance()
 		for _, id := range allIDs {
 			apply(id, -1) // the replicas are compared with nothing left to apply
@@ -663,14 +661,14 @@ func runClusterSeed(t *testing.T, seed uint64) clusterSeedOutcome {
 	for id := range oracle {
 		liveIDs = append(liveIDs, id)
 	}
-	sort.Slice(liveIDs, func(a, b int) bool { return liveIDs[a] < liveIDs[b] })
+	slices.Sort(liveIDs)
 	if len(liveIDs) > 0 {
 		query := []float32{1, 0, 0}
 		want := make(map[uint64]float32, len(liveIDs))
 		for _, id := range liveIDs {
 			want[id] = vector.CosineDistance(query, vecFor(id))
 		}
-		for i := 0; i < len(liveIDs); i++ {
+		for i := range liveIDs {
 			for j := i + 1; j < len(liveIDs); j++ {
 				if math.Abs(float64(want[liveIDs[i]])-float64(want[liveIDs[j]])) <= 1e-3 {
 					t.Fatalf("seed %d: oracle separation too small: ids %d and %d at %v and %v",
@@ -777,7 +775,7 @@ func TestClusterDST_Seeded(t *testing.T) {
 	var elections, reelections, partitions, crashes, acked, readsChecked, together, installs, restarted int
 	var stats cluster.SimStats
 	for s := start; s <= end; s++ {
-		oc := runClusterSeed(t, uint64(s)) //nolint:gosec // s ranges over positive seed numbers
+		oc := runClusterSeed(t, uint64(s))
 		elections += oc.elections
 		reelections += oc.reelections
 		partitions += oc.partitions
@@ -874,7 +872,7 @@ func TestClusterDST_DeterministicReplay(t *testing.T) {
 	const seed uint64 = 0x0DDC0FFEE
 	a := runClusterSeed(t, seed)
 	b := runClusterSeed(t, seed)
-	for sh := 0; sh < 2; sh++ {
+	for sh := range 2 {
 		if a.shardHash[sh] != b.shardHash[sh] {
 			t.Fatalf("shard %d state hash diverged across replays: %x vs %x", sh, a.shardHash[sh], b.shardHash[sh])
 		}
@@ -986,7 +984,7 @@ func TestClusterDST_SilentTargetRecoversByProtocol(t *testing.T) {
 	// drivePoll spends a bounded round budget waiting for one op to resolve, and
 	// because advance ticks rh, the wait itself drives the retransmit.
 	drivePoll := func(opID uint64, budget int) (RouteResult, bool) {
-		for i := 0; i < budget; i++ {
+		for range budget {
 			advance()
 			if res, ok := rh.Result(opID); ok {
 				return res, true
@@ -998,7 +996,7 @@ func TestClusterDST_SilentTargetRecoversByProtocol(t *testing.T) {
 	// Bring the single shard to an elected leader.
 	const electBudget = 600
 	leader := cluster.None
-	for i := 0; i < electBudget; i++ {
+	for range electBudget {
 		advance()
 		if leader = hostLeaderOf(hosts, shard); leader != cluster.None {
 			break
@@ -1033,7 +1031,7 @@ func TestClusterDST_SilentTargetRecoversByProtocol(t *testing.T) {
 	// arrives from a muted leader. So the operation cannot resolve while the
 	// mute holds, which is what the check below asserts.
 	const muteWindow = int(retransmitTimeout)*2 + 20
-	for i := 0; i < muteWindow; i++ {
+	for range muteWindow {
 		advance()
 	}
 
@@ -1115,7 +1113,7 @@ func TestClusterDST_CommittedLogIsFaithful(t *testing.T) {
 		start, end = v, v
 	}
 	for s := start; s <= end; s++ {
-		checkFaithfulSeed(t, uint64(s)) //nolint:gosec // s ranges over positive seed numbers
+		checkFaithfulSeed(t, uint64(s))
 	}
 }
 
@@ -1166,7 +1164,7 @@ func checkFaithfulSeed(t *testing.T, seed uint64) {
 	// pump moves messages but never ticks, so leadership cannot change mid-write;
 	// driveUntilLeader before each attempt is what recovers after a crash.
 	commit := func(sh int, mk func() (uint64, [][]byte, error)) {
-		for attempt := 0; attempt < 6; attempt++ {
+		for range 6 {
 			_ = driveUntilLeader(t, nodes, shardIDs[sh], 400)
 			opID, frames, oerr := mk()
 			if oerr != nil {
@@ -1182,10 +1180,8 @@ func checkFaithfulSeed(t *testing.T, seed uint64) {
 
 	shardOf := func(v cluster.NodeID) int {
 		for sh := range shardIDs {
-			for _, id := range shardIDs[sh] {
-				if id == v {
-					return sh
-				}
+			if slices.Contains(shardIDs[sh], v) {
+				return sh
 			}
 		}
 		return 0
@@ -1197,7 +1193,7 @@ func checkFaithfulSeed(t *testing.T, seed uint64) {
 	downNode := cluster.None
 
 	const rounds = 24
-	for step := 0; step < rounds; step++ {
+	for range rounds {
 		// One client op. Ids repeat across rounds by design, so the same id commits
 		// several upsert entries: exactly the idempotent duplicate the checker must
 		// tolerate. Writes go only to a shard with every node present: a raw router
@@ -1355,7 +1351,7 @@ func TestClusterDST_ReadIndexLinearizableLiteral(t *testing.T) {
 		seeds = 3
 	}
 	for s := 1; s <= seeds; s++ {
-		checkReadIndexLiteral(t, uint64(s)) //nolint:gosec // s ranges over positive seed numbers
+		checkReadIndexLiteral(t, uint64(s))
 	}
 }
 
@@ -1417,7 +1413,7 @@ func checkReadIndexLiteral(t *testing.T, seed uint64) {
 	// commits, so ReadServable resolves on the first check; the bounded loop is a
 	// guard, not an expectation.
 	servable := false
-	for i := 0; i < 400; i++ {
+	for range 400 {
 		if leader.ReadServable(ctx) {
 			servable = true
 			break

@@ -37,7 +37,7 @@ func makeSnapLeader(t *testing.T, seed uint64, entries int, compactTo uint64, im
 	if r.Role() != RoleLeader {
 		t.Fatalf("vote grant did not elect")
 	}
-	for i := 0; i < entries; i++ {
+	for i := range entries {
 		if _, _, perr := r.Propose(fmt.Appendf(nil, "e%d", i+1)); perr != nil {
 			t.Fatalf("propose %d: %v", i, perr)
 		}
@@ -74,7 +74,7 @@ func pump(t *testing.T, leader, follower *Raft, budget int, filter func(Message)
 		}
 		queue = append(queue, rd.Msgs...)
 	}
-	for i := 0; i < budget; i++ {
+	for range budget {
 		for ticks := 0; len(queue) == 0 && ticks < leader.opts.HeartbeatTicks; ticks++ {
 			drain(leader.Tick())
 		}
@@ -87,7 +87,7 @@ func pump(t *testing.T, leader, follower *Raft, budget int, filter func(Message)
 		if filter != nil {
 			times = filter(m)
 		}
-		for c := 0; c < times; c++ {
+		for range times {
 			switch m.To {
 			case follower.ID():
 				drain(follower.Step(m))

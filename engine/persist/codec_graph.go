@@ -81,7 +81,7 @@ func decodeNode(buf []byte) (hnsw.NodeSnapshot, error) {
 	}
 
 	n.Neighbors = make([][]uint64, numLayers)
-	for l := uint32(0); l < numLayers; l++ {
+	for l := range numLayers {
 		if len(buf) < off+4 {
 			return n, fmt.Errorf("%w: missing neighbor count for layer %d", ErrTruncatedPayload, l)
 		}
@@ -149,7 +149,7 @@ func encodeIndexMeta(snap hnsw.IndexSnapshot) []byte {
 		buf[off] = 1
 	}
 	off++
-	binary.LittleEndian.PutUint64(buf[off:], uint64(len(snap.Nodes))) //nolint:gosec // node count is a slice length
+	binary.LittleEndian.PutUint64(buf[off:], uint64(len(snap.Nodes)))
 
 	return buf
 }

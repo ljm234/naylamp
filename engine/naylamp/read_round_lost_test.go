@@ -177,7 +177,7 @@ func runReadRoundLostScenario(t *testing.T) readRoundLostOutcome {
 
 	const electBudget = 600
 	leader := cluster.None
-	for i := 0; i < electBudget; i++ {
+	for range electBudget {
 		advance()
 		if leader = hostLeaderOf(hosts, shard); leader != cluster.None {
 			break

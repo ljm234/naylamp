@@ -210,7 +210,7 @@ func catchUpScenario(t *testing.T, c *powerLossCluster, lead cluster.NodeID, arm
 		restIDs = append(restIDs, id)
 	}
 
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		_, out, uerr := c.nodes[lead].Upsert(uint64(100+i), []float32{float32(i), 1, 0})
 		if uerr != nil {
 			t.Fatalf("upsert %d on the leader while %d is starved: %v", i, behind, uerr)
@@ -230,7 +230,7 @@ func catchUpScenario(t *testing.T, c *powerLossCluster, lead cluster.NodeID, arm
 
 	// Heal. The catch-up append is what carries entries and a commit that
 	// covers them into the same Ready on the replica that was left behind.
-	for r := 0; r < 300; r++ {
+	for range 300 {
 		pumpDying(c.nodes, tickAllDying(c.nodes, c.ids), 4000)
 		if c.disks[behind].Crashed() {
 			break

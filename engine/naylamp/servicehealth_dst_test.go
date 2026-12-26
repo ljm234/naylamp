@@ -333,7 +333,7 @@ func runReachRecoveryAt(t *testing.T, seed uint64, p reachParams, mute muteScope
 		}
 	}
 	converged := false
-	for i := 0; i < 1000; i++ {
+	for range 1000 {
 		advance()
 		if hostsConverged(hosts, ids) {
 			converged = true
@@ -399,12 +399,12 @@ func measureHealthyCedes(t *testing.T, seed uint64, p reachParams, layers reachL
 	if testing.Short() {
 		windows = 6
 	}
-	for round := 0; round < windows*et; round++ {
+	for round := range windows * et {
 		// A fresh search every round is the first-contact burst: its leg's first
 		// attempt lands on group[0], a follower, which frames a NotLeader and turns
 		// its bit on, while the leader serving the read keeps its own bit on. A read
 		// appends no log entry, so this stresses the signal without an fsync a round.
-		id := uint64(1) + uint64(round%clusterIDRange) //nolint:gosec // a small positive id
+		id := uint64(1) + uint64(round%clusterIDRange)
 		if _, err := rh.Search(vecFor(id), 1); err != nil {
 			t.Fatalf("seed %d: search: %v", seed, err)
 		}
@@ -513,7 +513,7 @@ func TestClusterDST_ServiceHealthSeeded(t *testing.T) {
 	worstCede, worstServe, worstReWins := 0, 0, 0
 	worstCedeSeed, worstServeSeed, worstReWinsSeed := uint64(0), uint64(0), uint64(0)
 	for s := 1; s <= seeds; s++ {
-		seed := uint64(s) //nolint:gosec // s ranges over positive seed numbers
+		seed := uint64(s)
 		on := runReachRecovery(t, seed, p, muteLeaderBothWays, featureOn(), reachRecoverBudget)
 		if !on.ceded || !on.sameTermCede {
 			t.Fatalf("seed %d: signal on but the mute leader did not cede at term", seed)
@@ -953,7 +953,7 @@ func runMultiShardSearchProbe(t *testing.T, seed uint64, p reachParams) {
 	net.RestoreEdge(routerID, l1)
 	for sh := range shardIDs {
 		converged := false
-		for i := 0; i < 800; i++ {
+		for range 800 {
 			advance()
 			if hostsConverged(hosts, shardIDs[sh]) {
 				converged = true

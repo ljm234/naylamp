@@ -64,7 +64,7 @@ func TestHNSW_BuildScale(t *testing.T) {
 	runtime.ReadMemStats(&memBefore)
 
 	start := time.Now()
-	for i := 0; i < n; i++ {
+	for i := range n {
 		data := make([]float32, dim)
 		for j := range data {
 			data[j] = float32(rng.normFloat64())
@@ -95,7 +95,7 @@ func TestHNSW_BuildScale(t *testing.T) {
 	const nQ = 100
 	queries := make([][]float32, nQ)
 	qStart := time.Now()
-	for q := 0; q < nQ; q++ {
+	for q := range nQ {
 		query := make([]float32, dim)
 		for j := range query {
 			query[j] = float32(rng.normFloat64())
@@ -119,7 +119,7 @@ func TestHNSW_BuildScale(t *testing.T) {
 	// score about 0.067.
 	const recallQueries = 50
 	var hitSum float64
-	for q := 0; q < recallQueries; q++ {
+	for q := range recallQueries {
 		query := queries[q%nQ]
 
 		// Exact ground truth: running top-k over every vector in the store.
@@ -205,7 +205,7 @@ type scaleRNG struct {
 // generating spread-out vectors; not for statistical work.
 func (r *scaleRNG) normFloat64() float64 {
 	var sum float64
-	for i := 0; i < 6; i++ {
+	for range 6 {
 		r.state = r.state*6364136223846793005 + 1442695040888963407
 		u := float64(r.state>>11) / float64(1<<53)
 		sum += u

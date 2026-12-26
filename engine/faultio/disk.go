@@ -308,10 +308,7 @@ func (d *Disk) crashLocked(cut CutPolicy) error {
 			d.cutPaths = append(d.cutPaths, v.path)
 			continue
 		}
-		durable := v.tf.durable
-		if durable > v.size {
-			durable = v.size
-		}
+		durable := min(v.tf.durable, v.size)
 		at := cut(v.path, durable, v.size)
 		if at < durable || at > v.size {
 			return fmt.Errorf("faultio: cut policy returned %d outside [%d, %d] for %s", at, durable, v.size, v.path)

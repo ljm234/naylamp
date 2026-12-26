@@ -60,7 +60,7 @@ func TestHNSW_ScaleRecallSweep(t *testing.T) {
 
 	rng := newScaleRNG(1)
 	start := time.Now()
-	for i := 0; i < n; i++ {
+	for i := range n {
 		data := make([]float32, dim)
 		for j := range data {
 			data[j] = float32(rng.normFloat64())
@@ -87,7 +87,7 @@ func TestHNSW_ScaleRecallSweep(t *testing.T) {
 	// every efSearch value.
 	queries := make([][]float32, nQ)
 	truthSets := make([]map[uint64]bool, nQ)
-	for q := 0; q < nQ; q++ {
+	for q := range nQ {
 		query := make([]float32, dim)
 		for j := range query {
 			query[j] = float32(rng.normFloat64())
@@ -131,7 +131,7 @@ func TestHNSW_ScaleRecallSweep(t *testing.T) {
 
 		var hitSum float64
 		qStart := time.Now()
-		for q := 0; q < nQ; q++ {
+		for q := range nQ {
 			got := idx.Search(queries[q], k)
 			hits := 0
 			for _, g := range got {

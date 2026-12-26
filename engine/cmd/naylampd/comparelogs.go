@@ -7,7 +7,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -137,7 +137,7 @@ func compareLogs(replicas []replicaDir, cfg cluster.Config, dim int) (bool, []st
 	// with a common reference over the same span is agreement with each other.
 	mismatches := 0
 	for i := 1; i < len(logs); i++ {
-		for k := 0; k < shared; k++ {
+		for k := range shared {
 			a, b := logs[0][k], logs[i][k]
 			if sameCommand(a, b) {
 				continue
@@ -259,7 +259,7 @@ func configForReplicas(ids []cluster.NodeID, peers string) (cluster.Config, erro
 	for id := range all {
 		ordered = append(ordered, id)
 	}
-	sort.Slice(ordered, func(i, j int) bool { return ordered[i] < ordered[j] })
+	slices.Sort(ordered)
 	members := make([]cluster.NodeAddr, len(ordered))
 	for i, id := range ordered {
 		members[i] = cluster.NodeAddr{ID: id}

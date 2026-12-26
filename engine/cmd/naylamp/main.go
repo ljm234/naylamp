@@ -55,7 +55,7 @@ type nodeAddr struct {
 // string is a valid empty list, which is how a single-node group is spelled.
 func parseNodeList(s string) ([]nodeAddr, error) {
 	var out []nodeAddr
-	for _, part := range strings.Split(s, ",") {
+	for part := range strings.SplitSeq(s, ",") {
 		part = strings.TrimSpace(part)
 		if part == "" {
 			continue

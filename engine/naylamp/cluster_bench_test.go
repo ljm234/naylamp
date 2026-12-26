@@ -113,7 +113,7 @@ func benchPumpWithRouter(b *testing.B, nodes map[cluster.NodeID]*Node, router *R
 // *testing.B copy of driveUntilLeader in node_test.go.
 func benchDriveUntilLeader(b *testing.B, nodes map[cluster.NodeID]*Node, ids []cluster.NodeID, rounds int) cluster.NodeID {
 	b.Helper()
-	for r := 0; r < rounds; r++ {
+	for range rounds {
 		if lead := leaderOf(nodes, ids); lead != cluster.None {
 			return lead
 		}
@@ -131,7 +131,7 @@ func benchDriveUntilLeader(b *testing.B, nodes map[cluster.NodeID]*Node, ids []c
 // can report election latency in rounds. It fails if none emerges in budget.
 func benchDriveUntilLeaderCounting(b *testing.B, nodes map[cluster.NodeID]*Node, ids []cluster.NodeID, budget int) (cluster.NodeID, int) {
 	b.Helper()
-	for r := 0; r < budget; r++ {
+	for r := range budget {
 		if lead := leaderOf(nodes, ids); lead != cluster.None {
 			return lead, r
 		}
@@ -146,7 +146,7 @@ func benchDriveUntilLeaderCounting(b *testing.B, nodes map[cluster.NodeID]*Node,
 // driveUntilConverged in node_test.go.
 func benchDriveUntilConverged(b *testing.B, nodes map[cluster.NodeID]*Node, ids []cluster.NodeID, rounds int) bool {
 	b.Helper()
-	for r := 0; r < rounds; r++ {
+	for range rounds {
 		benchPump(b, nodes, benchTickAll(b, nodes, ids), 4000)
 		if converged(nodes, ids) {
 			return true
@@ -227,7 +227,7 @@ func benchWriteAckReplicated(b *testing.B, ids []cluster.NodeID) {
 
 	const idRange = 64
 	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	for i := range b.N {
 		id := uint64(i%idRange) + 1
 		op, frames, uerr := router.Upsert(id, benchVec(id))
 		if uerr != nil {
@@ -266,13 +266,13 @@ func benchScatterGather(b *testing.B, shards int) {
 	groups := make([]cluster.Config, shards)
 	ids := make([]cluster.NodeID, 0, shards)
 	nodes := map[cluster.NodeID]*Node{}
-	for s := 0; s < shards; s++ {
-		id := cluster.NodeID(s + 1) //nolint:gosec // s is a small positive shard index
+	for s := range shards {
+		id := cluster.NodeID(s + 1)
 		groups[s] = cluster.Config{Nodes: []cluster.NodeAddr{{ID: id}}}
 		ids = append(ids, id)
 	}
 	sm := cluster.ShardMap{Groups: groups}
-	for s := 0; s < shards; s++ {
+	for s := range shards {
 		id := ids[s]
 		n, err := OpenNode(b.TempDir(), id, groups[s], 3, testRNG(uint64(id)+3000), NodeOptions{})
 		if err != nil {
@@ -314,7 +314,7 @@ func benchScatterGather(b *testing.B, shards int) {
 	query := []float32{1, 0, 0}
 	const k = 10
 	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	for range b.N {
 		op, frames, serr := router.Search(query, k)
 		if serr != nil {
 			b.Fatalf("search: %v", serr)
@@ -374,7 +374,7 @@ func BenchmarkFailoverElection(b *testing.B) {
 
 	totalRounds := 0
 	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	for range b.N {
 		lead := leaderOf(nodes, ids)
 		if lead == cluster.None {
 			lead = benchDriveUntilLeader(b, nodes, ids, 2000)

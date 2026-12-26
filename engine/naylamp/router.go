@@ -451,7 +451,7 @@ func (r *Router) Tick(now cluster.Tick) ([][]byte, error) {
 			due = append(due, reqID)
 		}
 	}
-	sort.Slice(due, func(i, j int) bool { return due[i] < due[j] })
+	slices.Sort(due)
 	for _, reqID := range due {
 		// Every one is still pending: resending an attempt adds entries to the
 		// map and removes only its own.
@@ -490,7 +490,7 @@ func (r *Router) releaseHeld(now cluster.Tick) ([][]byte, error) {
 			writeIDs = append(writeIDs, opID)
 		}
 	}
-	sort.Slice(writeIDs, func(i, j int) bool { return writeIDs[i] < writeIDs[j] })
+	slices.Sort(writeIDs)
 	for _, opID := range writeIDs {
 		o := r.ops[opID]
 		o.rot.holdUntil = 0

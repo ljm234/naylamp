@@ -84,7 +84,7 @@ func TestRouter_LeaderFailoverMidQuery(t *testing.T) {
 	}
 	sendVia(t, routerTr, frames)
 	parked := false
-	for i := 0; i < 100; i++ {
+	for range 100 {
 		tickHosts(t, hosts, ids)
 		net.Tick()
 		if len(hosts[lead].node.pendingSearches) == 1 {
@@ -117,7 +117,7 @@ func TestRouter_LeaderFailoverMidQuery(t *testing.T) {
 	// heal: the old leader cannot confirm its round and no one else holds the
 	// search.
 	newLead := cluster.None
-	for i := 0; i < 600; i++ {
+	for range 600 {
 		tickHosts(t, hosts, ids)
 		net.Tick()
 		if _, ok := router.Result(op); ok {
@@ -139,7 +139,7 @@ func TestRouter_LeaderFailoverMidQuery(t *testing.T) {
 	net.HealAll()
 	var res RouteResult
 	done := false
-	for i := 0; i < 600; i++ {
+	for range 600 {
 		tickHosts(t, hosts, ids)
 		net.Tick()
 		if r, ok := router.Result(op); ok {

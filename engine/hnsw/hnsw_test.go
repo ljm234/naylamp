@@ -79,7 +79,7 @@ func TestHNSW_RecallVsBruteForce(t *testing.T) {
 	store, idx := buildStoreAndIndex(t, vecs, 7)
 
 	var totalHits int
-	for q := 0; q < nQuery; q++ {
+	for range nQuery {
 		query := make([]float32, dim)
 		for j := range query {
 			query[j] = float32(rng.NormFloat64())
@@ -147,7 +147,7 @@ func TestHNSW_TheNeighborsComeInOrder(t *testing.T) {
 		vecs[i] = vector.Vector{ID: uint64(i + 1), Data: data}
 	}
 	store, idx := buildStoreAndIndex(t, vecs, 5)
-	for q := 0; q < 20; q++ {
+	for range 20 {
 		query := make([]float32, dim)
 		for j := range query {
 			query[j] = float32(rng.NormFloat64())

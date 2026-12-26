@@ -122,7 +122,7 @@ func runSweepForFactor(t *testing.T, factor float64, dim int, seed uint64) sweep
 	if err != nil {
 		t.Fatalf("factor %.1f: seed open: %v", factor, err)
 	}
-	for i := 0; i < sweepBase; i++ {
+	for range sweepBase {
 		data := make([]float32, dim)
 		for j := range data {
 			data[j] = float32(rng.NormFloat64())
@@ -139,7 +139,7 @@ func runSweepForFactor(t *testing.T, factor float64, dim int, seed uint64) sweep
 		t.Fatalf("factor %.1f: seed close: %v", factor, cerr)
 	}
 
-	for b := 0; b < sweepBatches; b++ {
+	for b := range sweepBatches {
 		wmBefore := manifestWatermark(t, dir)
 		start := time.Now()
 		db, err := OpenWithPolicy(dir, vector.CosineDistance, FsyncNever, seed, policy)
@@ -156,7 +156,7 @@ func runSweepForFactor(t *testing.T, factor float64, dim int, seed uint64) sweep
 			res.totalRecoveryNS += elapsed
 		}
 
-		for i := 0; i < sweepPerBatch; i++ {
+		for range sweepPerBatch {
 			data := make([]float32, dim)
 			for j := range data {
 				data[j] = float32(rng.NormFloat64())

@@ -318,7 +318,7 @@ func pointCorpus(n, dim int, seed uint64) []vector.Vector {
 		for j := range data {
 			data[j] = float32(rng.NormFloat64())
 		}
-		vecs[i] = vector.Vector{ID: uint64(i + 1), Data: data} //nolint:gosec // i is a loop index over a slice, so i+1 is positive and fits
+		vecs[i] = vector.Vector{ID: uint64(i + 1), Data: data}
 	}
 	return vecs
 }

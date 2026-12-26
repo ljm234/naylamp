@@ -276,9 +276,7 @@ func runClientReach(groups [][]nodeAddr, emit func(*naylamp.RouterHost) (uint64,
 	// out. now counts ticks, the same monotone clock the nodes advance on.
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		ticker := time.NewTicker(tick)
 		defer ticker.Stop()
 		var now cluster.Tick
@@ -295,7 +293,7 @@ func runClientReach(groups [][]nodeAddr, emit func(*naylamp.RouterHost) (uint64,
 				}
 			}
 		}
-	}()
+	})
 	halt := func() {
 		close(stop)
 		wg.Wait()
@@ -419,7 +417,7 @@ func rotateNodes(g []nodeAddr, gen int) []nodeAddr {
 	n := len(g)
 	out := make([]nodeAddr, n)
 	shift := gen % n
-	for i := 0; i < n; i++ {
+	for i := range n {
 		out[i] = g[(i+shift)%n]
 	}
 	return out

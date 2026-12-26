@@ -89,7 +89,7 @@ func runCrashSeed(t *testing.T, seed uint64, dim int) {
 
 	ops := 20 + rng.IntN(60)
 	nextID := uint64(1)
-	for i := 0; i < ops; i++ {
+	for range ops {
 		// Bias toward upserts; occasionally delete an existing id.
 		if len(oracle.live) > 0 && rng.IntN(4) == 0 {
 			// Delete a random live id.

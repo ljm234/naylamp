@@ -65,21 +65,17 @@ func TestCollection_UpsertAndDeleteAreAtomicAcrossTheWindow(t *testing.T) {
 
 	var wg sync.WaitGroup
 	var upErr, delErr error
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		upErr = c.Upsert(target, []float32{1, 1, 1})
-	}()
+	})
 
 	<-armed // the Upsert is parked inside the measured window
 
 	delCompleted := make(chan struct{})
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		delErr = c.Delete(target)
 		close(delCompleted)
-	}()
+	})
 
 	// While the Upsert is parked, the write lock must be observably held. That
 	// TryLock is the deterministic half of this check: it fails if and only if

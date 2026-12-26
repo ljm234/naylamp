@@ -28,7 +28,7 @@ func benchmarkBarrier(b *testing.B, mode SyncMode) {
 
 	record := make([]byte, 64) // about the size of one small WAL record
 	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	for range b.N {
 		if _, werr := f.Write(record); werr != nil {
 			b.Fatalf("write: %v", werr)
 		}

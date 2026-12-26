@@ -2,7 +2,7 @@ package dst
 
 import (
 	"fmt"
-	"sort"
+	"slices"
 
 	"naylamp/engine/naylamp"
 )
@@ -146,5 +146,5 @@ func formatIDs(ids []uint64) string {
 
 // sortIDs sorts ascending in place, for the two lists compareIDSets prints.
 func sortIDs(ids []uint64) {
-	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	slices.Sort(ids)
 }

@@ -100,9 +100,7 @@ func TestHost_ConsensusIsOneAcquisition(t *testing.T) {
 	// a busy machine it could make them all before the sampler ran.
 	var wg sync.WaitGroup
 	stop := make(chan struct{})
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		for i := 0; ; i++ {
 			select {
 			case <-stop:
@@ -117,7 +115,7 @@ func TestHost_ConsensusIsOneAcquisition(t *testing.T) {
 			}
 			victim.mu.Unlock()
 		}
-	}()
+	})
 	defer func() {
 		close(stop)
 		wg.Wait()
@@ -198,12 +196,10 @@ func TestHost_ConsensusReadIsAtomic(t *testing.T) {
 	var wg sync.WaitGroup
 	done := make(chan struct{})
 	deposings := 0
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		defer close(done)
 		isolated := cluster.None
-		for i := 0; i < rounds; i++ {
+		for range rounds {
 			for _, id := range ids {
 				_ = hosts[id].Tick()
 			}
@@ -230,7 +226,7 @@ func TestHost_ConsensusReadIsAtomic(t *testing.T) {
 				break
 			}
 		}
-	}()
+	})
 
 	// The sampler reads until the driver finishes. Terms are monotonic per
 	// replica, so a term going backwards is a torn read too.

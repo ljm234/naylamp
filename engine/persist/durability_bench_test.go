@@ -42,7 +42,7 @@ func BenchmarkDurability_WriteThroughput(b *testing.B) {
 			}
 
 			b.ResetTimer()
-			for i := 0; i < b.N; i++ {
+			for i := range b.N {
 				if _, err := wal.Append(OpUpsert, vector.Vector{ID: uint64(i + 1), Data: data}); err != nil {
 					b.Fatalf("append: %v", err)
 				}
@@ -81,7 +81,7 @@ func BenchmarkDurability_RecoveryTime(b *testing.B) {
 			}
 
 			b.ResetTimer()
-			for i := 0; i < b.N; i++ {
+			for range b.N {
 				state, rerr := Recover(dir, vector.CosineDistance, 1)
 				if rerr != nil {
 					b.Fatalf("recover: %v", rerr)

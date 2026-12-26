@@ -7,7 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"sort"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -91,9 +91,9 @@ func TestHNSW_SIFTScale(t *testing.T) {
 	// first 10, which are the true top 10. Built up front so the pre-flight below
 	// and the sweep later both read it.
 	truthSets := make([]map[uint64]bool, queryCount)
-	for q := 0; q < queryCount; q++ {
+	for q := range queryCount {
 		set := make(map[uint64]bool, k)
-		for i := 0; i < k; i++ {
+		for i := range k {
 			set[uint64(gt[q][i])+1] = true
 		}
 		truthSets[q] = set
@@ -104,7 +104,7 @@ func TestHNSW_SIFTScale(t *testing.T) {
 	store := vector.NewStore()
 	record("populating store with %d vectors ...", baseCount)
 	popStart := time.Now()
-	for i := 0; i < baseCount; i++ {
+	for i := range baseCount {
 		id := uint64(i + 1) // ids are 1-based, so a ground truth index g maps to id g+1
 		if err := store.Insert(vector.Vector{ID: id, Data: base[i]}); err != nil {
 			t.Fatalf("store insert at %d: %v", i, err)
@@ -122,7 +122,7 @@ func TestHNSW_SIFTScale(t *testing.T) {
 	// build must not be spent.
 	const preflightQueries = 20
 	var overlapSum float64
-	for q := 0; q < preflightQueries; q++ {
+	for q := range preflightQueries {
 		got := store.Search(queries[q], k, vector.L2Distance)
 		hits := 0
 		for _, g := range got {
@@ -149,7 +149,7 @@ func TestHNSW_SIFTScale(t *testing.T) {
 	}, 1)
 	record("building index over %d vectors (L2) ...", baseCount)
 	start := time.Now()
-	for i := 0; i < baseCount; i++ {
+	for i := range baseCount {
 		id := uint64(i + 1)
 		if err := idx.Insert(id); err != nil {
 			t.Fatalf("index insert at %d: %v", i, err)
@@ -180,7 +180,7 @@ func TestHNSW_SIFTScale(t *testing.T) {
 		// Single thread pass: recall and per-query latency in one loop.
 		durations := make([]time.Duration, queryCount)
 		var hitSum float64
-		for q := 0; q < queryCount; q++ {
+		for q := range queryCount {
 			qStart := time.Now()
 			got := idx.Search(queries[q], k)
 			durations[q] = time.Since(qStart)
@@ -194,7 +194,7 @@ func TestHNSW_SIFTScale(t *testing.T) {
 		}
 		recall := hitSum / float64(queryCount)
 
-		sort.Slice(durations, func(a, b int) bool { return durations[a] < durations[b] })
+		slices.Sort(durations)
 		var total time.Duration
 		for _, d := range durations {
 			total += d
@@ -214,7 +214,7 @@ func TestHNSW_SIFTScale(t *testing.T) {
 		shardSums := make([]uint64, threads)
 		var wg sync.WaitGroup
 		mtStart := time.Now()
-		for s := 0; s < threads; s++ {
+		for s := range threads {
 			wg.Add(1)
 			go func(shard int) {
 				defer wg.Done()
@@ -263,14 +263,14 @@ func readFvecs(t *testing.T, path string, wantDim, wantCount int) [][]float32 {
 	}
 	out := make([][]float32, count)
 	off := 0
-	for i := 0; i < count; i++ {
+	for i := range count {
 		d := int(binary.LittleEndian.Uint32(raw[off:]))
 		if d != wantDim {
 			t.Fatalf("%s: record %d has dimension %d, want %d", path, i, d, wantDim)
 		}
 		off += 4
 		vec := make([]float32, wantDim)
-		for j := 0; j < wantDim; j++ {
+		for j := range wantDim {
 			vec[j] = math.Float32frombits(binary.LittleEndian.Uint32(raw[off:]))
 			off += 4
 		}
@@ -299,14 +299,14 @@ func readIvecs(t *testing.T, path string, wantDim, wantCount int) [][]uint32 {
 	}
 	out := make([][]uint32, count)
 	off := 0
-	for i := 0; i < count; i++ {
+	for i := range count {
 		d := int(binary.LittleEndian.Uint32(raw[off:]))
 		if d != wantDim {
 			t.Fatalf("%s: record %d has dimension %d, want %d", path, i, d, wantDim)
 		}
 		off += 4
 		row := make([]uint32, wantDim)
-		for j := 0; j < wantDim; j++ {
+		for j := range wantDim {
 			row[j] = binary.LittleEndian.Uint32(raw[off:])
 			off += 4
 		}

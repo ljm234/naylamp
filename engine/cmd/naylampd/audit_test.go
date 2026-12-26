@@ -342,9 +342,9 @@ func TestStateHash_ConvergesAfterAnOverwrittenDivergence(t *testing.T) {
 // digestOf pulls the digest field out of a state-hash evidence line.
 func digestOf(t *testing.T, line string) string {
 	t.Helper()
-	for _, f := range strings.Fields(line) {
-		if strings.HasPrefix(f, "digest=") {
-			return strings.TrimPrefix(f, "digest=")
+	for f := range strings.FieldsSeq(line) {
+		if after, ok := strings.CutPrefix(f, "digest="); ok {
+			return after
 		}
 	}
 	t.Fatalf("no digest in line: %s", line)

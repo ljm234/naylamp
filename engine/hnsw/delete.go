@@ -1,5 +1,7 @@
 package hnsw
 
+import "slices"
+
 // Delete removes a node from the graph entirely. It acquires the lock and then
 // delegates to deleteLocked. Call this from outside the package (e.g. the
 // engine API). This fixes the "ghost node" problem: a deleted vector must not
@@ -126,12 +128,7 @@ func (idx *Index) repairNeighborhood(group []uint64, layer int) {
 
 // containsID reports whether ids contains target.
 func containsID(ids []uint64, target uint64) bool {
-	for _, v := range ids {
-		if v == target {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(ids, target)
 }
 
 // removeID returns a new slice without target.

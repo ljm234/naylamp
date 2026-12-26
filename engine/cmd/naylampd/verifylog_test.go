@@ -42,12 +42,12 @@ func writeCommittedLog(t *testing.T, dir string, cmds [][]byte) {
 	}
 	entries := make([]raft.Entry, len(cmds))
 	for i, d := range cmds {
-		entries[i] = raft.Entry{Index: uint64(i + 1), Term: 1, Data: d} //nolint:gosec // small test index
+		entries[i] = raft.Entry{Index: uint64(i + 1), Term: 1, Data: d}
 	}
 	if aerr := s.AppendEntries(entries); aerr != nil {
 		t.Fatalf("append: %v", aerr)
 	}
-	if herr := s.SaveHardState(raft.HardState{Term: 1, Commit: uint64(len(cmds))}); herr != nil { //nolint:gosec // small test index
+	if herr := s.SaveHardState(raft.HardState{Term: 1, Commit: uint64(len(cmds))}); herr != nil {
 		t.Fatalf("hard state: %v", herr)
 	}
 	if cerr := s.Close(); cerr != nil {
@@ -195,7 +195,7 @@ func writeLogShortOfCommit(t *testing.T, dir string, cmds [][]byte) {
 	}
 	entries := make([]raft.Entry, len(cmds))
 	for i, d := range cmds {
-		entries[i] = raft.Entry{Index: uint64(i + 1), Term: 1, Data: d} //nolint:gosec // small test index
+		entries[i] = raft.Entry{Index: uint64(i + 1), Term: 1, Data: d}
 	}
 	if aerr := s.AppendEntries(entries); aerr != nil {
 		t.Fatalf("append: %v", aerr)

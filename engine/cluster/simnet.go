@@ -325,7 +325,7 @@ func (s *SimNet) Tick() {
 
 // RunTicks advances the simulation n ticks.
 func (s *SimNet) RunTicks(n int) {
-	for i := 0; i < n; i++ {
+	for range n {
 		s.Tick()
 	}
 }

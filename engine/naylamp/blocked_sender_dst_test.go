@@ -221,7 +221,7 @@ func runBlockedSenderScenario(t *testing.T, op blockedSenderOp) blockedSenderOut
 		}
 	}
 	drivePoll := func(opID uint64, budget int) (RouteResult, bool) {
-		for i := 0; i < budget; i++ {
+		for range budget {
 			advance()
 			if res, ok := rh.Result(opID); ok {
 				return res, true
@@ -232,7 +232,7 @@ func runBlockedSenderScenario(t *testing.T, op blockedSenderOp) blockedSenderOut
 
 	const electBudget = 600
 	leader := cluster.None
-	for i := 0; i < electBudget; i++ {
+	for range electBudget {
 		advance()
 		if leader = hostLeaderOf(hosts, shard); leader != cluster.None {
 			break
@@ -271,7 +271,7 @@ func runBlockedSenderScenario(t *testing.T, op blockedSenderOp) blockedSenderOut
 	// Three rounds cover at least one heartbeat interval, so the buggy leader
 	// has sent into the cut edge under its lock and frozen before the client
 	// op is issued. Against a fixed host these rounds are just quiet traffic.
-	for i := 0; i < 3; i++ {
+	for range 3 {
 		advance()
 	}
 

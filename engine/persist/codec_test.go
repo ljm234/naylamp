@@ -30,7 +30,7 @@ func TestCodec_VectorRoundTrip(t *testing.T) {
 	dims := []int{1, 2, 8, 64, 128, 384, 1536}
 
 	for _, dim := range dims {
-		for i := 0; i < 1000; i++ {
+		for i := range 1000 {
 			v := randVector(rng, uint64(i+1), dim)
 			buf := encodeVector(v)
 			got, err := decodeVector(buf)
@@ -75,7 +75,7 @@ func TestCodec_VectorTruncated(t *testing.T) {
 func TestCodec_NodeRoundTrip(t *testing.T) {
 	rng := rand.New(rand.NewPCG(2, 0)) //nolint:gosec // deterministic RNG for reproducible test data, not security
 
-	for i := 0; i < 1000; i++ {
+	for i := range 1000 {
 		numLayers := rng.IntN(4) + 1
 		neighbors := make([][]uint64, numLayers)
 		for l := range neighbors {

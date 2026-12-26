@@ -115,7 +115,7 @@ func converged(nodes map[cluster.NodeID]*Node, ids []cluster.NodeID) bool {
 // driveUntilLeader ticks and pumps until some present node takes office.
 func driveUntilLeader(t *testing.T, nodes map[cluster.NodeID]*Node, ids []cluster.NodeID, rounds int) cluster.NodeID {
 	t.Helper()
-	for r := 0; r < rounds; r++ {
+	for range rounds {
 		if lead := leaderOf(nodes, ids); lead != cluster.None {
 			return lead
 		}
@@ -132,7 +132,7 @@ func driveUntilLeader(t *testing.T, nodes map[cluster.NodeID]*Node, ids []cluste
 // the round budget is spent.
 func driveUntilConverged(t *testing.T, nodes map[cluster.NodeID]*Node, ids []cluster.NodeID, rounds int) bool {
 	t.Helper()
-	for r := 0; r < rounds; r++ {
+	for range rounds {
 		pump(t, nodes, tickAll(t, nodes, ids), 4000)
 		if converged(nodes, ids) {
 			return true

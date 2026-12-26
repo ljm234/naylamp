@@ -38,7 +38,7 @@ func TestRaft_LogMatchingUnderFaults(t *testing.T) {
 		h := newHarness(t, 5, seed, sim)
 		h.waitLeader(400)
 		accepted := 0
-		for step := 0; step < 200; step++ {
+		for step := range 200 {
 			if step%5 == 0 && h.propose(fmt.Appendf(nil, "s%d-p%d", seed, step)) {
 				accepted++
 			}
@@ -167,7 +167,7 @@ func TestRaft_SafetyInvariants_Seeded(t *testing.T) {
 		h := newHarness(t, size, seed, sim)
 		chaos := testRNG(seed + 0xC0FFEE)
 		partitioned := false
-		for step := 0; step < 350; step++ {
+		for step := range 350 {
 			if !partitioned && chaos.Float64() < 0.02 {
 				cut := cluster.NodeID(chaos.IntN(size) + 1) //nolint:gosec // chaos.IntN(size) is in [0,size), the NodeID is always positive
 				for _, id := range h.cfg.IDs() {
@@ -210,8 +210,8 @@ func TestRaft_SafetyInvariants_Seeded(t *testing.T) {
 		got      uint64
 		num, den int
 	}{
-		{"re-elections", uint64(reelections), 1, 4},     //nolint:gosec // a count
-		{"entries committed", uint64(committed), 30, 1}, //nolint:gosec // a count
+		{"re-elections", uint64(reelections), 1, 4},
+		{"entries committed", uint64(committed), 30, 1},
 		{"messages dropped by fault", stats.DroppedByFault, 50, 1},
 		{"messages duplicated", stats.Duplicated, 50, 1},
 		{"messages dropped by partition", stats.DroppedByPartition, 20, 1},
@@ -324,7 +324,7 @@ func TestRaft_PreVoteNotBlockedByDeadLeaderBelief(t *testing.T) {
 		// preCampaign, so electionElapsed is zero and it still believes the dead
 		// leader. prevotes is non-nil only once a pre-vote round has started.
 		reached := false
-		for i := 0; i < 400; i++ {
+		for range 400 {
 			h.tick()
 			if victim.Role() == RoleFollower && victim.prevotes != nil && victim.electionElapsed == 0 {
 				reached = true

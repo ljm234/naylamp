@@ -199,7 +199,7 @@ func rotateNodes(g []nodeAddr, gen int) []nodeAddr {
 	n := len(g)
 	out := make([]nodeAddr, n)
 	shift := gen % n
-	for i := 0; i < n; i++ {
+	for i := range n {
 		out[i] = g[(i+shift)%n]
 	}
 	return out

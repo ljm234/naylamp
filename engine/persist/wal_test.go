@@ -472,7 +472,7 @@ func TestWAL_AnyBitOfTheLastRecord(t *testing.T) {
 			t.Fatalf("bit %d: %d records and %v, want %d", bit, len(got), err, records-1)
 		}
 		for i, rec := range got {
-			if want := makeVec(uint64(i+1), 4); rec.Vector.ID != want.ID || !slices.Equal(rec.Vector.Data, want.Data) { //nolint:gosec // a small index
+			if want := makeVec(uint64(i+1), 4); rec.Vector.ID != want.ID || !slices.Equal(rec.Vector.Data, want.Data) {
 				t.Fatalf("bit %d: record %d came back as %+v", bit, i+1, rec)
 			}
 		}

@@ -518,14 +518,11 @@ func TestRouter_ScatterGatherMatchesBruteForceOracle(t *testing.T) {
 		if !ok || res.Status != StatusOK || res.Exhausted || res.Index != 0 {
 			t.Fatalf("search k=%d did not complete OK: %+v ok=%v", k, res, ok)
 		}
-		bound := k
-		if bound > 10 {
-			bound = 10
-		}
+		bound := min(k, 10)
 		if len(res.Neighbors) != bound {
 			t.Fatalf("search k=%d returned %d neighbors, want %d", k, len(res.Neighbors), bound)
 		}
-		for i := 0; i < bound; i++ {
+		for i := range bound {
 			nb := res.Neighbors[i]
 			// (a) exact ids in the oracle's order.
 			if nb.ID != order[i] {
@@ -834,7 +831,7 @@ func TestRouter_TimeoutRespectsExhaustion(t *testing.T) {
 	// nothing left and retires the op as exhausted.
 	now := cluster.Tick(0)
 	var lastOut [][]byte
-	for step := 0; step < 20; step++ {
+	for step := range 20 {
 		now += retransmitTimeout
 		out, terr := router.Tick(now)
 		if terr != nil {
@@ -1240,7 +1237,7 @@ func routeAlone(t *testing.T, write bool, answer func(cluster.NodeID, cluster.Ti
 	if err != nil {
 		t.Fatalf("start: %v", err)
 	}
-	for now := cluster.Tick(0); now < 1000; now++ {
+	for now := range cluster.Tick(1000) {
 		if now > 0 {
 			if frames, err = router.Tick(now + 1); err != nil {
 				t.Fatalf("tick: %v", err)

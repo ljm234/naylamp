@@ -149,7 +149,7 @@ func countIntactRecords(t *testing.T, store *vector.Store, acked int) int {
 	t.Helper()
 
 	intact := 0
-	for i := 0; i < acked; i++ {
+	for i := range acked {
 		want := vector.Vector{ID: uint64(i + 1), Data: []float32{float32(i), 1, 2, 3}}
 		got, err := store.Get(want.ID)
 		if err != nil {
@@ -185,7 +185,7 @@ func seedWALForCheckpoint(t *testing.T, dir string, segmentBytes int64, acked in
 	idx, store := buildTestIndex(t, 0, 4)
 
 	var lastLSN uint64
-	for i := 0; i < acked; i++ {
+	for i := range acked {
 		v := vector.Vector{ID: uint64(i + 1), Data: []float32{float32(i), 1, 2, 3}}
 		lsn, aerr := wal.Append(OpUpsert, v)
 		if aerr != nil {

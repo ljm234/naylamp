@@ -89,7 +89,7 @@ func Run(cfg Config) error {
 	}
 	orc := newOracle()
 
-	for step := 0; step < cfg.Steps; step++ {
+	for step := range cfg.Steps {
 		// Pick an id in [1, MaxID]. rng.IntN(cfg.MaxID) is in [0, MaxID) and
 		// MaxID is a small positive test parameter, so the +1 result is always
 		// a small positive value that fits in uint64 without overflow.

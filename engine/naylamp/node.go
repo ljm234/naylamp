@@ -1015,7 +1015,7 @@ func decodeImage(b []byte, expectDim int) (*vector.Store, hnsw.IndexSnapshot, er
 	off += 8
 
 	store := vector.NewStore()
-	for i := uint64(0); i < count; i++ {
+	for range count {
 		if len(b)-off < 8+4 {
 			return nil, empty, fmt.Errorf("%w: truncated record header", ErrMalformedImage)
 		}
@@ -1040,7 +1040,7 @@ func decodeImage(b []byte, expectDim int) (*vector.Store, hnsw.IndexSnapshot, er
 			off += 4
 		}
 		if err := store.Insert(vector.Vector{ID: id, Data: vec}); err != nil {
-			return nil, empty, fmt.Errorf("%w: store insert %d: %v", ErrMalformedImage, id, err)
+			return nil, empty, fmt.Errorf("%w: store insert %d: %w", ErrMalformedImage, id, err)
 		}
 	}
 
@@ -1059,7 +1059,7 @@ func decodeImage(b []byte, expectDim int) (*vector.Store, hnsw.IndexSnapshot, er
 	}
 	snap, err := persist.DecodeIndexFromBytes(graph)
 	if err != nil {
-		return nil, empty, fmt.Errorf("%w: %v", ErrMalformedImage, err)
+		return nil, empty, fmt.Errorf("%w: %w", ErrMalformedImage, err)
 	}
 	return store, snap, nil
 }

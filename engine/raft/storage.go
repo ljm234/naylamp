@@ -7,7 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -232,7 +232,7 @@ func (s *Storage) replaySegment(num uint64, final bool) ([]Entry, error) {
 		return nil, fmt.Errorf("raft: read segment %d after offset %d: %w", num, good, err)
 	}
 	if !final {
-		return nil, fmt.Errorf("%w: segment %d at offset %d: %v", ErrCorruptLog, num, good, err)
+		return nil, fmt.Errorf("%w: segment %d at offset %d: %w", ErrCorruptLog, num, good, err)
 	}
 	if terr := f.Truncate(good); terr != nil {
 		return nil, fmt.Errorf("raft: truncate torn tail: %w", terr)
@@ -255,7 +255,7 @@ func readEntries(r io.Reader) (entries []Entry, good int64, err error) {
 		case errors.Is(rerr, io.EOF):
 			return entries, good, nil
 		case persist.IsTorn(rerr):
-			return entries, good, fmt.Errorf("%w: %v", errTornTail, rerr)
+			return entries, good, fmt.Errorf("%w: %w", errTornTail, rerr)
 		case rerr != nil:
 			return entries, good, rerr
 		case typ != persist.BlockRaftEntry:
@@ -263,7 +263,7 @@ func readEntries(r io.Reader) (entries []Entry, good int64, err error) {
 		}
 		e, derr := decodeEntryPayload(payload)
 		if derr != nil {
-			return entries, good, fmt.Errorf("%w: %v", errTornTail, derr)
+			return entries, good, fmt.Errorf("%w: %w", errTornTail, derr)
 		}
 		entries = append(entries, e)
 		good = c.n
@@ -512,7 +512,7 @@ func listRaftSegments(dir string) ([]uint64, error) {
 		}
 		nums = append(nums, n)
 	}
-	sort.Slice(nums, func(i, j int) bool { return nums[i] < nums[j] })
+	slices.Sort(nums)
 	return nums, nil
 }
 

@@ -99,7 +99,7 @@ func TestRaft_ServiceHealth_HealthyLeaderHolds(t *testing.T) {
 	et := r.opts.ElectionTicks
 	termBefore := r.Term()
 
-	for i := 0; i < 40*et; i++ {
+	for range 40 * et {
 		r.NoteClientReached() // the leader served a client this window
 		peerReached(r)
 		r.Tick()
@@ -125,7 +125,7 @@ func TestRaft_ServiceHealth_QuietPeersHoldLeader(t *testing.T) {
 	et := r.opts.ElectionTicks
 	termBefore := r.Term()
 
-	for i := 0; i < 40*et; i++ {
+	for range 40 * et {
 		// A peer answers with its reach bit clear: it exchanged with no client.
 		r.Step(Message{Kind: MsgAppResp, From: 2, To: r.id, Term: r.Term(), Granted: true, LastIndex: r.LastIndex()})
 		r.Tick()
@@ -149,7 +149,7 @@ func TestRaft_ServiceHealth_HysteresisNeedsTwoWindows(t *testing.T) {
 	et := r.opts.ElectionTicks
 
 	// One window of a reaching peer and a mute leader: the counter climbs to one, office held.
-	for i := 0; i < et; i++ {
+	for range et {
 		peerReached(r)
 		r.Tick()
 	}
@@ -219,7 +219,7 @@ func TestRaft_ServiceHealth_FlagOffLeaderHolds(t *testing.T) {
 	et := r.opts.ElectionTicks
 	termBefore := r.Term()
 
-	for i := 0; i < 40*et; i++ {
+	for range 40 * et {
 		r.NoteClientReached() // a no-op while the option is off
 		peerReached(r)        // Reached is ignored: reachedClient stays nil
 		r.Tick()
