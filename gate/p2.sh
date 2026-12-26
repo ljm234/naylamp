@@ -1980,10 +1980,16 @@ PY
 			fail "P2.recover.faithful: node ${n} has no cold copy at $(basename "${copia}"), so it cannot be verified"
 			continue
 		fi
+		# P2.recover.idem needs the copy of node 1 as the cut left it, and
+		# verify-log is about to open this one.
+		if [ "${n}" -eq 1 ]; then
+			rm -rf -- "${OUT_LOCAL}/idem-node1"
+			cp -R "${copia}" "${OUT_LOCAL}/idem-node1"
+		fi
 		verifica "${n}" "${copia}" "${OUT_LOCAL}/verify-node${n}.txt" && rc=0 || rc=$?
 		if [ "${rc}" -eq 0 ]; then
 			fieles=$((fieles + 1))
-			note "node ${n} committed log verifies faithful against the manifest"
+			note "node ${n}: the log that its copy has on disk verifies faithful against the manifest"
 		else
 			note "node ${n} did not verify faithful (exit ${rc}); see verify-node${n}.txt"
 		fi
@@ -2000,9 +2006,11 @@ PY
 	fi
 	end_check P2.recover.faithful
 
+	# The first recovery starts from what the cut left, and the second from what
+	# the first one made of it. If a tail was cut short, only the first one has it.
 	begin_check
 	local h1 h2 r1 r2
-	copia="${OUT_LOCAL}/cold-node1"
+	copia="${OUT_LOCAL}/idem-node1"
 	if [ ! -d "${copia}" ]; then
 		fail "P2.recover.idem: there is no cold copy of node 1"
 		end_check P2.recover.idem
@@ -2019,7 +2027,7 @@ PY
 	if [ "${r1}" -ne 0 ] || [ "${r2}" -ne 0 ]; then
 		fail "P2.recover.idem: state-hash exited ${r1} and ${r2}, so there is no digest to compare"
 	elif [ -n "${h1}" ] && [ "${h1}" = "${h2}" ]; then
-		pass "P2.recover.idem: two recoveries from the same directory give the same digest, ${h1}"
+		pass "P2.recover.idem: a recovery of what the cut left and a second one over it give the same digest, ${h1}"
 	else
 		fail "P2.recover.idem: two recoveries gave [${h1}] and [${h2}]"
 	fi
