@@ -271,8 +271,8 @@ func (t *TCPTransport) socketTimeout() time.Duration {
 // the queue only fills when the peer has already been stalled for longer than
 // anything in it stays useful. The only errors are a closed transport and a
 // peer with no registered address, both immediate. The outbox and its writer
-// are created lazily on the first Send toward a peer, mirroring the old
-// dial-on-demand, so AddPeer stays a pure address registration.
+// are created on the first Send toward a peer, so AddPeer only registers an
+// address and opens nothing.
 func (t *TCPTransport) Send(to NodeID, data []byte) error {
 	t.mu.Lock()
 	if t.closed {
@@ -292,16 +292,15 @@ func (t *TCPTransport) Send(to NodeID, data []byte) error {
 	}
 	t.mu.Unlock()
 
-	// The copy honors the contract that the caller may reuse its buffer the
-	// moment Send returns: the old synchronous write consumed data before
-	// returning, a queue must own its own bytes.
+	// The caller may reuse its buffer the moment Send returns, and the writer
+	// reads the frame later, so the queue needs bytes of its own.
 	frame := make([]byte, len(data))
 	copy(frame, data)
 	select {
 	case ob.ch <- frame:
 	default:
-		// Queue full: the newest frame is the drop. Blocking here instead
-		// would resurrect the exact caller stall this outbox exists to remove.
+		// The queue is full, so the newest frame is the one that is lost. To
+		// wait here would stop the caller, which the outbox is there to avoid.
 	}
 	return nil
 }

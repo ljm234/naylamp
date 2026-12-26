@@ -353,6 +353,6 @@ func TestRaft_CheckQuorum_FlagOffLeaderHolds(t *testing.T) {
 	isolateLeader(h, leadID)
 	h.runTicks(10 * et)
 	if h.nodes[leadID].Role() != RoleLeader {
-		t.Fatalf("with CheckQuorum off an isolated leader must retain office (historical behavior), but it demoted to %v", h.nodes[leadID].Role())
+		t.Fatalf("with CheckQuorum off an isolated leader must retain office, but it demoted to %v", h.nodes[leadID].Role())
 	}
 }

@@ -145,8 +145,7 @@ type outFrame struct {
 // routeFrames decodes every produced frame into a routed send, taking the
 // destination from the frame's own envelope. A frame that does not decode is
 // our own bug: routing stops there and the error is returned for the caller
-// to poison with, while the frames routed before it still go out, exactly the
-// prefix the old under-lock path would have sent.
+// to poison with, while the frames routed before it still go out.
 func routeFrames(frames [][]byte, who string) ([]outFrame, error) {
 	routed := make([]outFrame, 0, len(frames))
 	for _, frame := range frames {
@@ -160,10 +159,9 @@ func routeFrames(frames [][]byte, who string) ([]outFrame, error) {
 }
 
 // sendRouted hands routed frames to the transport, in order. It must run
-// outside the owner's mutex: under TCP a Send toward a dead or partitioned
-// peer can block for the full socket timeout, and a node whose mutex gates
-// every delivery, tick and client call must never be wedged behind one peer's
-// socket. A Send error is ignored: losing a message is normal and
+// outside the owner's mutex, which every delivery, tick and client call takes:
+// how long a Send takes is up to the transport, and a slow one would stop them
+// all. A Send error is ignored: losing a message is normal and
 // retransmission is the protocol's business. The transport handle is set once
 // at construction and never mutated, so reading it without the lock is safe.
 func sendRouted(tr cluster.Transport, routed []outFrame) {

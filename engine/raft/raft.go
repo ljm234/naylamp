@@ -69,8 +69,8 @@ type Options struct {
 }
 
 // DefaultOptions keeps heartbeats well below the election timeout. CheckQuorum
-// is left off so the zero-value default matches the historical behavior; a
-// runtime that wants the liveness guard opts in explicitly.
+// is off here, as in the zero value of Options, so a runtime that wants a leader
+// to step down without a majority has to say so.
 func DefaultOptions() Options { return Options{ElectionTicks: 10, HeartbeatTicks: 2} }
 
 // defaultCheckQuorumWindows is how many consecutive missed windows a leader
