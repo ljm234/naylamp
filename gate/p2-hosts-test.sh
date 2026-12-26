@@ -113,7 +113,7 @@ phases() {
 		done
 		COMPLETED=1
 		EXPECTED="P2.pre.fleet P2.workload.acked P2.cut.fired P2.cut.bytes P2.cut.inflight P2.recover.acked P2.recover.faithful P2.red.daemon P2.red.barrier P2.red.fires P2.hygiene"
-		emit_final_verdict
+		final_verdict
 	' phases "$@"
 }
 

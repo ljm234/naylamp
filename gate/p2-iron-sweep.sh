@@ -3,7 +3,8 @@
 # time in a copy of gate/, runs gate/p2-iron-test.sh there, and says which rows
 # fail. A mistake that makes no row fail is a decision that nobody checks.
 #
-# The copy is made without gate/out. The working tree is not touched.
+# The copy is made without gate/out. The working tree is not touched. A mistake
+# goes in p2.sh, unless another file is named after its description.
 #
 # It is not a step of CI and is run by hand after a change in p2.sh. Each
 # mistake is found by the exact text it replaces, so any edit of those lines
@@ -108,7 +109,7 @@ half() {
 	local label="$1" old="$2" new="$3" what="$4" output failed
 	MISTAKES=$((MISTAKES + 1))
 	HALVES=$((HALVES + 1))
-	cp "${REPO}/gate/p2.sh" "${WORK}/gate/p2.sh"
+	cp "${REPO}"/gate/*.sh "${WORK}/gate/"
 	if ! apply_mistake "${WORK}/gate/p2.sh" "${old}" "${new}"; then
 		printf '%-5s NOT APPLIED   %s\n' "${label}" "${what}"
 		HALVES_WRONG=$((HALVES_WRONG + 1))
@@ -130,8 +131,8 @@ half() {
 mistake() {
 	local label="$1" old="$2" new="$3" failed
 	MISTAKES=$((MISTAKES + 1))
-	cp "${REPO}/gate/p2.sh" "${WORK}/gate/p2.sh"
-	if ! apply_mistake "${WORK}/gate/p2.sh" "${old}" "${new}"; then
+	cp "${REPO}"/gate/*.sh "${WORK}/gate/"
+	if ! apply_mistake "${WORK}/gate/${5:-p2.sh}" "${old}" "${new}"; then
 		printf '%-5s NOT APPLIED   %s\n' "${label}" "$4"
 		SILENT=$((SILENT + 1))
 		return
@@ -345,12 +346,8 @@ mistake M28 '	if [ "${IS_IRON}" -eq 1 ]; then
 	else' \
 'an iron run prints the text of a rehearsal'
 
-mistake M29 '		if [ "${IS_IRON}" -eq 1 ]; then
-			echo "gate: all IRON checks passed (${EXPECTED})"
-		else
-			echo "gate: all rehearsal checks passed (${EXPECTED})"
-		fi' '		echo "gate: all rehearsal checks passed (${EXPECTED})"' \
-'the last line of an iron run says rehearsal'
+mistake M29 '	[ "${IS_IRON}" -eq 0 ] || ALL_PASSED="all IRON checks passed"
+' '' 'the last line of an iron run says rehearsal'
 
 # M31 leaves a script that still runs. A mistake that broke the syntax would
 # stop the bench and show nothing about the row.
@@ -445,7 +442,7 @@ mistake M62 '	case "$(printf '"'"'%s'"'"' "$1" | tail -1)" in
 'the status of the client is looked for anywhere in its output'
 
 mistake M63 '	elif [ "$(verdict_of "$1")" != none ] || [[ "${VERDICTS}" != *" $1="* ]]; then' '	else' \
-'a check that did not run gets a second word in the seal'
+'a check that did not run gets a second word in the seal' verdicts.sh
 
 mistake M64 '	if [ "${acks_in_flight:-0}" -gt 0 ] && [ "${unacked:-0}" -gt 0 ]; then' '	if [ "${acks_in_flight:-0}" -gt 0 ]; then' \
 'P2.cut.inflight passes when the writer had ended before the cut'

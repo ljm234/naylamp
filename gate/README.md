@@ -43,9 +43,11 @@ is bash over `ssh` and `scp`, with a little Python.
 repository. Each one begins with its time, its commit and what each host is and
 runs, and ends with its verdicts.
 
-Six files are loaded by the others. `common.sh` has the hosts and the functions
-that ask them something, `p2-common.sh` what `p2.sh` and `p2-preflight.sh` have
-to agree on, `cert-margin.sh` the time that a certificate must have left,
+Eight files are loaded by the others. `common.sh` has the hosts and the
+functions that ask them something, `verdicts.sh` how a gate keeps its verdicts
+and what it says at the end, `cluster-common.sh` what the gates of a running
+cluster share, `p2-common.sh` what `p2.sh` and `p2-preflight.sh` have to agree
+on, `cert-margin.sh` the time that a certificate must have left,
 `environment.sh` a check of the grep patterns of the script that loads it,
 `mutant.sh` the programs with one line changed that some red arms need, and
 `hosts-common.sh` the three folders that take the place of the hosts in the
@@ -123,6 +125,7 @@ for the key.
 
 | Script | What it tests | In CI |
 |---|---|---|
+| `verdicts-test.sh` | that a gate ends well only when it got to its end and every check that was expected passed | yes |
 | `common_red.sh` | how the gates read a host that answers yes, answers no or does not answer | yes |
 | `lab-test.sh` | every gate that cuts no power, whole, in the lab, one over what the other left, and then some of them over an engine with one line changed | yes |
 | `p1-hosts-test.sh` | whole runs of `p1.sh` on three hosts that are folders of this machine, with the tests of the engine replaced by what they print | yes |

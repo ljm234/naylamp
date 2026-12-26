@@ -68,6 +68,10 @@ export LC_ALL=C
 GATE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=common.sh
 source "${GATE_DIR}/common.sh"
+# shellcheck source=verdicts.sh
+source "${GATE_DIR}/verdicts.sh"
+# shellcheck source=cluster-common.sh
+source "${GATE_DIR}/cluster-common.sh"
 # shellcheck source=mutant.sh
 source "${GATE_DIR}/mutant.sh"
 
@@ -76,7 +80,6 @@ source "${GATE_DIR}/mutant.sh"
 TICK_MS=10
 ELECTION_TICKS=10
 DEMOTE_BOUND_MS=$(( 3 * ELECTION_TICKS * TICK_MS ))
-ELECT_TIMEOUT_S=15     # poll budget for a leader to appear after a restart
 SETTLE_S=5             # let a role change and its readindex line settle in the log
 READ_DEADLINE=8s       # the client's own budget for one linearizable read
 
@@ -105,54 +108,6 @@ esac
 case "${SEED_VEC}" in
 	''|*[!0-9.,-]*) echo "gate: NAYLAMP_READINDEX_VEC must be a comma separated vector, got '${SEED_VEC}'" >&2; exit 2 ;;
 esac
-
-# The registry of verdicts, as in tls.sh and checkquorum.sh.
-VERDICTS=" "
-EXPECTED=""
-COMPLETED=0
-CHECK_FAILED=0
-
-note() { echo "gate: $*"; }
-pass() { echo "gate: PASS $*"; }
-stop() { echo "gate: STOP $*" >&2; exit 1; }
-fail() { echo "gate: FAIL $*" >&2; CHECK_FAILED=1; }
-record_verdict() { VERDICTS="${VERDICTS}$1=$2 "; }
-verdict_of() {
-	case "${VERDICTS}" in
-		*" $1=fail "*) printf fail ;;
-		*" $1=pass "*) printf pass ;;
-		*) printf none ;;
-	esac
-}
-begin_check() { CHECK_FAILED=0; }
-end_check() {
-	if [ "${CHECK_FAILED}" -eq 0 ]; then
-		record_verdict "$1" pass
-	else
-		record_verdict "$1" fail
-	fi
-}
-
-# emit_final_verdict prints one line per expected check and returns 0 only when
-# the run completed and every expected check passed.
-emit_final_verdict() {
-	local id v bad=""
-	for id in ${EXPECTED}; do
-		v="$(verdict_of "${id}")"
-		printf 'gate: verdict %s = %s\n' "${id}" "${v}" >&2
-		if [ "${v}" != pass ]; then bad="${bad} ${id}"; fi
-	done
-	if [ "${COMPLETED}" -ne 1 ]; then
-		echo "gate: NOT A SUCCESS; the run did not reach a clean completion" >&2
-		return 1
-	fi
-	if [ -n "${bad}" ]; then
-		echo "gate: NOT A SUCCESS; checks without a passing verdict:${bad}" >&2
-		return 1
-	fi
-	echo "gate: SUCCESS; every expected check passed" >&2
-	return 0
-}
 
 # heal_node1 removes any isolation from node 1. It repeats each delete until
 # there is no rule left, so a missing or a repeated rule does not stop it.
@@ -186,16 +141,6 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-# leader_role prints a node's last role line, empty if none yet. It returns 2
-# when the host could not be read, which is not the same as having no role line:
-# the read goes through read_on so a cut stream cannot pass for a whole answer.
-leader_role() {
-	local out
-	out="$(read_on "$1" "0 1" 'grep -E "role=" naylamp/logs/node.log 2>/dev/null | tail -1')" || return 2
-	printf '%s' "${out}"
-}
-role_of() { leader_role "$1" | grep -oE 'role=(follower|candidate|leader)' | tail -1 | cut -d= -f2 || true; }
-
 # readindex_count prints how many readindex lines a node has logged. A count
 # that goes up across a read means that a majority confirmed the round. It
 # returns 2 when the count cannot be read, because that is not a count of 0.
@@ -209,95 +154,6 @@ readindex_count() {
 # The log is appended to across restarts, so a node that was stopped keeps its
 # last role line, and that line may say leader. alive_on, from common.sh, says
 # whether the node is running.
-
-# find_leader gives one of three answers. 0: it prints the id of the node whose
-# last role line says leader. 1: every host was read and none says it. 2: none
-# says it, and at least one host could not be read.
-find_leader() {
-	local n ar rl unread=0
-	for n in "${NODE_IDS[@]}"; do
-		ar=0
-		alive_on "$n" || ar=$?
-		if [ "${ar}" -eq 2 ]; then
-			echo "gate: find_leader: node ${n} could not be read and is skipped" >&2
-			unread=1
-			continue
-		fi
-		[ "${ar}" -eq 1 ] && continue
-		# A host can answer the probe above and still not let its log be read.
-		# That is not the same as not being the leader.
-		if ! rl="$(leader_role "$n")"; then
-			echo "gate: find_leader: node ${n} answers alive but its role line could not be read, and is skipped" >&2
-			unread=1
-			continue
-		fi
-		case "${rl}" in *role=leader*) printf '%s' "$n"; return 0 ;; esac
-	done
-	# "There is no leader" and "one of the three could not be read" are
-	# different answers, and the caller has to know which one it got.
-	if [ "${unread}" -eq 1 ]; then
-		return 2
-	fi
-	return 1
-}
-
-# wait_for_leader polls until some node reports leader, within the elect budget.
-wait_for_leader() {
-	local t=0
-	while [ "${t}" -lt "${ELECT_TIMEOUT_S}" ]; do
-		[ -n "$(find_leader || true)" ] && return 0
-		sleep 1; t=$((t + 1))
-	done
-	return 1
-}
-
-# ensure_leader_1 restarts the whole cluster until node 1 leads, up to a limit.
-# The election is random and node 1 wins about one in three. The client can
-# still reach only that leader once its peers are cut off.
-ensure_leader_1() {
-	local tries=0 L rc=0
-	L="$(find_leader)" || rc=$?
-	while [ "${L}" != 1 ]; do
-		tries=$((tries + 1))
-		[ "${tries}" -le "${RESTART_TRIES}" ] || return 1
-		# When a host cannot be read, the note says so. The run can still end
-		# well after it, and "there is no leader" would then be a false line
-		# in its record.
-		if [ "${rc}" -eq 2 ]; then
-			note "the leader could not be named, because the role line of a node could not be read; trying again (attempt ${tries}) to have it on node 1"
-		elif [ -z "${L}" ]; then
-			note "no node reports the leader role; trying again (attempt ${tries}) to have it on node 1"
-		else
-			note "the leader is on node ${L}; trying again (attempt ${tries}) to have it on node 1"
-		fi
-		"${GATE_DIR}/cluster.sh" stop >/dev/null 2>&1 || true
-		"${GATE_DIR}/cluster.sh" start >/dev/null 2>&1 || true
-		wait_for_leader || return 1
-		sleep "${SETTLE_S}"
-		rc=0
-		L="$(find_leader)" || rc=$?
-	done
-	return 0
-}
-
-# client_op runs one client operation on host 1 and adds exit=<code> to its
-# output. The client exits 0 only on StatusOK, 1 on a refusal or a timeout, and 2
-# when it could not start.
-client_op() {
-	local group="1=${PRIV[1]}:${NODE_PORT},2=${PRIV[2]}:${NODE_PORT},3=${PRIV[3]}:${NODE_PORT}"
-	run_on 1 "cd naylamp && NAYLAMP_TLS_CERT=certs/node-${CLIENT_ID}.pem NAYLAMP_TLS_KEY=certs/node-${CLIENT_ID}-key.pem NAYLAMP_TLS_CA=certs/ca.pem ./bin/naylampd client -listen ${PRIV[1]}:${CLIENT_PORT} -group '${group}' $* ; echo exit=\$?" 2>&1
-}
-
-# served says whether the output of a client operation ends in exit=0.
-served() { printf '%s' "$1" | grep -q 'exit=0$'; }
-# refused says whether it ends in exit=1: no result, and not a failure to start.
-refused() { printf '%s' "$1" | grep -q 'exit=1$'; }
-
-# returned says whether the answer to a search names the seed id. The client
-# exits 0 on StatusOK even when the answer is empty or holds other ids, so
-# served alone is not enough. The pattern is closed on both sides, so that id=41
-# does not match id=410.
-returned() { printf '%s' "$1" | grep -qE "(^| )id=${SEED_ID}( |$)"; }
 
 # record_ack adds the seed write to the manifest of the caller, with how it
 # ended, and does nothing when no manifest was named. It is called when the
@@ -315,7 +171,7 @@ precondition() {
 	note "RI.pre: cluster of three healthy, leader relocated onto node 1, seed id=${SEED_ID} vec=${SEED_VEC} written, one linearizable read served"
 	begin_check
 	wait_for_leader || stop "RI.pre: no leader; run cluster.sh start and wait until cluster.sh status shows a leader"
-	if ! ensure_leader_1; then
+	if ! move_leader_to 1; then
 		stop "RI.pre: the leader was not on node 1 after ${RESTART_TRIES} tries. The client runs on that host, and once its peers are cut it can only reach a leader there"
 	fi
 	note "RI.pre: leader is node $(find_leader)"
@@ -335,7 +191,7 @@ precondition() {
 	local base_out
 	base_out="$(client_op -op search -vec "${SEED_VEC}" -k 1 -deadline "${READ_DEADLINE}")"
 	printf '%s\n' "${base_out}"
-	if served "${base_out}" && returned "${base_out}"; then
+	if served "${base_out}" && found "${SEED_ID}" "${base_out}"; then
 		pass "RI.pre: a linearizable read was served on the healthy cluster and it came back with id=${SEED_ID}"
 	elif served "${base_out}"; then
 		fail "RI.pre: the read exited 0 and did not return id=${SEED_ID}"
@@ -364,11 +220,11 @@ green() {
 		end_check RI.green
 		return
 	}
-	if served "${out}" && returned "${out}" && [ "${ri_after:-0}" -gt "${ri_before:-0}" ]; then
+	if served "${out}" && found "${SEED_ID}" "${out}" && [ "${ri_after:-0}" -gt "${ri_before:-0}" ]; then
 		pass "RI.green: the read was served with id=${SEED_ID} in the answer and node 1 logged a new readindex line (${ri_before} -> ${ri_after}); the majority read-index round confirmed and only then was the read answered"
 	elif ! served "${out}"; then
 		fail "RI.green: the read was not served on a healthy majority (no exit=0); either the cluster lost its leader or the read path is broken"
-	elif ! returned "${out}"; then
+	elif ! found "${SEED_ID}" "${out}"; then
 		fail "RI.green: the read exited 0 on a healthy majority and did not return id=${SEED_ID}"
 	else
 		fail "RI.green: the read was served and no new readindex line appeared (${ri_before} -> ${ri_after}), so nothing shows that a majority confirmed it"
@@ -456,10 +312,10 @@ negative() {
 		end_check RI.negative
 		return
 	}
-	if served "${out}" && returned "${out}" && [ "${ri_after:-0}" -gt "${ri_before:-0}" ]; then
+	if served "${out}" && found "${SEED_ID}" "${out}" && [ "${ri_after:-0}" -gt "${ri_before:-0}" ]; then
 		pass "RI.negative: the healed cluster served the read again with id=${SEED_ID} in the answer and leader node ${lead} logged a new readindex line (${ri_before} -> ${ri_after}), so what withheld the read was the partition"
 	else
-		fail "RI.negative: the healed cluster did not serve the read with id=${SEED_ID} and a fresh readindex line (served=$(served "${out}" && echo yes || echo no), returned id=$(returned "${out}" && echo yes || echo no), ${ri_before} -> ${ri_after}), so the partition may not be what withheld the read"
+		fail "RI.negative: the healed cluster did not serve the read with id=${SEED_ID} and a fresh readindex line (served=$(served "${out}" && echo yes || echo no), returned id=$(found "${SEED_ID}" "${out}" && echo yes || echo no), ${ri_before} -> ${ri_after}), so the partition may not be what withheld the read"
 	fi
 	end_check RI.negative
 }
@@ -471,7 +327,7 @@ held() {
 	start_mutant naylampd-no-quorum-check naylamp/node.go 'raftOpts.CheckQuorum = true' 'raftOpts.CheckQuorum = false' \
 		|| stop "RI.held: the nodes without the quorum check did not start"
 	wait_for_leader || stop "RI.held: no leader within ${ELECT_TIMEOUT_S}s over the nodes without the quorum check"
-	ensure_leader_1 || stop "RI.held: the leader was not on node 1 after ${RESTART_TRIES} tries"
+	move_leader_to 1 || stop "RI.held: the leader was not on node 1 after ${RESTART_TRIES} tries"
 	begin_check
 	local before after ri_before ri_after out
 	"${GATE_DIR}/partition.sh" apply 1

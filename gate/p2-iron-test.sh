@@ -662,8 +662,8 @@ red_row 17bi "yes||" "$([ "${ONLY_HOSTS}" -gt 0 ] && echo yes || echo no)|${NOT_
 SAVED_IRON="${IS_IRON}"; SAVED_EXPECTED="${EXPECTED}"; SAVED_VERDICTS="${VERDICTS}"
 SAVED_COMPLETED="${COMPLETED}"; SAVED_STARTED="${RUN_STARTED}"
 EXPECTED="P2.build"; VERDICTS=" P2.build=pass "; COMPLETED=1; RUN_STARTED=1
-IS_IRON=1; CLOSING_IRON="$(emit_final_verdict 2>/dev/null)"
-IS_IRON=0; CLOSING_REHEARSAL="$(emit_final_verdict 2>/dev/null)"
+IS_IRON=1; CLOSING_IRON="$(final_verdict 2>/dev/null)"
+IS_IRON=0; CLOSING_REHEARSAL="$(final_verdict 2>/dev/null)"
 row 17bd "1|0" "$(printf '%s' "${CLOSING_IRON}" | grep -c 'all IRON checks passed')|$(printf '%s' "${CLOSING_IRON}" | grep -c 'rehearsal')" "the last line of a run on the hosts does not say rehearsal"
 red_row 17be "1" "$(printf '%s' "${CLOSING_REHEARSAL}" | grep -c 'all rehearsal checks passed')" "and the one of the rehearsal does"
 IS_IRON="${SAVED_IRON}"; EXPECTED="${SAVED_EXPECTED}"; VERDICTS="${SAVED_VERDICTS}"

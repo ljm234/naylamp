@@ -42,6 +42,10 @@ export LC_ALL=C
 GATE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=common.sh
 source "${GATE_DIR}/common.sh"
+# shellcheck source=verdicts.sh
+source "${GATE_DIR}/verdicts.sh"
+# shellcheck source=cluster-common.sh
+source "${GATE_DIR}/cluster-common.sh"
 # shellcheck source=mutant.sh
 source "${GATE_DIR}/mutant.sh"
 
@@ -54,73 +58,11 @@ BOUND_TICKS=$(( (HYST_WINDOWS + 1) * ELECTION_TICKS ))
 BOUND_MS=$(( BOUND_TICKS * TICK_MS ))
 SETTLE_S=10            # about 33x the 300ms bound; the red hold and the negative control
 DEMOTE_TIMEOUT_S=15    # poll budget for the green step-down (true bound is sub-second)
-ELECT_TIMEOUT_S=15     # poll budget for the majority to elect a new leader
 CONVERGE_TIMEOUT_S=30  # poll budget for reconvergence after heal
 POLL_S=1
 
-# The registry of verdicts, as in tls.sh. record_verdict is called once per
-# check. EXPECTED is the set the subcommand must pass. COMPLETED is set
-# only after the last check. CHECK_FAILED is the flag that fail() raises
-# within a check.
-VERDICTS=" "
-EXPECTED=""
-COMPLETED=0
-CHECK_FAILED=0
+# What the last wait took, in seconds.
 WAITED=0
-
-pass() { echo "gate: PASS $*"; }
-note() { echo "gate: $*"; }
-fail() { echo "gate: FAIL $*" >&2; CHECK_FAILED=1; }
-stop() { echo "gate: STOP $*" >&2; exit 1; }
-
-record_verdict() { VERDICTS="${VERDICTS}$1=$2 "; }
-verdict_of() {
-	case "${VERDICTS}" in
-		*" $1=fail "*) printf fail ;;
-		*" $1=pass "*) printf pass ;;
-		*) printf none ;;
-	esac
-}
-begin_check() { CHECK_FAILED=0; }
-end_check() {
-	if [ "${CHECK_FAILED}" -eq 0 ]; then
-		record_verdict "$1" pass
-	else
-		record_verdict "$1" fail
-	fi
-}
-
-# emit_final_verdict prints one line per expected check and returns 0 only when
-# the run completed and every expected check passed. It has no side effects; the
-# trap sets the exit code.
-emit_final_verdict() {
-	[ -z "${EXPECTED}" ] && return 0
-	local id v bad=""
-	for id in ${EXPECTED}; do
-		v="$(verdict_of "${id}")"
-		printf 'gate: verdict %s = %s\n' "${id}" "${v}" >&2
-		if [ "${v}" != pass ]; then
-			bad="${bad} ${id}(${v})"
-		fi
-	done
-	if [ "${COMPLETED}" -eq 1 ] && [ -z "${bad}" ]; then
-		echo "gate: all checks passed (${EXPECTED})"
-		return 0
-	fi
-	if [ -n "${bad}" ]; then
-		echo "gate: NOT A SUCCESS; checks without a passing verdict:${bad}" >&2
-	else
-		echo "gate: NOT A SUCCESS; the run did not reach a clean completion" >&2
-	fi
-	return 1
-}
-
-# run_on_ok runs a remote command whose failure must not abort the gate, for
-# teardown only: a delete of a rule that is not there is not an error.
-run_on_ok() {
-	run_on "$@" || true
-	return 0
-}
 
 # teardown removes any peer isolation this run may have left on any node, looping
 # the delete so it clears even duplicate rules from an earlier aborted run. It runs
@@ -156,55 +98,8 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-# leader_role prints a node's last role line, empty if none yet. It returns 2
-# when the read cannot be made whole; polls ignore that and treat it as "not
-# yet", which costs them a timeout at worst, while verdicts check the status.
-leader_role() {
-	local out
-	out="$(read_on "$1" "0 1" 'grep -E "role=" naylamp/logs/node.log 2>/dev/null | tail -1')" || return 2
-	printf '%s' "${out}"
-}
-
-# role_of prints the role word (follower, candidate, or leader) of a node's last
-# role line; leaderfield_of prints the leader= id of that same line. Both reduce
-# to the exact field so ssh noise cannot masquerade as a value.
-role_of() { leader_role "$1" | grep -oE 'role=(follower|candidate|leader)' | tail -1 | cut -d= -f2 || true; }
+# leaderfield_of prints the id of the leader that a node's last role line names.
 leaderfield_of() { leader_role "$1" | grep -oE 'leader=[0-9]+' | tail -1 | cut -d= -f2 || true; }
-
-# role_line_count prints how many role lines a node has logged. The daemon logs
-# one only on a change, so a count that does not move during the wait shows that
-# the node did not lose the lead and win it back. It returns 2 when the count
-# cannot be read: two empty strings would compare equal, and the check would
-# pass on data nobody read. grep exits 1 when there is no role line yet, which
-# is a valid 0.
-role_line_count() {
-	local c
-	c="$(read_on "$1" "0 1" 'grep -cE "role=" naylamp/logs/node.log 2>/dev/null')" || return 2
-	printf '%s' "${c}" | tr -dc '0-9'
-}
-
-# find_leader gives one of three answers. 0: it prints the id of the node whose
-# last role line says leader. 1: every host was read and none says it. 2: none
-# says it, and at least one host could not be read.
-find_leader() {
-	local n rl unread=0
-	for n in "${NODE_IDS[@]}"; do
-		# leader_role returns 2 for a host that cannot be read, which is not the
-		# same as a follower.
-		if ! rl="$(leader_role "$n")"; then
-			echo "gate: find_leader: node ${n} could not be read and is skipped" >&2
-			unread=1
-			continue
-		fi
-		case "${rl}" in *role=leader*) printf '%s' "$n"; return 0 ;; esac
-	done
-	# "There is no leader" and "one of the three could not be read" are
-	# different answers, and the caller has to know which one it got.
-	if [ "${unread}" -eq 1 ]; then
-		return 2
-	fi
-	return 1
-}
 
 # alive_on, from common.sh, tells a leader that is cut off from one that
 # crashed. Neither writes a new role line, so only the pid tells them apart.

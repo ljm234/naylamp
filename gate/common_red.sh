@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# common_red.sh: the tests of common.sh, and of the parts of other gates that
-# read what a host answers.
+# common_red.sh: the tests of common.sh and cluster-common.sh, and of the parts
+# of other gates that read what a host answers.
 #
 # They run ask_on, read_on and alive_on against a stub of ssh, which runs the
 # remote commands for real, with bash, inside made-up home folders. Only sudo
 # iptables is replaced. The rows cover the three answers of those functions,
-# `omnibus.sh hygiene` from end to end, and the functions of omnibus.sh,
-# servicehealth.sh, tls.sh and checkquorum.sh that decide something by them,
-# taken from each script by their text.
+# `omnibus.sh hygiene` from end to end, and the functions that decide something
+# by them. The ones of omnibus.sh, tls.sh and checkquorum.sh are taken from each
+# script by their text.
 #
 # The stub cannot be taken for the real ssh. It answers only for the made-up
 # hosts of NAYLAMP_GATE_HOSTS and only with NAYLAMP_RED_ARM=1. Otherwise it says
@@ -24,7 +24,6 @@ echo "BENCH: common_red"
 
 GATE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 RED="${GATE_DIR}/out/common-red"
-REAL_GATE_DIR="${GATE_DIR}"
 
 ROWS=0
 FAILURES=0
@@ -274,9 +273,11 @@ out="$("${RED}/bin/ssh" -n ubuntu@203.0.113.12 'grep -E "role=" naylamp/logs/nod
 row "0p" "255/" "${rc}/${out}" "and only the read of its log fails"
 printf '' > "${RED}/state/2.mode"
 
-# ---- common.sh, sourced once ----
+# ---- the real files, sourced once ----
 
 source "${GATE_DIR}/common.sh"
+source "${GATE_DIR}/verdicts.sh"
+source "${GATE_DIR}/cluster-common.sh"
 
 # ---- A: ask_on ----------------------------------------------------------------
 
@@ -386,12 +387,12 @@ printf 'red-arm fake naylampd, same build everywhere\n' > "${RED}/home/3/naylamp
 # tcpdump, openssl, a host that captures traffic, and certificates.
 #
 # If the text stopped matching, awk would give nothing and the rows below would
-# test nothing. So what comes out has to be long enough and to hold read_on.
+# test nothing. So what comes out has to be long enough and to hold leader_role.
 hc_src="$(awk '/^health_check\(\) \{/{f=1} f{print} f&&/^\}$/{exit}' "${GATE_DIR}/tls.sh")"
 hc_lines="$(printf '%s\n' "${hc_src}" | grep -c . || true)"
-case "${hc_src}" in *read_on*) hc_form=yes ;; *) hc_form=no ;; esac
+case "${hc_src}" in *leader_role*) hc_form=yes ;; *) hc_form=no ;; esac
 if [ "${hc_lines}" -lt 10 ] || [ "${hc_form}" != yes ]; then
-	echo "common_red: health_check was not found whole in tls.sh (${hc_lines} lines, read_on in it: ${hc_form}), so the rows E would test nothing" >&2
+	echo "common_red: health_check was not found whole in tls.sh (${hc_lines} lines, leader_role in it: ${hc_form}), so the rows E would test nothing" >&2
 	exit 1
 fi
 eval "${hc_src}"
@@ -425,27 +426,10 @@ cp "${RED}/state/node1.log.kept" "${RED}/home/1/naylamp/logs/node.log"
 # ---- F: the third answer of find_leader ----
 #
 # The state is a host that is alive and leads, and whose log cannot be read.
-# find_leader must not answer that there is no leader.
-#
-# It has two forms. The one of omnibus.sh asks alive_on before it reads the
-# log, and the one of servicehealth.sh does not. The first has two ways to its
-# third answer, a probe of the process and a role line that cannot be read,
-# and each has a row. A dead node has a row too, because it must not give the
-# third answer.
-#
-# fl_take takes a function by its text and leaves it in fl_src. The check is
-# made in the main shell. Inside `eval "$(...)"` its exit would only end a
-# subshell, eval would take an empty text, and the previous definition would
-# stay in use.
-fl_src=""
-fl_take() { # $1 file, $2 function, $3 fewest lines, $4 text it has to hold
-	fl_src="$(awk -v fn="^$2\\\\(\\\\) \\\\{" '$0 ~ fn {f=1} f{print} f&&/^\}$/{exit}' "$1")"
-	if [ "$(printf '%s\n' "${fl_src}" | grep -c . || true)" -lt "$3" ] || ! grep -q -- "$4" <<< "${fl_src}"; then
-		echo "common_red: ${2} was not found whole in ${1}, so the rows F would test nothing" >&2
-		return 1
-	fi
-	return 0
-}
+# find_leader must not answer that there is no leader. It has two ways to its
+# third answer, a probe of the process and a role line that cannot be read, and
+# each has a row. A dead node has a row too, because it must not give the third
+# answer.
 
 # The state of this section: the three nodes have a live pid, so alive_on
 # answers 0 unless the mode says otherwise, and each row sets up the rest.
@@ -457,11 +441,6 @@ for n in 1 2 3; do printf '%s' "$$" > "${RED}/home/${n}/naylamp/naylampd.pid"; d
 FOLLOWER_LINES='2026-08-25T00:00:01Z role=follower leader=0 term=0\n2026-08-25T00:00:13Z role=follower leader=2 term=2\n'
 LEADER_LINES='2026-08-25T00:00:01Z role=follower leader=0 term=0\n2026-08-25T00:00:12Z role=leader leader=%s term=2\n'
 
-fl_take "${GATE_DIR}/omnibus.sh" leader_role 4 read_on || exit 1
-eval "${fl_src}"
-fl_take "${GATE_DIR}/omnibus.sh" find_leader 14 'unread=1' || exit 1
-eval "${fl_src}"
-
 # Node 2 is the leader and its log cannot be read; the other two are followers.
 printf "${FOLLOWER_LINES}" > "${RED}/home/1/naylamp/logs/node.log"
 printf "${LEADER_LINES}" 2 > "${RED}/home/2/naylamp/logs/node.log"
@@ -470,13 +449,13 @@ printf 'nolog' > "${RED}/state/2.mode"
 lr=0; leader_role 2 >/dev/null || lr=$?
 row "F1" "2" "${lr}" "leader_role: a host whose log cannot be read: 2"
 rc=0; out="$(find_leader 2>/dev/null)" || rc=$?
-row "F2" "2/" "${rc}/${out}" "find_leader of omnibus.sh: none leads and the log of one cannot be read: 2"
+row "F2" "2/" "${rc}/${out}" "find_leader: none leads and the log of one cannot be read: 2"
 printf '' > "${RED}/state/2.mode"
 
 # The other way in: what cannot be read is whether the node is alive.
 printf 'down' > "${RED}/state/2.mode"
 rc=0; out="$(find_leader 2>/dev/null)" || rc=$?
-row "F3" "2/" "${rc}/${out}" "find_leader of omnibus.sh: none leads and one does not say whether it is alive: 2"
+row "F3" "2/" "${rc}/${out}" "find_leader: none leads and one does not say whether it is alive: 2"
 printf '' > "${RED}/state/2.mode"
 
 # And the case it must not be confused with: a dead node does not give the third
@@ -488,23 +467,14 @@ printf '%s' "${dead}" > "${RED}/home/3/naylamp/naylampd.pid"
 # looks at the dead node, and this row would test something else.
 printf "${FOLLOWER_LINES}" > "${RED}/home/2/naylamp/logs/node.log"
 rc=0; out="$(find_leader 2>/dev/null)" || rc=$?
-row "F4" "1/" "${rc}/${out}" "find_leader of omnibus.sh: none leads and one is dead: 1"
+row "F4" "1/" "${rc}/${out}" "find_leader: none leads and one is dead: 1"
 printf '%s' "$$" > "${RED}/home/3/naylamp/naylampd.pid"
-
-# The form without that check, on the same state.
-fl_take "${GATE_DIR}/servicehealth.sh" find_leader 12 'unread=1' || exit 1
-eval "${fl_src}"
-printf "${LEADER_LINES}" 2 > "${RED}/home/2/naylamp/logs/node.log"
-printf 'nolog' > "${RED}/state/2.mode"
-rc=0; out="$(find_leader 2>/dev/null)" || rc=$?
-row "F5" "2/" "${rc}/${out}" "find_leader of servicehealth.sh: none leads and the log of one cannot be read: 2"
-printf '' > "${RED}/state/2.mode"
 
 # 2 does not take the place of 1: with every host readable and no leader,
 # the answer is a plain no.
 printf "${FOLLOWER_LINES}" > "${RED}/home/2/naylamp/logs/node.log"
 rc=0; out="$(find_leader 2>/dev/null)" || rc=$?
-row "F6" "1/" "${rc}/${out}" "find_leader of servicehealth.sh: none leads and the three are read: 1"
+row "F5" "1/" "${rc}/${out}" "find_leader: none leads and the three are read: 1"
 
 # A leader that is found is a leader even when another host cannot be read.
 # The unreadable one comes before the leader; after it, the function would
@@ -512,15 +482,15 @@ row "F6" "1/" "${rc}/${out}" "find_leader of servicehealth.sh: none leads and th
 printf 'nolog' > "${RED}/state/1.mode"
 printf "${LEADER_LINES}" 3 > "${RED}/home/3/naylamp/logs/node.log"
 rc=0; out="$(find_leader 2>/dev/null)" || rc=$?
-row "F7" "0/3" "${rc}/${out}" "find_leader of servicehealth.sh: a leader found after a host that cannot be read is the leader"
+row "F6" "0/3" "${rc}/${out}" "find_leader: a leader found after a host that cannot be read is the leader"
 printf '' > "${RED}/state/1.mode"
 
-# ---- F8: the note, from end to end, on a path that ends well ----
+# ---- F7 and F8: move_leader_to ----
 #
-# The loop prints its note, a later look finds a leader, the function returns 0
-# and the run goes on, so the note stays in the record of a run that passed. The
-# cluster.sh of this row makes the log of node 2 readable again when it is told
-# to start, as a real start would.
+# F7 is the note that it prints, on a path that ends well. A later look finds a
+# leader where it is wanted and the run goes on, so the note stays in the record
+# of a run that passed. The cluster.sh of these rows makes the log of node 2
+# readable again when it is told to start, as a real start would.
 #
 # Both outputs are captured: the note does not name the host, and find_leader
 # names it on stderr.
@@ -531,54 +501,67 @@ cat > "${RED}/fakegate/cluster.sh" <<'FAKE'
 exit 0
 FAKE
 chmod +x "${RED}/fakegate/cluster.sh"
-# find_leader goes back to the one of omnibus.sh, which is where the
-# function of this row comes from. The message this row counts is
-# different in the two forms.
-fl_take "${GATE_DIR}/omnibus.sh" find_leader 14 'unread=1' || exit 1
-eval "${fl_src}"
 
-# The three logs are set, not only the two this row looks at. F7 left node 3 as
+# The three logs are set, not only the two this row looks at. F6 left node 3 as
 # the leader, and with a leader to be read the loop would not start.
 printf "${FOLLOWER_LINES}" > "${RED}/home/1/naylamp/logs/node.log"
 printf "${LEADER_LINES}" 2 > "${RED}/home/2/naylamp/logs/node.log"
 printf "${FOLLOWER_LINES}" > "${RED}/home/3/naylamp/logs/node.log"
 printf 'nolog' > "${RED}/state/2.mode"
-note_out="$(
+# moved <node>...: what move_leader_to says and answers, with the cluster.sh above
+# and without its waits.
+moved() {
 	set +e
 	exec 2>&1
 	GATE_DIR="${RED}/fakegate"
 	RESTART_TRIES=3
 	RELOCATE_SETTLE_S=0
-	note() { echo "gate: $*"; }
 	wait_for_leader() { return 0; }
-	eval "$(awk '/^ensure_leader_off_1\(\) \{/{f=1} f{print} f&&/^\}$/{exit}' "${REAL_GATE_DIR}/omnibus.sh")"
-	ensure_leader_off_1
+	move_leader_to "$@"
 	echo "rc=$?"
-)"
+}
+note_out="$(moved 2 3)"
 says="$(printf '%s\n' "${note_out}" | grep -c 'could not be named' || true)"
 names_it="$(printf '%s\n' "${note_out}" | grep -c 'find_leader: node 2 .*could not be read' || true)"
 lies="$(printf '%s\n' "${note_out}" | grep -c 'leader is on node none' || true)"
 green="$(printf '%s\n' "${note_out}" | grep -c '^rc=0$' || true)"
-row "F8" "1/1/0/1" "${says}/${names_it}/${lies}/${green}" "ensure_leader_off_1 says that the leader could not be named, and why, and goes on to its end"
+row "F7" "1/1/0/1" "${says}/${names_it}/${lies}/${green}" "move_leader_to says that the leader could not be named, and why, and goes on to its end"
 printf '' > "${RED}/state/2.mode"
+
+# F8: node 2 leads and goes on leading after each restart, and node 1 is wanted.
+note_out="$(moved 1)"
+tried="$(printf '%s\n' "${note_out}" | grep -c 'the leader is on node 2; trying again (attempt [123] of 3) to have it on node 1$' || true)"
+row "F8" "3/rc=1" "${tried}/$(printf '%s\n' "${note_out}" | tail -1)" "move_leader_to gives up after its number of tries"
 cp "${RED}/state/node1.log.f" "${RED}/home/1/naylamp/logs/node.log"
 cp "${RED}/state/node2.log.f" "${RED}/home/2/naylamp/logs/node.log"
 cp "${RED}/state/node3.log.f" "${RED}/home/3/naylamp/logs/node.log"
 cp "${RED}/state/node1.pid.f" "${RED}/home/1/naylamp/naylampd.pid"
 
-# ---- F9 and F10: two functions of the other gates ----
+# ---- F9 and F10: two more functions ----
 
-# F9: a phase of servicehealth.sh starts on clean hosts or does not start. Here
-# the removal fails on node 3.
-fl_take "${GATE_DIR}/servicehealth.sh" wipe_hosts 6 'run_on' || exit 1
+# F9: a run starts on clean hosts or does not start. Here the removal fails on
+# node 3.
 wiped="$(
 	run_on() { [ "$1" != 3 ]; }
 	stop() { echo "stopped at node ${n}"; exit 1; }
-	eval "${fl_src}"
 	wipe_hosts
 	echo "went on"
 )" || true
-row "F9" "stopped at node 3" "${wiped}" "wipe_hosts of servicehealth.sh: a host that cannot be cleared ends the run"
+row "F9" "stopped at node 3" "${wiped}" "wipe_hosts: a host that cannot be cleared ends the run"
+
+# fl_take takes a function by its text and leaves it in fl_src. The check is
+# made in the main shell. Inside `eval "$(...)"` its exit would only end a
+# subshell, eval would take an empty text, and the previous definition would
+# stay in use.
+fl_src=""
+fl_take() { # $1 file, $2 function, $3 fewest lines, $4 text it has to hold
+	fl_src="$(awk -v fn="^$2\\\\(\\\\) \\\\{" '$0 ~ fn {f=1} f{print} f&&/^\}$/{exit}' "$1")"
+	if [ "$(printf '%s\n' "${fl_src}" | grep -c . || true)" -lt "$3" ] || ! grep -q -- "$4" <<< "${fl_src}"; then
+		echo "common_red: ${2} was not found whole in ${1}, so its rows would test nothing" >&2
+		return 1
+	fi
+	return 0
+}
 
 # F10: the times of omnibus.sh. Only the first line is a write acknowledged at
 # its first attempt.
@@ -594,10 +577,6 @@ row "F10" "1 40000" "$(first_attempts "${RED}/state/samples")" "first_attempts o
 # converged. That answer reaches a note, and the note would say something false
 # in the record of a run that passed.
 #
-# leader_role is taken from this same script, checkquorum.sh, and not left as
-# section F had it, so that the rows speak of one file.
-fl_take "${GATE_DIR}/checkquorum.sh" leader_role 4 read_on || exit 1
-eval "${fl_src}"
 fl_take "${GATE_DIR}/checkquorum.sh" cluster_converged 18 'return 2' || exit 1
 eval "${fl_src}"
 fl_take "${GATE_DIR}/checkquorum.sh" wait_converged 16 'return 2' || exit 1

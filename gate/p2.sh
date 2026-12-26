@@ -55,6 +55,8 @@ case "${P2_DIM:-}" in
 		exit 2
 		;;
 esac
+# shellcheck source=verdicts.sh
+. "${GATE_DIR}/verdicts.sh"
 DIM="${P2_DIM}"
 REPO_DIR="$(cd "${GATE_DIR}/.." && pwd)"
 OUT_DIR="${GATE_DIR}/out"
@@ -165,12 +167,7 @@ else
 fi
 CERT_DIR="${OUT_DIR}/certs"
 
-VERDICTS=" "
-EXPECTED=""
-COMPLETED=0
-RUN_STARTED=0
-CHECK_FAILED=0
-EMITTED=0
+EMITTED=0   # 1 once the verdicts have been printed
 # What the seal says about the run. It is here because the seal is written in
 # phase_hygiene_iron and finished in on_exit, and neither one calls the
 # other. SEAL_WRITTEN_HERE is 1 only when this run wrote the seal.
@@ -185,67 +182,17 @@ IN_FLIGHT_PID=""
 # logs are in its output.
 HOSTS_IN_USE=0
 
-note() { printf 'gate: %s\n' "$*" >&2; }
-pass() { printf 'gate: PASS %s\n' "$*" >&2; }
-fail() { CHECK_FAILED=1; printf 'gate: FAIL %s\n' "$*" >&2; }
-stop() { printf 'gate: STOP %s\n' "$*" >&2; exit 1; }
+# Many functions of this gate answer on stdout, so what it says goes to stderr.
+note() { echo "gate: $*" >&2; }
+pass() { echo "gate: PASS $*" >&2; }
 
-record_verdict() { VERDICTS="${VERDICTS}$1=$2 "; }
-# A fail wins over a none, and a none over a pass, as in gate/p1.sh. A check
-# that did not run stays that way even if a later line marks it pass.
-verdict_of() {
-	case "${VERDICTS}" in
-		*" $1=fail "*) printf fail ;;
-		*" $1=none "*) printf none ;;
-		*" $1=pass "*) printf pass ;;
-		*) printf none ;;
-	esac
-}
-begin_check() { CHECK_FAILED=0; }
-# end_check <verdict>: a check that failed gives fail. One that was already given
-# as not run keeps that word, so the seal has one word for it and not two.
-end_check() {
-	if [ "${CHECK_FAILED}" -ne 0 ]; then
-		record_verdict "$1" fail
-	elif [ "$(verdict_of "$1")" != none ] || [[ "${VERDICTS}" != *" $1="* ]]; then
-		record_verdict "$1" pass
-	fi
-}
-not_run() {
-	local id="$1"; shift
-	record_verdict "${id}" none
-	printf 'gate: NOT RUN %s: %s\n' "${id}" "$*" >&2
-}
-
-emit_final_verdict() {
+# final_verdict prints the verdicts, once. The last line of a run on the hosts
+# says that it was one.
+final_verdict() {
 	EMITTED=1
-	if [ -z "${EXPECTED}" ]; then
-		[ "${RUN_STARTED}" -eq 0 ] && return 0
-		echo "gate: NOT A SUCCESS; the run ended before its first check" >&2
-		return 1
-	fi
-	local id v bad=""
-	for id in ${EXPECTED}; do
-		v="$(verdict_of "${id}")"
-		printf 'gate: verdict %s = %s\n' "${id}" "${v}" >&2
-		[ "${v}" != pass ] && bad="${bad} ${id}(${v})"
-	done
-	if [ "${COMPLETED}" -eq 1 ] && [ -z "${bad}" ]; then
-		# The last line of a run on the hosts says that it was one. The text of
-		# the rehearsal is matched by gate/p2-guard-test.sh.
-		if [ "${IS_IRON}" -eq 1 ]; then
-			echo "gate: all IRON checks passed (${EXPECTED})"
-		else
-			echo "gate: all rehearsal checks passed (${EXPECTED})"
-		fi
-		return 0
-	fi
-	if [ -n "${bad}" ]; then
-		echo "gate: NOT A SUCCESS; checks without a passing verdict:${bad}" >&2
-	else
-		echo "gate: NOT A SUCCESS; the run did not reach a clean completion" >&2
-	fi
-	return 1
+	ALL_PASSED="all rehearsal checks passed"
+	[ "${IS_IRON}" -eq 0 ] || ALL_PASSED="all IRON checks passed"
+	emit_final_verdict
 }
 
 # ---- times ----
@@ -2663,7 +2610,7 @@ on_exit() {
 	fi
 	if [ "${RUN_STARTED}" -eq 1 ] && [ "${EMITTED}" -eq 0 ]; then
 		echo "gate: the run stopped before its verdicts, so nothing above is a result" >&2
-		emit_final_verdict || true
+		final_verdict || true
 		[ "${rc}" -eq 0 ] && rc=1
 	fi
 	exit "${rc}"
@@ -2769,7 +2716,7 @@ main() {
 		echo "note: the load is empty when the subcommand does not run phase_provenance"
 	} > "${OUT_LOCAL}/timings.txt"
 	note "timings written to $(basename "${OUT_LOCAL}")/timings.txt"
-	emit_final_verdict
+	final_verdict
 }
 
 # NAYLAMP_P2_SOURCE_ONLY=1 defines the functions and runs nothing.

@@ -61,6 +61,10 @@ export LC_ALL=C
 GATE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=common.sh
 source "${GATE_DIR}/common.sh"
+# shellcheck source=verdicts.sh
+source "${GATE_DIR}/verdicts.sh"
+# shellcheck source=cluster-common.sh
+source "${GATE_DIR}/cluster-common.sh"
 
 REPO_DIR="$(cd "${GATE_DIR}/.." && pwd)"
 
@@ -69,9 +73,6 @@ TICK_MS=10
 ELECTION_TICKS=10
 WINDOW_MS=$(( ELECTION_TICKS * TICK_MS ))
 POLL_S=1
-ELECT_TIMEOUT_S=15          # 150x the election window
-RELOCATE_SETTLE_S=5
-RESTART_TRIES=8             # bounded redraws to land leadership off node 1
 OP_DEADLINE=8s              # above the 4.5s the client spends on its own retries
 FAILOVER_S=25               # an election and five operations of the client
 HEAL_SETTLE_S=15            # time for the healed node to rejoin as a follower
@@ -150,75 +151,6 @@ choose_folder() {
 # stopped because the hosts do not answer does not wait for twelve more
 # connections.
 HOSTS_REACHABLE=0
-# Tells a wrong subcommand from a run that began and then stopped. Only the
-# second has something to say about cleaning up.
-RUN_STARTED=0
-
-# ---- registry of verdicts, as in servicehealth.sh ----
-VERDICTS=" "
-EXPECTED=""
-COMPLETED=0
-CHECK_FAILED=0
-FIRST_DIGEST=""
-SAME_BINARY=0
-
-pass() { echo "gate: PASS $*"; }
-note() { echo "gate: $*"; }
-fail() { echo "gate: FAIL $*" >&2; CHECK_FAILED=1; }
-stop() { echo "gate: STOP $*" >&2; exit 1; }
-
-record_verdict() { VERDICTS="${VERDICTS}$1=$2 "; }
-verdict_of() {
-	case "${VERDICTS}" in
-		*" $1=fail "*) printf fail ;;
-		*" $1=pass "*) printf pass ;;
-		*) printf none ;;
-	esac
-}
-begin_check() { CHECK_FAILED=0; }
-end_check() {
-	if [ "${CHECK_FAILED}" -eq 0 ]; then
-		record_verdict "$1" pass
-	else
-		record_verdict "$1" fail
-	fi
-}
-
-# An empty EXPECTED passes only before the run begins, which is the case of a
-# wrong subcommand. After that it is a failure. EXPECTED is empty until the
-# dispatch at the end of this file, so a signal that arrived before it would
-# otherwise end the script with status 0 and no phase run. It also covers a
-# subcommand that forgot to set EXPECTED.
-emit_final_verdict() {
-	if [ -z "${EXPECTED}" ]; then
-		[ "${RUN_STARTED}" -eq 0 ] && return 0
-		echo "gate: NOT A SUCCESS; the run ended before its first check" >&2
-		return 1
-	fi
-	local id v bad=""
-	for id in ${EXPECTED}; do
-		v="$(verdict_of "${id}")"
-		printf 'gate: verdict %s = %s\n' "${id}" "${v}" >&2
-		if [ "${v}" != pass ]; then
-			bad="${bad} ${id}(${v})"
-		fi
-	done
-	if [ "${COMPLETED}" -eq 1 ] && [ -z "${bad}" ]; then
-		echo "gate: all checks passed (${EXPECTED})"
-		return 0
-	fi
-	if [ -n "${bad}" ]; then
-		echo "gate: NOT A SUCCESS; checks without a passing verdict:${bad}" >&2
-	else
-		echo "gate: NOT A SUCCESS; the run did not reach a clean completion" >&2
-	fi
-	return 1
-}
-
-run_on_ok() {
-	run_on "$@" || true
-	return 0
-}
 
 # copy_from <node id> <remote path> <local path>: copies a path from a host.
 # common.sh has only copy_to, and this gate has to bring copies and logs back to
@@ -330,45 +262,6 @@ trap 'exit 143' TERM
 
 # ---- what is read from the hosts ----
 
-leader_role() {
-	local out
-	out="$(read_on "$1" "0 1" 'grep -E "role=" naylamp/logs/node.log 2>/dev/null | tail -1')" || return 2
-	printf '%s' "${out}"
-}
-
-role_of() { leader_role "$1" | grep -oE 'role=(follower|candidate|leader)' | tail -1 | cut -d= -f2 || true; }
-
-# find_leader gives one of three answers. 0: it prints the id of the node whose
-# last role line says leader. 1: every host was read and none says it. 2: none
-# says it, and at least one host could not be read.
-find_leader() {
-	local n ar rl unread=0
-	for n in "${NODE_IDS[@]}"; do
-		ar=0
-		alive_on "$n" || ar=$?
-		if [ "${ar}" -eq 2 ]; then
-			echo "gate: find_leader: node ${n} could not be read and is skipped" >&2
-			unread=1
-			continue
-		fi
-		[ "${ar}" -eq 1 ] && continue
-		# A host can answer the probe above and still not let its log be read.
-		# That is not the same as not being the leader.
-		if ! rl="$(leader_role "$n")"; then
-			echo "gate: find_leader: node ${n} answers alive but its role line could not be read, and is skipped" >&2
-			unread=1
-			continue
-		fi
-		case "${rl}" in *role=leader*) printf '%s' "$n"; return 0 ;; esac
-	done
-	# "There is no leader" and "one of the three could not be read" are
-	# different answers, and the caller has to know which one it got.
-	if [ "${unread}" -eq 1 ]; then
-		return 2
-	fi
-	return 1
-}
-
 # count_leaders prints two lines: how many nodes say they are the leader, and
 # the nodes that could not be read. It returns 2 when there are any.
 # find_leader stops at the first leader and would not see a second one. A node
@@ -404,36 +297,9 @@ count_leaders() {
 	return 0
 }
 
-wait_for_leader() {
-	local waited=0
-	while [ "${waited}" -lt "${ELECT_TIMEOUT_S}" ]; do
-		[ -n "$(find_leader || true)" ] && return 0
-		sleep "${POLL_S}"
-		waited=$((waited + POLL_S))
-	done
-	return 1
-}
-
 # Whether a node is running is alive_on, from common.sh.
 
 # ---- client wrappers ---------------------------------------------------------
-
-group_natural() {
-	local g="" x
-	for x in "${NODE_IDS[@]}"; do
-		[ -n "$g" ] && g="${g},"
-		g="${g}${x}=${PRIV[$x]}:${NODE_PORT}"
-	done
-	printf '%s' "$g"
-}
-
-# client_op runs one client operation on host 1 and prints its output followed
-# by exit=<code>.
-client_op() {
-	run_on 1 "cd naylamp && NAYLAMP_TLS_CERT=certs/node-${CLIENT_ID}.pem NAYLAMP_TLS_KEY=certs/node-${CLIENT_ID}-key.pem NAYLAMP_TLS_CA=certs/ca.pem ./bin/naylampd client -listen ${PRIV[1]}:${CLIENT_PORT} -group '$(group_natural)' $* ; echo exit=\$?" 2>&1
-}
-
-answered() { printf '%s' "$1" | grep -q 'exit=0$'; }
 
 # manifest_put writes an id and records it (rule R1): confirmed if the write was
 # answered, uncertain if it was not. The line is always added.
@@ -443,7 +309,7 @@ manifest_put() {
 	# means that ssh failed. The line below has to be reached in that case too.
 	out="$(client_op -op put -id "${id}" -vec "${vec}" -deadline "${OP_DEADLINE}" || true)"
 	printf '%s\n' "${out}"
-	if answered "${out}"; then
+	if served "${out}"; then
 		echo "put ${id} ${vec} confirmed" >> "${MANIFEST_LOCAL}"
 		return 0
 	fi
@@ -451,77 +317,15 @@ manifest_put() {
 	return 1
 }
 
-# search_ok says whether a search returns the id asked for.
+# search_ok <id>: whether a search for its vector is served and finds it.
 search_ok() {
 	local want="$1" out
 	out="$(client_op -op search -vec "$(vec_for "${want}")" -k 3 -deadline "${OP_DEADLINE}")"
 	printf '%s\n' "${out}"
-	printf '%s' "${out}" | grep -q "id=${want}"
+	served "${out}" && found "${want}" "${out}"
 }
 
 # ---- starting and moving the cluster ----
-
-wipe_hosts() {
-	local n
-	for n in "${NODE_IDS[@]}"; do
-		run_on "$n" 'cd naylamp && rm -rf data logs data.cold data.cold.* && mkdir -p data logs' \
-			|| stop "the data of node ${n} could not be removed, and the audit would take the ids of an older run for ids that nobody wrote"
-	done
-}
-
-# ensure_leader_off_1 restarts the cluster until node 2 or 3 leads, up to a
-# limit, and reads the role lines again after every restart. The client runs on
-# host 1, so cutting node 1 off would cut the client off too.
-ensure_leader_off_1() {
-	local tries=0 L rc=0
-	L="$(find_leader)" || rc=$?
-	while [ -z "${L}" ] || [ "${L}" = 1 ]; do
-		tries=$((tries + 1))
-		[ "${tries}" -le "${RESTART_TRIES}" ] || return 1
-		# When a host cannot be read, the note says so. The run can still end
-		# well after it, and "there is no leader" would then be a false line
-		# in its record.
-		if [ "${rc}" -eq 2 ]; then
-			note "the leader could not be named, because the role line of a node could not be read; trying again (attempt ${tries} of ${RESTART_TRIES}) to have it on node 2 or 3"
-		elif [ -z "${L}" ]; then
-			note "no node reports the leader role; trying again (attempt ${tries} of ${RESTART_TRIES}) to have it on node 2 or 3"
-		else
-			note "the leader is on node ${L}; trying again (attempt ${tries} of ${RESTART_TRIES}) to have it on node 2 or 3"
-		fi
-		"${GATE_DIR}/cluster.sh" stop >/dev/null 2>&1 || true
-		"${GATE_DIR}/cluster.sh" start >/dev/null 2>&1 || true
-		wait_for_leader || return 1
-		sleep "${RELOCATE_SETTLE_S}"
-		rc=0
-		L="$(find_leader)" || rc=$?
-	done
-	return 0
-}
-
-record_binary_digests() {
-	local n d rc
-	SAME_BINARY=1
-	FIRST_DIGEST=""
-	for n in "${NODE_IDS[@]}"; do
-		# The status is kept. Under pipefail and set -e an ssh that fails would
-		# end the script on this line, before the note below names the host and
-		# before the caller records its verdict. A host that cannot be read has
-		# no digest, and that is not an empty one either.
-		d="$(run_on "$n" 'sha256sum naylamp/bin/naylampd 2>/dev/null | cut -d" " -f1' 2>/dev/null | tr -dc '0-9a-f')" && rc=0 || rc=$?
-		if [ "${rc}" -ne 0 ]; then
-			note "node ${n} naylampd sha256 could not be read (ssh exited ${rc})"
-			SAME_BINARY=0
-			continue
-		fi
-		note "node ${n} naylampd sha256 ${d:-unknown}, $(run_on "$n" './naylamp/bin/naylampd version' 2>/dev/null || echo 'which does not say its commit')"
-		if [ -z "${FIRST_DIGEST}" ]; then
-			FIRST_DIGEST="${d}"
-		fi
-		if [ -z "${d}" ] || [ "${d}" != "${FIRST_DIGEST}" ]; then
-			SAME_BINARY=0
-		fi
-	done
-}
 
 peers_of() {
 	local self="$1" g="" x
@@ -634,7 +438,7 @@ phase_serve() {
 		end_check OM.serve
 		return
 	fi
-	if ! ensure_leader_off_1; then
+	if ! move_leader_to 2 3; then
 		stop "OM.serve: the leader was not on node 2 or 3 after ${RESTART_TRIES} tries. The client runs on node 1, so that one cannot be cut off; move the leader by hand and run this again"
 	fi
 	note "OM.serve: leader is node $(find_leader)"
@@ -738,7 +542,7 @@ phase_partition() {
 	note "OM.partition: the leader is cut off with firewall rules, another node takes its place, and the cut heals"
 	begin_check
 
-	if ! ensure_leader_off_1; then
+	if ! move_leader_to 2 3; then
 		stop "OM.partition: the leader was not on node 2 or 3 after ${RESTART_TRIES} tries, and node 1 cannot be cut off because the client runs there"
 	fi
 	local L newl waited
@@ -975,7 +779,7 @@ phase_faithful() {
 	for n in "${NODE_IDS[@]}"; do
 		out="$(run_on "$n" "cd naylamp && ./bin/naylampd verify-log -dir data.cold -id ${n} -peers '$(peers_of "$n")' -dim ${DIM} -manifest '${MANIFEST_REMOTE}' ; echo exit=\$?" 2>&1)"
 		printf '%s\n' "${out}"
-		if printf '%s' "${out}" | grep -q 'exit=0$'; then
+		if ended 0 "${out}"; then
 			pass "OM.faithful: node ${n} committed log is faithful"
 		else
 			fail "OM.faithful: node ${n} committed log is not faithful; an acknowledged write is missing, or there is an id that nobody wrote"
@@ -993,7 +797,7 @@ phase_digest() {
 	for n in "${NODE_IDS[@]}"; do
 		out="$(run_on "$n" "cd naylamp && ./bin/naylampd state-hash -dir data.cold -id ${n} -peers '$(peers_of "$n")' -dim ${DIM} ; echo exit=\$?" 2>&1)"
 		printf '%s\n' "${out}"
-		if ! printf '%s' "${out}" | grep -q 'exit=0$'; then
+		if ! ended 0 "${out}"; then
 			fail "OM.digest: node ${n} could not be digested"
 			same=0
 			continue
@@ -1032,7 +836,7 @@ phase_logmatch() {
 	local out
 	out="$(run_on 1 "cd naylamp && ./bin/naylampd compare-logs -replica 1=data.cold -replica 2=data.cold.2 -replica 3=data.cold.3 -peers '$(peers_of 1)' -dim ${DIM} ; echo exit=\$?" 2>&1)"
 	printf '%s\n' "${out}"
-	if printf '%s' "${out}" | grep -q 'exit=0$'; then
+	if ended 0 "${out}"; then
 		pass "OM.logmatch: every replica carries the same command at every position of the shared prefix. It compares the commands of the clients and not the raft log itself"
 	else
 		fail "OM.logmatch: two replicas disagree inside the span they share, and being behind does not explain that"

@@ -48,8 +48,11 @@ export LC_ALL=C
 GATE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=common.sh
 source "${GATE_DIR}/common.sh"
+# shellcheck source=verdicts.sh
+source "${GATE_DIR}/verdicts.sh"
+# shellcheck source=cluster-common.sh
+source "${GATE_DIR}/cluster-common.sh"
 
-ELECT_TIMEOUT_S=15   # poll budget for a leader to appear
 WRITE_DEADLINE=20s   # the client's own budget for one committed write
 PHANTOM_ID=900001    # an id far outside the workload, for the phantom defect
 DIM=3                # the workload's vector dimension
@@ -58,54 +61,6 @@ DIM=3                # the workload's vector dimension
 # to each host, where verify-log reads it.
 MANIFEST_LOCAL="${OUT_DIR}/faithlog-manifest.txt"
 MANIFEST_REMOTE="gate-faithlog-manifest.txt"
-
-# The registry of verdicts, as in tls.sh.
-VERDICTS=" "
-EXPECTED=""
-COMPLETED=0
-CHECK_FAILED=0
-
-note() { echo "gate: $*"; }
-pass() { echo "gate: PASS $*"; }
-stop() { echo "gate: STOP $*" >&2; exit 1; }
-fail() { echo "gate: FAIL $*" >&2; CHECK_FAILED=1; }
-record_verdict() { VERDICTS="${VERDICTS}$1=$2 "; }
-verdict_of() {
-	case "${VERDICTS}" in
-		*" $1=fail "*) printf fail ;;
-		*" $1=pass "*) printf pass ;;
-		*) printf none ;;
-	esac
-}
-begin_check() { CHECK_FAILED=0; }
-end_check() {
-	if [ "${CHECK_FAILED}" -eq 0 ]; then
-		record_verdict "$1" pass
-	else
-		record_verdict "$1" fail
-	fi
-}
-
-# emit_final_verdict prints one line per expected check and returns 0 only when
-# the run completed and every expected check passed.
-emit_final_verdict() {
-	local id v bad=""
-	for id in ${EXPECTED}; do
-		v="$(verdict_of "${id}")"
-		printf 'gate: verdict %s = %s\n' "${id}" "${v}" >&2
-		if [ "${v}" != pass ]; then bad="${bad} ${id}"; fi
-	done
-	if [ "${COMPLETED}" -ne 1 ]; then
-		echo "gate: NOT A SUCCESS; the run did not reach a clean completion" >&2
-		return 1
-	fi
-	if [ -n "${bad}" ]; then
-		echo "gate: NOT A SUCCESS; checks without a passing verdict:${bad}" >&2
-		return 1
-	fi
-	echo "gate: SUCCESS; every expected check passed" >&2
-	return 0
-}
 
 # cleanup runs on every exit path. It checks that the originals did not change,
 # removes the copies from the hosts, prints the verdicts, and makes the exit
@@ -126,48 +81,6 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-# leader_role prints a node's last role line, empty if none yet. It returns 2
-# when the host could not be read, which is not the same as having no role line:
-# the read goes through read_on so a cut stream cannot pass for a whole answer.
-leader_role() {
-	local out
-	out="$(read_on "$1" "0 1" 'grep -E "role=" naylamp/logs/node.log 2>/dev/null | tail -1')" || return 2
-	printf '%s' "${out}"
-}
-
-# find_leader gives one of three answers. 0: it prints the id of the node whose
-# last role line says leader. 1: every host was read and none says it. 2: none
-# says it, and at least one host could not be read.
-find_leader() {
-	local n rl unread=0
-	for n in "${NODE_IDS[@]}"; do
-		# leader_role returns 2 for a host that cannot be read, which is not the
-		# same as a follower.
-		if ! rl="$(leader_role "$n")"; then
-			echo "gate: find_leader: node ${n} could not be read and is skipped" >&2
-			unread=1
-			continue
-		fi
-		case "${rl}" in *role=leader*) printf '%s' "$n"; return 0 ;; esac
-	done
-	# "There is no leader" and "one of the three could not be read" are
-	# different answers, and the caller has to know which one it got.
-	if [ "${unread}" -eq 1 ]; then
-		return 2
-	fi
-	return 1
-}
-
-# wait_for_leader polls until some node reports leader, within the elect budget.
-wait_for_leader() {
-	local t=0
-	while [ "${t}" -lt "${ELECT_TIMEOUT_S}" ]; do
-		[ -n "$(find_leader || true)" ] && return 0
-		sleep 1; t=$((t + 1))
-	done
-	return 1
-}
-
 # peers_of prints the id=addr list of the two peers of a node, as it was started
 # with. verify-log reads only the ids.
 peers_of() {
@@ -181,21 +94,13 @@ peers_of() {
 	printf '%s' "${peers}"
 }
 
-# client_op runs one client operation on host 1 and adds exit=<code> to its
-# output. The client exits 0 only on StatusOK.
-client_op() {
-	local group="1=${PRIV[1]}:${NODE_PORT},2=${PRIV[2]}:${NODE_PORT},3=${PRIV[3]}:${NODE_PORT}"
-	run_on 1 "cd naylamp && NAYLAMP_TLS_CERT=certs/node-${CLIENT_ID}.pem NAYLAMP_TLS_KEY=certs/node-${CLIENT_ID}-key.pem NAYLAMP_TLS_CA=certs/ca.pem ./bin/naylampd client -listen ${PRIV[1]}:${CLIENT_PORT} -group '${group}' $* ; echo exit=\$?" 2>&1
-}
-committed() { printf '%s' "$1" | grep -q 'exit=0$'; }
-
 # manifest_put and manifest_del run a client operation and add it to the
 # manifest only if it was acknowledged.
 manifest_put() {
 	local id="$1" vec="$2" out
 	out="$(client_op -op put -id "${id}" -vec "${vec}" -deadline "${WRITE_DEADLINE}")"
 	printf '%s\n' "${out}"
-	committed "${out}" || return 1
+	served "${out}" || return 1
 	echo "put ${id} ${vec}" >> "${MANIFEST_LOCAL}"
 	return 0
 }
@@ -203,7 +108,7 @@ manifest_del() {
 	local id="$1" out
 	out="$(client_op -op del -id "${id}" -deadline "${WRITE_DEADLINE}")"
 	printf '%s\n' "${out}"
-	committed "${out}" || return 1
+	served "${out}" || return 1
 	echo "del ${id}" >> "${MANIFEST_LOCAL}"
 	return 0
 }
@@ -220,8 +125,8 @@ verify_copy() {
 	local n="$1" dir="$2"
 	run_on "$n" "cd naylamp && ./bin/naylampd verify-log -dir '${dir}' -id ${n} -peers '$(peers_of "$n")' -dim ${DIM} -manifest '${MANIFEST_REMOTE}' ; echo exit=\$?" 2>&1
 }
-faithful() { printf '%s' "$1" | grep -q 'exit=0$'; }
-notfaithful() { printf '%s' "$1" | grep -q 'exit=1$'; }
+faithful() { ended 0 "$1"; }
+notfaithful() { ended 1 "$1"; }
 
 # ORIG_CK holds the checksum of the data of each host, taken after the stop.
 declare -a ORIG_CK
@@ -269,12 +174,8 @@ remove_scratch() {
 precondition() {
 	note "FL.pre: an empty cluster of three, a known workload of put, del and put-then-del written and acked, the manifest built from the exit-0 operations"
 	begin_check
-	local n
 	"${GATE_DIR}/cluster.sh" stop >/dev/null 2>&1 || true
-	for n in "${NODE_IDS[@]}"; do
-		run_on "$n" 'cd naylamp && rm -rf data logs && mkdir -p data logs' \
-			|| stop "FL.pre: the data of node ${n} could not be removed, and the log would hold ids of an earlier run"
-	done
+	wipe_hosts
 	"${GATE_DIR}/cluster.sh" start || stop "FL.pre: a node did not start; its logs/node.log says why"
 	wait_for_leader || stop "FL.pre: no leader within ${ELECT_TIMEOUT_S}s; the logs/node.log of each host says which node it cannot reach"
 	note "FL.pre: leader is node $(find_leader)"

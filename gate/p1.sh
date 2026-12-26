@@ -27,6 +27,8 @@ export LC_ALL=C
 GATE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=common.sh
 source "${GATE_DIR}/common.sh"
+# shellcheck source=verdicts.sh
+source "${GATE_DIR}/verdicts.sh"
 
 REPO_DIR="$(cd "${GATE_DIR}/.." && pwd)"
 
@@ -164,10 +166,6 @@ RUN_R50K='^TestHNSW_RecallLargeScale$'
 # this machine, where they are built.
 REFUSED_VARS="NAYLAMP_DST_SEEDS NAYLAMP_CLUSTER_SEED NAYLAMP_CLUSTER_SEEDS GOFLAGS"
 
-# ---- registry of verdicts, as in omnibus.sh and servicehealth.sh ----
-VERDICTS=" "
-EXPECTED=""
-COMPLETED=0
 # What the seal needs is kept here by phase_provenance, so that the seal
 # does not ask git and the hosts again and cannot disagree with the output
 # it belongs to.
@@ -181,77 +179,13 @@ SEALED_THIS_RUN=0
 # id>` works in the folder of another run, and finishing that seal would
 # replace its verdicts.
 SEAL_WRITTEN_HERE=0
-CHECK_FAILED=0
-RUN_STARTED=0
 HOSTS_REACHABLE=0
 UPLOADED=0
 
-pass() { echo "gate: PASS $*"; }
-note() { echo "gate: $*"; }
-fail() { echo "gate: FAIL $*" >&2; CHECK_FAILED=1; }
-stop() { echo "gate: STOP $*" >&2; exit 1; }
-
-record_verdict() { VERDICTS="${VERDICTS}$1=$2 "; }
-# A fail wins over a none, and a none over a pass. The other gates cannot
-# record that a check did not run. Here the sweep stops at the first
-# violation and leaves two checks without running, and a pass written later
-# must not hide that.
-verdict_of() {
-	case "${VERDICTS}" in
-		*" $1=fail "*) printf fail ;;
-		*" $1=none "*) printf none ;;
-		*" $1=pass "*) printf pass ;;
-		*) printf none ;;
-	esac
-}
-begin_check() { CHECK_FAILED=0; }
-end_check() {
-	if [ "${CHECK_FAILED}" -eq 0 ]; then
-		record_verdict "$1" pass
-	else
-		record_verdict "$1" fail
-	fi
-}
-
-# An empty EXPECTED passes only before the run begins: a wrong subcommand, or
-# `seals`, which gives no verdicts. After that it is a failure. EXPECTED is
-# empty until the dispatch at the end of this file, so a signal that arrived
-# before it would otherwise end the script with status 0 and no phase run.
-emit_final_verdict() {
-	if [ -z "${EXPECTED}" ]; then
-		[ "${RUN_STARTED}" -eq 0 ] && return 0
-		echo "gate: NOT A SUCCESS; the run ended before its first check" >&2
-		return 1
-	fi
-	local id v bad=""
-	for id in ${EXPECTED}; do
-		v="$(verdict_of "${id}")"
-		printf 'gate: verdict %s = %s\n' "${id}" "${v}" >&2
-		if [ "${v}" != pass ]; then
-			bad="${bad} ${id}(${v})"
-		fi
-	done
-	if [ "${COMPLETED}" -eq 1 ] && [ -z "${bad}" ]; then
-		echo "gate: all checks passed (${EXPECTED})"
-		return 0
-	fi
-	if [ -n "${bad}" ]; then
-		echo "gate: NOT A SUCCESS; checks without a passing verdict:${bad}" >&2
-	else
-		echo "gate: NOT A SUCCESS; the run did not reach a clean completion" >&2
-	fi
-	return 1
-}
-
-# not_run records a check that did not run, which is neither a pass nor a fail.
-# The point test can stop on four errors that belong to no clause of the
-# property, and then its five verdicts did not run.
-not_run() {
+# did_not_run <check>...: the test that they share ended before it got to them.
+did_not_run() {
 	local id
-	for id in "$@"; do
-		record_verdict "${id}" none
-		echo "gate: NOT RUN ${id}" >&2
-	done
+	for id in "$@"; do not_run "${id}" "the test ended before it"; done
 }
 
 # ---- the seal ----
@@ -895,16 +829,16 @@ phase_sweep() {
 			# other two did not run, and that is not a pass.
 			if grep -qE "$(failure_re P1.exact)" "${out}"; then
 				fail "P1.exact: node ${n} red, clause (i): $(grep -m1 -E "$(failure_re P1.exact)" "${out}")"
-				ok_exact=0; ok_ledger=0; ok_reach=0; not_run P1.ledger P1.reach
+				ok_exact=0; ok_ledger=0; ok_reach=0; did_not_run P1.ledger P1.reach
 			elif grep -qE "$(failure_re P1.ledger)" "${out}"; then
 				fail "P1.ledger: node ${n} red, harness bookkeeping: $(grep -m1 -E "$(failure_re P1.ledger)" "${out}")"
-				ok_ledger=0; ok_exact=0; ok_reach=0; not_run P1.exact P1.reach
+				ok_ledger=0; ok_exact=0; ok_reach=0; did_not_run P1.exact P1.reach
 			elif grep -qE "$(failure_re P1.reach)" "${out}"; then
 				fail "P1.reach: node ${n} red, clause (ii): $(grep -m1 -E "$(failure_re P1.reach)" "${out}")"
-				ok_reach=0; ok_exact=0; ok_ledger=0; not_run P1.exact P1.ledger
+				ok_reach=0; ok_exact=0; ok_ledger=0; did_not_run P1.exact P1.ledger
 			elif refused_on_host "${out}"; then
 				fail "P1.exact/ledger/reach: node ${n} refused to run, because a sweep variable is set in the environment of that host"
-				not_run P1.exact P1.ledger P1.reach
+				did_not_run P1.exact P1.ledger P1.reach
 				ok_exact=0; ok_ledger=0; ok_reach=0
 			elif grep -q 'test timed out' "${out}"; then
 				fail "P1.exact/ledger/reach: node ${n} ran out of time at ${SWEEP_TIMEOUT}, which says nothing of any clause"
@@ -917,7 +851,7 @@ phase_sweep() {
 		fi
 	done
 
-	# A none written by not_run is not replaced. verdict_of also answers none
+	# A none that was recorded is not replaced. verdict_of also answers none
 	# for a check that has no verdict yet, so the registry is read directly.
 	local id v
 	for id in P1.exact P1.ledger P1.reach; do
@@ -1000,7 +934,7 @@ phase_point() {
 		fi
 		if refused_on_host "${out}"; then
 			fail "P1.point.*: node ${n} refused to run, because a sweep variable is set in the environment of that host"
-			not_run ${ids}
+			did_not_run ${ids}
 			ok=0
 			continue
 		fi
@@ -1008,7 +942,7 @@ phase_point() {
 		# space, which the five labels do not have.
 		if grep -qE 'point_test\.go:[0-9]+: P1\.point: (corpus digest is|CreateCollection|Upsert|Delete)' "${out}"; then
 			fail "P1.point.*: node ${n} stopped before the clauses ran: $(grep -m1 -E 'P1\.point: (corpus digest is|CreateCollection|Upsert|Delete)' "${out}")"
-			not_run ${ids}
+			did_not_run ${ids}
 			ok=0
 			continue
 		fi
@@ -1056,7 +990,7 @@ phase_point() {
 		pass "P1.point.*: the five verdicts are green on all three hosts"
 	else
 		# As in the sweep: verdict_of also answers none for a check with no
-		# verdict yet, so the registry is read directly. What not_run wrote
+		# verdict yet, so the registry is read directly. What did_not_run wrote
 		# stays, and the rest records its fail.
 		for id in ${ids}; do
 			case "${VERDICTS}" in

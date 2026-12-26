@@ -178,9 +178,8 @@ PY
 prepare() {
 	local name="$1" copy="${SCRATCH}/$1.sh"
 	cp "${P2}" "${copy}"
-	# gate/p2.sh loads two files from its own folder and refuses to run without
-	# them, so the copy needs the three.
-	cp "${P2%/*}/cert-margin.sh" "${P2%/*}/p2-common.sh" "${SCRATCH}/"
+	# gate/p2.sh loads these three from its own folder.
+	cp "${P2%/*}/cert-margin.sh" "${P2%/*}/p2-common.sh" "${P2%/*}/verdicts.sh" "${SCRATCH}/"
 	shorten_workload "${copy}"
 	if [ -n "${2:-}" ]; then
 		if ! /usr/bin/python3 - "${copy}" "$2" "$3" <<'PY'

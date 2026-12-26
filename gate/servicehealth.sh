@@ -50,6 +50,10 @@ export LC_ALL=C
 GATE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=common.sh
 source "${GATE_DIR}/common.sh"
+# shellcheck source=verdicts.sh
+source "${GATE_DIR}/verdicts.sh"
+# shellcheck source=cluster-common.sh
+source "${GATE_DIR}/cluster-common.sh"
 
 # ---- times ----
 TICK_MS=10
@@ -63,12 +67,6 @@ WINDOW_MS=$(( ELECTION_TICKS * TICK_MS ))
 HYST_MS=$(( HYST_WINDOWS * ELECTION_TICKS * TICK_MS ))
 ROTATE_MS=$(( ROTATE_TIMEOUTS * RETRANSMIT_TICKS * TICK_MS ))
 
-# Waits, as in checkquorum.sh and readindex.sh.
-POLL_S=1
-ELECT_TIMEOUT_S=15      # poll budget for a leader to appear after a start
-RELOCATE_SETTLE_S=5     # let a redraw settle before reading the role line
-RESTART_TRIES=8         # bounded redraws until leadership lands off node 1
-
 # The length of each phase.
 BITE_DL=3s              # several re-emissions so the DROP counter is unambiguous
 NEG_LOAD_S=40           # healthy continuous load, tens of seconds (400 windows)
@@ -80,70 +78,6 @@ LOAD_COUNT=100000       # a high op cap; the deadline is the real bound
 # router, and committing it again changes nothing.
 MARKER_ID=411
 VEC=1,0,0
-
-# ---- registry of verdicts ----
-VERDICTS=" "
-EXPECTED=""
-COMPLETED=0
-CHECK_FAILED=0
-
-# Filled by record_binary_digests and read by the hygiene check.
-FIRST_DIGEST=""
-SAME_BINARY=0
-
-pass() { echo "gate: PASS $*"; }
-note() { echo "gate: $*"; }
-fail() { echo "gate: FAIL $*" >&2; CHECK_FAILED=1; }
-stop() { echo "gate: STOP $*" >&2; exit 1; }
-
-record_verdict() { VERDICTS="${VERDICTS}$1=$2 "; }
-verdict_of() {
-	case "${VERDICTS}" in
-		*" $1=fail "*) printf fail ;;
-		*" $1=pass "*) printf pass ;;
-		*) printf none ;;
-	esac
-}
-begin_check() { CHECK_FAILED=0; }
-end_check() {
-	if [ "${CHECK_FAILED}" -eq 0 ]; then
-		record_verdict "$1" pass
-	else
-		record_verdict "$1" fail
-	fi
-}
-
-# emit_final_verdict prints one line per expected check and returns 0 only
-# when the run completed and every expected check passed. The trap sets
-# the exit code.
-emit_final_verdict() {
-	[ -z "${EXPECTED}" ] && return 0
-	local id v bad=""
-	for id in ${EXPECTED}; do
-		v="$(verdict_of "${id}")"
-		printf 'gate: verdict %s = %s\n' "${id}" "${v}" >&2
-		if [ "${v}" != pass ]; then
-			bad="${bad} ${id}(${v})"
-		fi
-	done
-	if [ "${COMPLETED}" -eq 1 ] && [ -z "${bad}" ]; then
-		echo "gate: all checks passed (${EXPECTED})"
-		return 0
-	fi
-	if [ -n "${bad}" ]; then
-		echo "gate: NOT A SUCCESS; checks without a passing verdict:${bad}" >&2
-	else
-		echo "gate: NOT A SUCCESS; the run did not reach a clean completion" >&2
-	fi
-	return 1
-}
-
-# run_on_ok runs a remote command whose failure must not abort the gate, for
-# teardown only; a delete of a rule that is not there is not an error.
-run_on_ok() {
-	run_on "$@" || true
-	return 0
-}
 
 # teardown removes any rule that mutes nodes 2 or 3, and repeats the delete
 # until there is none, so that it also clears what an earlier run left. It runs
@@ -199,49 +133,6 @@ trap 'exit 143' TERM
 
 # ---- what is read from the hosts ----
 
-# leader_role prints a node's last role line, empty if none yet. It returns 2
-# when the host could not be read, which is not the same as having no role line:
-# the read goes through read_on so a cut stream cannot pass for a whole answer.
-leader_role() {
-	local out
-	out="$(read_on "$1" "0 1" 'grep -E "role=" naylamp/logs/node.log 2>/dev/null | tail -1')" || return 2
-	printf '%s' "${out}"
-}
-
-# role_line_count prints how many role lines a node has logged. The daemon logs
-# one only on a change, so a count that does not move shows that the node kept
-# its role. It returns 2 when the count cannot be read, because a comparison
-# with a 0 that nobody read could pass. grep exits 1 when there is no role line
-# yet, which is a valid 0.
-role_line_count() {
-	local c
-	c="$(read_on "$1" "0 1" 'grep -cE "role=" naylamp/logs/node.log 2>/dev/null')" || return 2
-	printf '%s' "${c}" | tr -dc '0-9'
-}
-
-# find_leader gives one of three answers. 0: it prints the id of the node whose
-# last role line says leader. 1: every host was read and none says it. 2: none
-# says it, and at least one host could not be read.
-find_leader() {
-	local n rl unread=0
-	for n in "${NODE_IDS[@]}"; do
-		# leader_role returns 2 for a host that cannot be read, which is not the
-		# same as a follower.
-		if ! rl="$(leader_role "$n")"; then
-			echo "gate: find_leader: node ${n} could not be read and is skipped" >&2
-			unread=1
-			continue
-		fi
-		case "${rl}" in *role=leader*) printf '%s' "$n"; return 0 ;; esac
-	done
-	# "There is no leader" and "one of the three could not be read" are
-	# different answers, and the caller has to know which one it got.
-	if [ "${unread}" -eq 1 ]; then
-		return 2
-	fi
-	return 1
-}
-
 # alive_on, from common.sh, tells a muted leader from one that crashed. Neither
 # writes a new role line, so only the pid tells them apart.
 
@@ -262,16 +153,6 @@ leader_count() {
 	local c
 	c="$(read_on "$1" "0 1" 'grep -cE "role=leader" naylamp/logs/node.log 2>/dev/null')" || return 2
 	printf '%s' "${c}" | tr -dc '0-9'
-}
-
-# wait_for_leader polls until some node reports leader, within the elect budget.
-wait_for_leader() {
-	local t=0
-	while [ "${t}" -lt "${ELECT_TIMEOUT_S}" ]; do
-		[ -n "$(find_leader || true)" ] && return 0
-		sleep "${POLL_S}"; t=$((t + POLL_S))
-	done
-	return 1
 }
 
 # mute_installed asks whether the rule is there, so that no verdict is read
@@ -342,47 +223,6 @@ client_single() {
 
 # ---- starting and moving the cluster ----
 
-# wipe_hosts clears the data and the logs on the three hosts, so that each phase
-# starts clean. The binary and the certificates stay. A host that could not be
-# cleared ends the run.
-wipe_hosts() {
-	local n
-	for n in "${NODE_IDS[@]}"; do
-		run_on "$n" 'cd naylamp && rm -rf data logs && mkdir -p data logs' \
-			|| stop "the data and the logs of node ${n} could not be removed, and the lines of an earlier phase would be counted in this one"
-	done
-}
-
-# ensure_leader_off_1 restarts the whole cluster until node 2 or 3 leads, up
-# to a limit. The client runs with node 1, which cannot be muted, and node 1
-# wins about one election in three. The role lines are read again after
-# every restart.
-ensure_leader_off_1() {
-	local tries=0 L rc=0
-	L="$(find_leader)" || rc=$?
-	while [ -z "${L}" ] || [ "${L}" = 1 ]; do
-		tries=$((tries + 1))
-		[ "${tries}" -le "${RESTART_TRIES}" ] || return 1
-		# When a host cannot be read, the note says so. The run can still end
-		# well after it, and "there is no leader" would then be a false line
-		# in its record.
-		if [ "${rc}" -eq 2 ]; then
-			note "the leader could not be named, because the role line of a node could not be read; trying again (attempt ${tries}) to have it on node 2 or 3"
-		elif [ -z "${L}" ]; then
-			note "no node reports the leader role; trying again (attempt ${tries}) to have it on node 2 or 3"
-		else
-			note "the leader is on node ${L}; trying again (attempt ${tries}) to have it on node 2 or 3"
-		fi
-		"${GATE_DIR}/cluster.sh" stop >/dev/null 2>&1 || true
-		"${GATE_DIR}/cluster.sh" start >/dev/null 2>&1 || true
-		wait_for_leader || return 1
-		sleep "${RELOCATE_SETTLE_S}"
-		rc=0
-		L="$(find_leader)" || rc=$?
-	done
-	return 0
-}
-
 # prepare_phase starts a clean cluster with the extra flags given for the nodes,
 # none or -service-health, and moves the leader to node 2 or 3. The flags reach
 # the nodes through cluster.sh, which reads NAYLAMP_GATE_NODE_FLAGS. It returns
@@ -394,36 +234,8 @@ prepare_phase() {
 	wipe_hosts
 	"${GATE_DIR}/cluster.sh" start >/dev/null 2>&1 || true
 	wait_for_leader || return 1
-	ensure_leader_off_1 || return 1
+	move_leader_to 2 3 || return 1
 	return 0
-}
-
-# record_binary_digests reads the sha256 of naylampd on each host. The three
-# have to be equal, because an older build refuses the bit that the feature adds
-# to the messages.
-record_binary_digests() {
-	local n d rc
-	SAME_BINARY=1
-	FIRST_DIGEST=""
-	for n in "${NODE_IDS[@]}"; do
-		# The status is kept. Under pipefail and set -e an ssh that fails would
-		# end the script on this line, before the note below names the host and
-		# before the caller records its verdict. A host that cannot be read has
-		# no digest, and that is not an empty one either.
-		d="$(run_on "$n" 'sha256sum naylamp/bin/naylampd 2>/dev/null | cut -d" " -f1' 2>/dev/null | tr -dc '0-9a-f')" && rc=0 || rc=$?
-		if [ "${rc}" -ne 0 ]; then
-			note "node ${n} naylampd sha256 could not be read (ssh exited ${rc})"
-			SAME_BINARY=0
-			continue
-		fi
-		note "node ${n} naylampd sha256 ${d:-unknown}, $(run_on "$n" './naylamp/bin/naylampd version' 2>/dev/null || echo 'which does not say its commit')"
-		if [ -z "${FIRST_DIGEST}" ]; then
-			FIRST_DIGEST="${d}"
-		fi
-		if [ -z "${d}" ] || [ "${d}" != "${FIRST_DIGEST}" ]; then
-			SAME_BINARY=0
-		fi
-	done
 }
 
 # ---- phases -----------------------------------------------------------------

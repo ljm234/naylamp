@@ -38,6 +38,10 @@ export LC_ALL=C
 GATE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=common.sh
 source "${GATE_DIR}/common.sh"
+# shellcheck source=verdicts.sh
+source "${GATE_DIR}/verdicts.sh"
+# shellcheck source=cluster-common.sh
+source "${GATE_DIR}/cluster-common.sh"
 
 # CAPTURE_HOST runs a node and not the client. PROBE_TARGET is the node that the
 # openssl probes dial. CTRL_PORT is a free port on the loopback of the capture
@@ -76,74 +80,6 @@ ROGUE_DIR="${OUT_DIR}/rogue-certs"
 PCAP_ENC="/tmp/t4-encrypt.pcap"
 PCAP_CTRL="/tmp/t4-control.pcap"
 PCAP_HEX="/tmp/t4-hex.txt"
-
-# The registry of verdicts. record_verdict is called once per check, when it
-# finishes. EXPECTED is the set the subcommand must pass. COMPLETED is set
-# only after the last check. CHECK_FAILED is the flag that fail() raises
-# within a check.
-VERDICTS=" "
-EXPECTED=""
-COMPLETED=0
-CHECK_FAILED=0
-
-pass() { echo "gate: PASS $*"; }
-note() { echo "gate: $*"; }
-fail() { echo "gate: FAIL $*" >&2; CHECK_FAILED=1; }
-stop() { echo "gate: STOP $*" >&2; exit 1; }
-
-# verdict_of says pass, fail or none for a check. A fail wins over a pass.
-record_verdict() { VERDICTS="${VERDICTS}$1=$2 "; }
-verdict_of() {
-	case "${VERDICTS}" in
-		*" $1=fail "*) printf fail ;;
-		*" $1=pass "*) printf pass ;;
-		*) printf none ;;
-	esac
-}
-
-# begin_check clears the flag and end_check turns it into the verdict of the
-# check. A check that does not reach end_check registers nothing.
-begin_check() { CHECK_FAILED=0; }
-end_check() {
-	if [ "${CHECK_FAILED}" -eq 0 ]; then
-		record_verdict "$1" pass
-	else
-		record_verdict "$1" fail
-	fi
-}
-
-# emit_final_verdict prints one line per expected check and returns 0 only
-# when the run completed and every expected check passed. The trap sets
-# the exit code.
-emit_final_verdict() {
-	[ -z "${EXPECTED}" ] && return 0
-	local id v bad=""
-	for id in ${EXPECTED}; do
-		v="$(verdict_of "${id}")"
-		printf 'gate: verdict %s = %s\n' "${id}" "${v}" >&2
-		if [ "${v}" != pass ]; then
-			bad="${bad} ${id}(${v})"
-		fi
-	done
-	if [ "${COMPLETED}" -eq 1 ] && [ -z "${bad}" ]; then
-		echo "gate: all checks passed (${EXPECTED})"
-		return 0
-	fi
-	if [ -n "${bad}" ]; then
-		echo "gate: NOT A SUCCESS; checks without a passing verdict:${bad}" >&2
-	else
-		echo "gate: NOT A SUCCESS; the run did not reach a clean completion" >&2
-	fi
-	return 1
-}
-
-# run_on_ok is for teardown only. A teardown that finds nothing to kill or to
-# remove is not an error, and pkill returns non-zero when nothing matches.
-# Everywhere else a remote failure has to be seen, and run_on shows it.
-run_on_ok() {
-	run_on "$@" || true
-	return 0
-}
 
 # teardown removes what a run leaves on the hosts: the captures, the listener,
 # the temporary files and the made-up material. It runs at the start and from
@@ -233,21 +169,9 @@ refusals() {
 	printf '%s' "${total}"
 }
 
-# client_op_tls runs one client operation on host 1 with the TLS material given,
-# and adds its exit line. The CA stays the same and only the certificate
-# changes. The callers pass fixed arguments without spaces, so leaving the
-# expansion unquoted is safe.
-client_op_tls() {
-	local cert="$1" key="$2" ca="$3"
-	shift 3
-	local group="1=${PRIV[1]}:${NODE_PORT},2=${PRIV[2]}:${NODE_PORT},3=${PRIV[3]}:${NODE_PORT}"
-	run_on 1 "cd naylamp && NAYLAMP_TLS_CERT=${cert} NAYLAMP_TLS_KEY=${key} NAYLAMP_TLS_CA=${ca} ./bin/naylampd client -listen ${PRIV[1]}:${CLIENT_PORT} -group '${group}' $* ; echo exit=\$?" 2>&1
-}
-
-# client_op runs one client operation as id 90 with the real material.
-client_op() {
-	client_op_tls certs/node-90.pem certs/node-90-key.pem certs/ca.pem "$@"
-}
+# forged_op is client_op with the certificate of the other CA. The CA that the
+# client trusts is still the one of the cluster.
+forged_op() { CLIENT_CERTS=rogue client_op "$@"; }
 
 # sclient runs one openssl s_client from host 1 to the target with the material of
 # the client, and whatever options it is given. timeout keeps it from hanging.
@@ -262,7 +186,7 @@ sclient() {
 health_check() {
 	local n line leader=0 unread=0
 	for n in "${NODE_IDS[@]}"; do
-		if ! line="$(read_on "$n" "0 1" 'grep -E "role=" naylamp/logs/node.log 2>/dev/null | tail -1')"; then
+		if ! line="$(leader_role "$n")"; then
 			printf 'gate: node %s: the role line could not be read\n' "$n"
 			unread=1
 			continue
@@ -309,9 +233,9 @@ t41_peer() {
 
 	note "positive control: the real node-90 certificate must be served"
 	local ok_out
-	ok_out="$(client_op_tls certs/node-90.pem certs/node-90-key.pem certs/ca.pem -op search -vec 1,0,0 -k 1 -deadline 10s)"
+	ok_out="$(client_op -op search -vec 1,0,0 -k 1 -deadline 10s)"
 	printf '%s\n' "${ok_out}"
-	if ! printf '%s' "${ok_out}" | grep -q 'exit=0$'; then
+	if ! served "${ok_out}"; then
 		stop "the valid certificate could not perform an operation; the cluster is down or has no leader"
 	fi
 	pass "T4.1 control: valid certificate served an operation (exit=0)"
@@ -321,19 +245,19 @@ t41_peer() {
 	before="$(refusals)" || stop "T4.1 the logs of the nodes could not be read before the forged attempt"
 	while :; do
 		try=$((try + 1))
-		bad_out="$(client_op_tls rogue/node-90.pem rogue/node-90-key.pem certs/ca.pem -op put -id "${FORGED_ID}" -vec "${FORGED_VEC}" -deadline "${FORGED_DEADLINE}")"
+		bad_out="$(forged_op -op put -id "${FORGED_ID}" -vec "${FORGED_VEC}" -deadline "${FORGED_DEADLINE}")"
 		printf '%s\n' "${bad_out}"
-		printf '%s' "${bad_out}" | grep -q 'exit=1$' || break
+		refused "${bad_out}" || break
 		unread=0
 		after="$(refusals)" || { unread=1; after="${before}"; }
 		[ "${after}" -le "${before}" ] && [ "${try}" -lt "${FORGED_TRIES}" ] || break
 		note "no node has logged a refusal yet, so the attempt is made again (${try} of ${FORGED_TRIES})"
 	done
-	if printf '%s' "${bad_out}" | grep -q 'exit=0$'; then
+	if served "${bad_out}"; then
 		fail "T4.1 the forged certificate completed an operation, so the node accepts it"
-	elif printf '%s' "${bad_out}" | grep -q 'tcp listen'; then
+	elif [[ ${bad_out} == *'tcp listen'* ]]; then
 		fail "T4.1 the client could not start, so the node was asked nothing"
-	elif ! printf '%s' "${bad_out}" | grep -q 'exit=1$'; then
+	elif ! refused "${bad_out}"; then
 		fail "T4.1 the forged attempt exited neither 0 nor 1, which is an error in the certificates or in the arguments; see the output"
 	elif [ "${unread}" -eq 1 ]; then
 		fail "T4.1 the log of a node could not be read, so it is not known whether the certificate was refused"
@@ -350,9 +274,9 @@ t41_peer() {
 	local seen
 	seen="$(client_op -op search -vec "${FORGED_VEC}" -k 100 -deadline 10s)"
 	printf '%s\n' "${seen}"
-	if ! printf '%s' "${seen}" | grep -q 'exit=0$'; then
+	if ! served "${seen}"; then
 		fail "T4.1 the search for the write of the forged peer was not served, so it is not known whether the write is there"
-	elif printf '%s' "${seen}" | grep -qE "(^| )id=${FORGED_ID}( |$)"; then
+	elif found "${FORGED_ID}" "${seen}"; then
 		fail "T4.1 the write of the forged peer is in the cluster"
 	else
 		pass "T4.1 the write of the forged peer is not in the cluster"
@@ -388,7 +312,7 @@ t42_t43_encrypt() {
 	capture_stop "${PCAP_ENC}"
 
 	local wrote_ok=0
-	if printf '%s' "${put_out}" | grep -q 'exit=0$'; then
+	if served "${put_out}"; then
 		wrote_ok=1
 	else
 		note "the marked write did not report exit=0. The verdict of T4.2 comes from the framing magic of the heartbeats, and the marker only supports it"
@@ -452,13 +376,13 @@ t44_handshake() {
 	local out
 	out="$(sclient)"
 	printf '%s\n' "${out}" | grep -E 'Protocol|Cipher|Verify return code' || true
-	if printf '%s' "${out}" | grep -qE '^New, TLSv1\.3,|Protocol *: TLSv1\.3' && printf '%s' "${out}" | grep -q 'Verify return code: 0 (ok)'; then
+	if grep -qE '^New, TLSv1\.3,|Protocol *: TLSv1\.3' <<< "${out}" && [[ ${out} == *'Verify return code: 0 (ok)'* ]]; then
 		pass "T4.4 with every version on offer, the connection is TLS 1.3 with a verified peer"
 	else
 		fail "T4.4 could not confirm a verified TLS 1.3 handshake"
 	fi
 	out="$(sclient -tls1_2)"
-	if printf '%s' "${out}" | grep -qi 'alert protocol version'; then
+	if grep -qi 'alert protocol version' <<< "${out}"; then
 		pass "T4.4 a connection that offers only TLS 1.2 is refused with a protocol version alert"
 	else
 		printf '%s\n' "${out}" | head -20

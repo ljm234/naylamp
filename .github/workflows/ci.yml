@@ -81,6 +81,11 @@ jobs:
           persist-credentials: false
       - name: Go
         run: ./.github/install.sh go
+      # Tests what decides if a gate ends well: a run that stopped half way, or
+      # that left a check without a verdict, has to fail.
+      - name: Verdicts guard
+        if: ${{ !cancelled() }}
+        run: ./gate/verdicts-test.sh
       # Tests that `make clean` refuses to delete the artifact of a real run
       # that has no seal, and keeps the ones that have it, with a red row for
       # each part of the recipe. It works on a copy of the Makefile in a
