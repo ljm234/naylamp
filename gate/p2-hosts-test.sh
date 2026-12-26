@@ -172,6 +172,15 @@ fila_bad-hosts() {
 		"p2-preflight.sh hot names a host that would not restart, one where sudo asks for a password and one without python3, and nothing else" "${L}-hot"
 }
 
+fila_clock() {
+	hosts_de_p2
+	echo -7200 > "${TALLER}/estado/2.clock"
+	echo 30 > "${TALLER}/estado/3.clock"
+	caliente "${L}-hot"
+	fila clock "1|1|2|1" "$?|$(grep -cE 'FAIL  host 2: its clock is -720[0-9] s from this one' "${L}-hot")|$(grep -c 'its clock is less than' "${L}-hot")|$(grep -c '^    FAIL' "${L}-hot")" \
+		"p2-preflight.sh hot names a host whose clock is two hours behind, and lets one that is half a minute ahead pass" "${L}-hot"
+}
+
 fila_not-listed() {
 	hosts_de_p2
 	: > "${TALLER}/estado/az-no-lista"
@@ -291,4 +300,4 @@ fila_unreadable() {
 		"a host that does not answer is not a clean host" "${L}-unread"
 }
 
-corre_filas "session again twice bad-hosts not-listed width no-answer never input no-end clean-restart not-cut not-armed none-armed not-back mutant-keeps not-the-mutant unreadable" "$@"
+corre_filas "session again twice bad-hosts clock not-listed width no-answer never input no-end clean-restart not-cut not-armed none-armed not-back mutant-keeps not-the-mutant unreadable" "$@"

@@ -7,10 +7,11 @@
 #           TLS material has time left, the ports are free, nothing of an
 #           earlier run is alive, no snapshot is left, and the rehearsal of
 #           p2.sh passes
-#   hot     with the three hosts on. They answer, they allow the restart by
-#           sysrq, their disks have a snapshot from today, the binary of this
-#           commit is on them, the data is empty, and the cluster has a leader.
-#           It can be run again: it stops the nodes that it finds running
+#   hot     with the three hosts on. They answer, their clocks are right, they
+#           allow the restart by sysrq, their disks have a snapshot from today,
+#           the binary of this commit is on them, the data is empty, and the
+#           cluster has a leader. It can be run again: it stops the nodes that it
+#           finds running
 #   close   at the end. It turns the three off, reads that they are off, removes
 #           the snapshots, and counts that none is left
 #
@@ -289,6 +290,8 @@ entradas_en() {
 LITERAL_LIDER='role=leader'
 # How long to wait for a leader, in seconds.
 LIDER_MAX=40
+# How far the clock of a host may be from the one of this machine, in seconds.
+CLOCK_MAX=60
 
 caliente() {
 	echo "CHECKS BEFORE AN IRON RUN OF PHASE 2, with the machines on"
@@ -303,6 +306,25 @@ caliente() {
 			ok "host ${n} (${HOSTS[$n]}) answers"
 		else
 			mal "host ${n} (${HOSTS[$n]}) does not answer over ssh"
+		fi
+	done
+
+	# The certificates are made on this machine, and to a host whose clock is far
+	# behind they are not valid yet, so the nodes start and no leader appears. The
+	# times in the logs of the three are also read side by side.
+	paso "The clocks of the three, against the one of this machine"
+	local before after there
+	for n in "${NODE_IDS[@]}"; do
+		before="$(date +%s)"
+		there="$(read_on "$n" "0" 'date +%s')" || there=""
+		after="$(date +%s)"
+		case "${there}" in
+			''|*[!0-9]*) mal "host ${n}: its clock could not be read"; continue ;;
+		esac
+		if [ "${there}" -ge $((before - CLOCK_MAX)) ] && [ "${there}" -le $((after + CLOCK_MAX)) ]; then
+			ok "host ${n}: its clock is less than ${CLOCK_MAX} s from this one"
+		else
+			mal "host ${n}: its clock is $((there - after)) s from this one"
 		fi
 	done
 

@@ -90,6 +90,7 @@ git_aqui() { git -C "${ARBOL}" -c user.name=test -c user.email=test@localhost "$
 #                          them runs, and the connection is lost before it answers
 #   N.sudo-pide            sudo asks for a password
 #   N.sin-python3          it has no python3
+#   N.clock                its text is how many seconds its clock is ahead
 #   N.no-se-corta          the power does not go
 #   N.no-arma              the canary cannot be written
 #   N.no-vuelve            it does not come back
@@ -237,6 +238,8 @@ cp "${TALLER}/bin/ssh" "${TALLER}/bin/scp"
 # only found by what runs on a host.
 printf '%s\n' '#!/bin/sh' '[ ! -e "${HOSTS_ESTE}sudo-pide" ] || exit 1' '[ "$1" = -n ] && shift' 'exec "$@"' > "${TALLER}/bin/sudo"
 printf '%s\n' '#!/bin/sh' '[ ! -e "${HOSTS_ESTE}sin-python3" ] || exit 127' 'exec /usr/bin/python3 "$@"' > "${TALLER}/bin/python3"
+# The gates also call date on this machine, where there is no HOSTS_ESTE.
+printf '%s\n' '#!/bin/sh' '[ -n "${HOSTS_ESTE:-}" ] && [ -e "${HOSTS_ESTE}clock" ] && [ "$*" = +%s ] || exec /bin/date "$@"' 'echo $(( $(/bin/date +%s) + $(cat "${HOSTS_ESTE}clock") ))' > "${TALLER}/bin/date"
 printf '%s\n' '#!/bin/sh' 'exec shasum -a 256 "$@"' > "${TALLER}/bin/sha256sum"
 printf '%s\n' '#!/bin/sh' "trap '' HUP" 'exec "$@"' > "${TALLER}/bin/nohup"
 chmod +x "${TALLER}"/bin/*
