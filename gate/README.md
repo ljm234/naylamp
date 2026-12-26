@@ -20,6 +20,9 @@ Everything is bash over `ssh` and `scp`, with a little Python.
 - **Iron run**: a run of `p1.sh` or `p2.sh` on the three hosts.
 - **Rehearsal**: the same script with three folders of this machine in place of
   the hosts. It tests the script and says nothing about the engine.
+- **Lab**: three hosts on one Linux machine, made by `lab.sh`. Each is a network
+  namespace with its own addresses, firewall, ssh server, processes and home. The
+  gates run on it as they are.
 - **Artifact** and **seal**: what an iron run writes, in `gate/out/p1-<run id>`
   or `gate/out/p2-<run id>`, and the file named `SEALED` that the script adds to
   it with the verdicts.
@@ -31,22 +34,24 @@ is seal, `sitio` is place, `cifras` are figures and `mutantes` are mutations.
 
 | Script | What it checks | Red arm |
 |---|---|---|
-| `checkquorum.sh` | a leader cut off from its majority steps down, the others elect a new one, and the old one comes back as a follower | a binary from before that check, whose leader stays |
-| `readindex.sh` | a search is answered only after a majority confirms that the leader still leads | the leader is cut off, and the search is not answered |
+| `checkquorum.sh` | a leader cut off from its majority steps down, the others elect a new one, and the old one comes back as a follower | nodes built without that check, whose leader stays |
+| `readindex.sh` | a search is answered only after a majority confirms that the leader still leads | the leader is cut off, and the search is not answered, also when nothing makes that leader step down |
 | `servicehealth.sh` | a leader that keeps its majority and whose answers do not reach the client gives up its place | the feature is off, and the client is never answered |
-| `tls.sh` | a certificate from another CA is refused, and a marked write cannot be read in the traffic between hosts | the same search has to find it in a channel that is not encrypted |
+| `tls.sh` | a certificate from another CA is refused and its write is not in the cluster, a marked write cannot be read in the traffic between hosts, and nothing below TLS 1.3 is taken | the search for the mark has to find it in a channel that is not encrypted |
 | `faithlog.sh` | the log of each replica has every acknowledged write and none that nobody made | copies of the log with a write added, removed or damaged |
 | `omnibus.sh` | the cluster goes on serving after its leader is killed and after it is cut off, and then the state that is left is audited | the one of `readindex.sh`, which it runs |
 | `p1.sh` | after thousands of upserts and deletes the index has exactly the live ids, finds each one, and keeps its recall | five changes to the source, each of which has to fail its own check |
 | `p2.sh` | every acknowledged write is there after the three hosts lose power at once | a build that does not call fsync, which has to lose writes |
 
 `p2.sh` has not run on real hosts yet. What the gates print is not in the
-repository.
+repository. Each one begins with its time, its commit and what each host is and
+runs, and ends with its verdicts.
 
-Five files are loaded by the others. `common.sh` has the hosts and the functions
+Six files are loaded by the others. `common.sh` has the hosts and the functions
 that ask them something, `p2-common.sh` what `p2.sh` and `p2-preflight.sh` have
 to agree on, `cert-margen.sh` the time that a certificate must have left,
-`entorno.sh` a check of the grep patterns of the script that loads it, and
+`entorno.sh` a check of the grep patterns of the script that loads it,
+`mutant.sh` the programs with one line changed that some red arms need, and
 `hosts-common.sh` the three folders that take the place of the hosts in the
 tests that run a gate whole.
 
@@ -72,16 +77,16 @@ of the repository:
 
 With the cluster running:
 
-    ./gate/readindex.sh
+    ./gate/readindex.sh all
     ./gate/tls.sh all
-    ./gate/servicehealth.sh all
-    ./gate/checkquorum.sh green
-    ./gate/faithlog.sh          # stops the cluster at the end
+    ./gate/servicehealth.sh all   # builds, deploys and removes the data
+    ./gate/checkquorum.sh all
+    ./gate/faithlog.sh            # removes the data, stops the cluster at the end
 
 `omnibus.sh all` builds, deploys and starts the cluster by itself, and removes
-the data of the three hosts. `p1.sh all` uses no cluster: it runs the tests of
-`engine/` on the hosts. `checkquorum.sh red` needs the older binary that its
-header names.
+the data of the three hosts. What it writes goes in a folder of its own,
+`gate/out/omnibus-<run id>`, with a seal. `p1.sh all` uses no cluster: it runs
+the tests of `engine/` on the hosts.
 
 To cut a node off by hand, `./gate/partition.sh apply 2`, and
 `./gate/partition.sh heal 2` to undo it. The client always runs on host 1.
@@ -97,6 +102,19 @@ and needs `az` and `gh`. The names of the machines are at the top of the file.
     ./gate/p2.sh all
     ./gate/p2-preflight.sh close    # turns them off and removes the snapshots
 
+### On one Linux machine
+
+    sudo ./gate/lab.sh up
+    eval "$(./gate/lab.sh env)"       # the variables above, for these hosts
+
+After that, every gate but `p1.sh` and `p2.sh` runs as on three machines. The
+gates build for arm64, so the machine has to be one. `sudo ./gate/lab.sh down`
+removes the hosts. `lab-test.sh` does all this by itself.
+
+The three share a kernel, a disk and a clock, so a run there says nothing about a
+loss of power or about a real network. Every gate prints the boot id of each host,
+and in the lab the three are the same.
+
 ### Without hosts
 
     NAYLAMP_P2_LOCAL=1 ./gate/p2.sh all
@@ -110,6 +128,7 @@ for the key.
 | Script | What it tests | In CI |
 |---|---|---|
 | `common_red.sh` | how the gates read a host that answers yes, answers no or does not answer | yes |
+| `lab-test.sh` | every gate that cuts no power, whole, in the lab, one over what the other left, and then some of them over an engine with one line changed | yes |
 | `p1-hosts-test.sh` | whole runs of `p1.sh` on three hosts that are folders of this machine, with the tests of the engine replaced by what they print | yes |
 | `p2-hosts-test.sh` | whole sessions of `p2.sh` on three hosts that are folders of this machine, and what it says when a script or a host has a mistake | yes |
 | `p2-iron-test.sh` | the functions of `p2.sh` that only a run on the hosts uses, one by one | yes |
@@ -131,10 +150,11 @@ are the ones of the run they come from.
 
 ## When something fails
 
-- No leader appears: port 9401 has to be open between the private addresses. A
-  node that did not start says why in `~/naylamp/logs/node.log`.
+- No leader appears: port 9401 has to be open between the private addresses. The
+  file `~/naylamp/logs/node.log` of each host says why a node did not start, which
+  one it cannot reach, and which connection it refused and for what.
 - The client gets no answer: port 9490 of host 1 has to be open to the other
-  two.
+  two. The same file says when a node cannot reach client 90.
 - `ssh` says permission denied: the file of the key needs `chmod 600`.
 - The hosts do not answer after a restart: many providers give them another
   public address. The private ones stay.
