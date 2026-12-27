@@ -22,6 +22,9 @@ is bash over `ssh` and `scp`, with a little Python.
 - **Lab**: three hosts on one Linux machine, made by `lab.sh`. Each is a network
   namespace with its own addresses, firewall, ssh server, processes and home. The
   gates run on it as they are.
+- **Three machines**: three virtual machines on one Linux machine, made by
+  `machines.sh`. Each has its own kernel, memory, disk and clock, so its power can
+  be cut.
 - **Artifact** and **seal**: what an iron run writes, in `gate/out/p1-<run id>`,
   `gate/out/p2-<run id>` or `gate/out/persist-<run id>`, and the file named
   `SEALED` that the script adds to it, with the verdicts and the sum of each file.
@@ -107,6 +110,21 @@ at the top of the file.
     ./gate/p2-preflight.sh close    # turns them off and removes the snapshots
 
 ### On one Linux machine
+
+With KVM, three virtual machines run every gate, also the ones that cut the power:
+
+    sudo ./gate/machines.sh up
+    eval "$(./gate/machines.sh env)"  # the variables above, for these hosts
+    ./gate/p2-preflight.sh hot
+    ./gate/p2.sh all
+    sudo ./gate/machines.sh down
+
+They need `qemu-system-x86` or `qemu-system-arm`, `mmdebstrap` and 12 GB of memory.
+Each loses its memory when it is restarted, like any machine, and what the kernel
+had written to its disk stays. The three share one computer, so a run there says
+nothing about a real network.
+
+Without KVM there is the lab, for the gates that cut no power:
 
     sudo ./gate/lab.sh up
     eval "$(./gate/lab.sh env)"       # the variables above, for these hosts
