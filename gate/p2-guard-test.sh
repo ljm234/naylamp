@@ -178,8 +178,8 @@ PY
 prepare() {
 	local name="$1" copy="${SCRATCH}/$1.sh"
 	cp "${P2}" "${copy}"
-	# gate/p2.sh loads these four from its own folder.
-	cp "${P2%/*}/cert-margin.sh" "${P2%/*}/p2-common.sh" "${P2%/*}/verdicts.sh" "${P2%/*}/seal.sh" "${SCRATCH}/"
+	# gate/p2.sh loads these five from its own folder.
+	cp "${P2%/*}/cert-margin.sh" "${P2%/*}/p2-common.sh" "${P2%/*}/verdicts.sh" "${P2%/*}/seal.sh" "${P2%/*}/power-cut.sh" "${SCRATCH}/"
 	shorten_workload "${copy}"
 	if [ -n "${2:-}" ]; then
 		if ! /usr/bin/python3 - "${copy}" "$2" "$3" <<'PY'

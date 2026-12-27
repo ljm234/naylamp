@@ -673,7 +673,7 @@ COMPLETED="${SAVED_COMPLETED}"; RUN_STARTED="${SAVED_STARTED}"
 #
 # A plain `sync` would write the Raft log too, and the check would pass with or
 # without the fsync of the engine.
-CANARY_BODY="$(awk '/^canary_plant\(\) \{/,/^\}$/' "${GATE_DIR}/p2.sh")"
+CANARY_BODY="$(awk '/^canary_plant\(\) \{/,/^\}$/' "${GATE_DIR}/power-cut.sh")"
 red_row 17bh "no|yes|yes" "$([[ ${CANARY_BODY}$'\n' == *'&& sync'$'\n'* || ${CANARY_BODY}$'\n' == *'; sync'$'\n'* ]] && echo yes || echo no)|$([[ ${CANARY_BODY} == *'os'[!$'\n']'fsync(f)'* ]] && echo yes || echo no)|$([[ ${CANARY_BODY} == *'os'[!$'\n']'fsync(h)'* ]] && echo yes || echo no)" "the canary syncs its file and its folder, and not the whole machine"
 
 # ---- 17ca to 17cf: the writes at the moment of the cut ----

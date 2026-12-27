@@ -348,7 +348,7 @@ h = os.open(d, os.O_RDONLY)
 os.fsync(h)
 os.close(h)
 \""' '	ask_on "${n}" "head -c ${CANARY_SEED} /dev/zero > ${CANARY_REMOTE} && sync"' \
-'the canary syncs the whole machine'
+'the canary syncs the whole machine' power-cut.sh
 
 mistake M32 '		if committed "${out}"; then
 			echo "put ${id} ${vec} confirmed" >> "${MANIFEST}"' '		echo "put ${id} ${vec} uncertain" >> "${MANIFEST}"
