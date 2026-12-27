@@ -1,25 +1,19 @@
 #!/usr/bin/env bash
-# p2-preflight.sh: what has to be checked before and after a run of gate/p2.sh
-# on the hosts, so that a run does not stop on something that could have been
-# seen before renting them.
+# p2-preflight.sh: what has to be checked before a run of gate/p2.sh on the
+# hosts, so that the run does not stop on something that could have been seen
+# before.
 #
-#   cold    with the hosts off. The tree is clean and signed, CI is green, the
-#           TLS material has time left, the ports are free, nothing of an
-#           earlier run is alive, no snapshot is left, and the rehearsal of
-#           p2.sh passes
+#   cold    needs no hosts. The tree is clean and signed, CI is green, the TLS
+#           material has time left, the ports are free, nothing of an earlier run
+#           is alive, and the rehearsal of p2.sh passes
 #   hot     with the three hosts on. They answer, their clocks are right, they
-#           allow the restart by sysrq, their disks have a snapshot from today,
-#           the binary of this commit is on them, the data is empty, and the
-#           cluster has a leader. It can be run again: it stops the nodes that it
-#           finds running
-#   close   at the end. It turns the three off, reads that they are off, removes
-#           the snapshots, and counts that none is left
+#           allow the restart by sysrq, the binary of this commit is on them, the
+#           data is empty, and the cluster has a leader. It can be run again: it
+#           stops the nodes that it finds running
 #
-# cold does not turn on a machine and writes nothing to the cloud. It does run
-# the rehearsal, which builds binaries, starts replicas on loopback and writes
-# under gate/out and the temporary folder. hot and close do write to the
-# cloud: they make and remove snapshots, and turn machines off. Turning them on
-# is done by hand.
+# cold runs the rehearsal, which builds binaries, starts replicas on loopback
+# and writes under gate/out and the temporary folder. hot removes what earlier
+# runs left on the hosts.
 set -euo pipefail
 export LC_ALL=C
 
@@ -58,17 +52,6 @@ CERT_DIR="${OUT_DIR}/certs"
 NODE_IDS=(1 2 3)
 CLIENT_ID=90
 
-# The hosts, with their region written out. The group is in another region than
-# its content, and a command that did not name one would take the one of the
-# group, which the policy of the subscription refuses.
-GROUP=NAYLAMP-GATE
-REGION=centralus
-VMS=(naylamp-1 naylamp-2 naylamp-3)
-SNAP_SUFFIX=osdisk-before-gate-p2
-# The names of the snapshots are looked for by this shorter text, so that one
-# made with another ending is found too.
-SNAP_FAMILY=osdisk-before
-
 FAILING=0
 STEPS_BAD=0
 declare -a STEP_NAMES=()
@@ -91,31 +74,6 @@ bad()  {
 }
 info() { printf '          %s\n' "$*"; }
 
-# az_lee runs an az command that only reads, and returns its status. An az that
-# failed prints nothing, and an empty answer would read as an empty list, so
-# whoever asks for a list looks at the status too. Every call is in a condition
-# or ends in `||`: with set -e, a session that expired half way would stop
-# `close` after turning the machines off and before removing the snapshots,
-# without a word.
-az_lee() { "${AZ}" "$@" 2>/dev/null; }
-
-# gate_snapshots: the names of the snapshots of this gate, one per line. It
-# returns 1 when they could not be listed.
-gate_snapshots() {
-	az_lee snapshot list -g "${GROUP}" --query "[?contains(name,'${SNAP_FAMILY}')].name" -o tsv
-}
-
-AZ=""
-has_az() {
-	if [ -n "${AZ}" ]; then return 0; fi
-	if command -v az >/dev/null 2>&1; then AZ="$(command -v az)"
-	elif [ -x /opt/homebrew/bin/az ]; then AZ=/opt/homebrew/bin/az
-	else return 1; fi
-	"${AZ}" account show >/dev/null 2>&1 || { AZ=""; return 1; }
-	return 0
-}
-snap_name() { printf '%s-%s' "$1" "${SNAP_SUFFIX}"; }
-
 # check_certificates: that the CA and the certificate and the key of every id
 # are there and have time left. It returns 1 when something is missing.
 check_certificates() {
@@ -137,14 +95,14 @@ check_certificates() {
 	info "CA valid until $(openssl x509 -in "${CERT_DIR}/ca.pem" -noout -enddate | cut -d= -f2)"
 }
 
-# ---- cold: with the hosts off ----
+# ---- cold: without the hosts ----
 
 cold() {
-	echo "CHECKS BEFORE AN IRON RUN OF PHASE 2, with the machines off"
+	echo "CHECKS BEFORE AN IRON RUN OF PHASE 2, without the hosts"
 	echo "date: $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
 	echo "machine: $(sysctl -n hw.model 2>/dev/null || uname -m), $(uname -sr)"
 	echo "tree: ${REPO_DIR}"
-	echo "None of these steps starts a machine or costs anything."
+	echo "None of these steps needs a host."
 
 	step "The tree: nothing uncommitted, signed, and CI green"
 	local dirty head signature
@@ -158,7 +116,7 @@ cold() {
 		local plural=s; [ "${dirty}" -eq 1 ] && plural=""
 		bad "the tree has ${dirty} uncommitted path${plural}, so the run would come from no commit"
 		( cd "${REPO_DIR}" && git status --porcelain | sed 's/^/          /' )
-		info "commit them or take them out before the machines are started"
+		info "commit them or take them out before the run"
 	fi
 	[ "${signature}" = G ] && ok "the signature on HEAD verifies" || bad "git log -1 --format='%G?' returns [${signature}] and not G"
 	# CI is asked through gh. Without gh, or without an answer, it is not known
@@ -166,7 +124,7 @@ cold() {
 	if command -v gh >/dev/null 2>&1 || [ -x /opt/homebrew/bin/gh ]; then
 		local GH conclusion
 		GH="$(command -v gh || echo /opt/homebrew/bin/gh)"
-		conclusion="$("${GH}" run list --limit 20 --json headSha,conclusion 2>/dev/null \
+		conclusion="$("${GH}" run list --workflow ci.yml --limit 20 --json headSha,conclusion 2>/dev/null \
 			| /usr/bin/python3 -c "import json,sys;d=json.load(sys.stdin);print(next((r['conclusion'] for r in d if r['headSha']=='${head}'),'no run'))" 2>/dev/null || echo 'could not be asked')"
 		[ "${conclusion}" = success ] && ok "CI green for this HEAD" || bad "CI for this HEAD says [${conclusion}]"
 	else
@@ -199,24 +157,6 @@ cold() {
 	else
 		bad "rehearsal replicas are still alive, pids: ${alive}"
 		info "stop them one by one, by their pid, before going on"
-	fi
-
-	step "No snapshot left from an older session"
-	# A run makes three snapshots and removes them at the end. One that is left
-	# comes from a run that did not close, and it is still being paid for.
-	if ! has_az; then
-		bad "az is not there or its login has expired, so neither the snapshots nor the close can run"
-		info "it is fixed with: az login"
-	else
-		local extra
-		if ! extra="$(gate_snapshots | tr '\n' ' ')"; then
-			bad "the snapshots could not be listed, so it is not known whether one is left"
-		elif [ -z "${extra}" ]; then
-			ok "no snapshot of this gate is left"
-		else
-			bad "snapshots of an older session are still there: ${extra}"
-			info "remove them with: ./gate/p2-preflight.sh close"
-		fi
 	fi
 
 	step "A rehearsal over this tree"
@@ -258,12 +198,11 @@ cold() {
 	echo "COLD HALF SUMMARY"
 	echo "    steps: ${#STEP_NAMES[@]}, failed: ${STEPS_BAD}, reasons: ${FAILING}"
 	if [ "${FAILING}" -eq 0 ]; then
-		echo "    READY TO POWER ON."
-		echo "    Next, by hand: az vm start for each machine, one at a time, and then"
-		echo "    ./gate/p2-preflight.sh hot, which checks the hosts, takes the three snapshots"
+		echo "    READY FOR THE HOSTS."
+		echo "    Next, with the three hosts on: ./gate/p2-preflight.sh hot, which checks them"
 		echo "    and starts the cluster."
 	else
-		echo "    Do not start the machines. What fails:"
+		echo "    Not ready. What fails:"
 		local k
 		for k in "${!STEP_NAMES[@]}"; do
 			[ "${STEP_FAILURES[$k]:-0}" -eq 1 ] && echo "      - ${STEP_NAMES[$k]}"
@@ -295,10 +234,9 @@ LEADER_MAX=40
 CLOCK_MAX=60
 
 hot() {
-	echo "CHECKS BEFORE AN IRON RUN OF PHASE 2, with the machines on"
+	echo "CHECKS BEFORE AN IRON RUN OF PHASE 2, with the hosts on"
 	echo "date: $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
 	echo "hosts: ${NAYLAMP_GATE_HOSTS}"
-	echo "The three machines have to be on, and they cost money while they are."
 	local n v rc
 
 	step "The three hosts answer"
@@ -362,52 +300,10 @@ hot() {
 		fi
 	done
 
-	# The three snapshots are needed, because the cut hits the three machines at
-	# once and none is left to look at the others from. The machines are on when
-	# they are taken, so a snapshot is like the disk after a power cut and not
-	# like one after a clean shutdown.
-	step "A snapshot of the OS disk of each host, before the run"
-	if ! has_az; then
-		bad "az is not there or its login has expired, so the snapshots were not taken"
-	else
-		local vm disk snap done_n=0 snap_state snap_date snap_output
-		for vm in "${VMS[@]}"; do
-			snap="$(snap_name "${vm}")"
-			# A snapshot that exists counts only if it finished well and is from
-			# today. When it cannot be read it is taken for one that does not
-			# exist, and then making it fails and says so.
-			snap_state="$(az_lee snapshot show -g "${GROUP}" -n "${snap}" --query provisioningState -o tsv)" || snap_state=""
-			snap_date="$(az_lee snapshot show -g "${GROUP}" -n "${snap}" --query timeCreated -o tsv)" || snap_date=""
-			if [ -n "${snap_state}" ]; then
-				if [ "${snap_state}" = Succeeded ] && [ "${snap_date%%T*}" = "$(date -u '+%Y-%m-%d')" ]; then
-					ok "${snap} already exists, ${snap_state}, from ${snap_date%%T*}"
-					done_n=$((done_n + 1))
-				else
-					bad "${snap} exists but is [${snap_state}] and is from [${snap_date%%T*}]; remove it with close and take it again"
-				fi
-				continue
-			fi
-			disk="$(az_lee vm show -g "${GROUP}" -n "${vm}" --query "storageProfile.osDisk.managedDisk.id" -o tsv)" || disk=""
-			if [ -z "${disk}" ]; then
-				bad "the OS disk of ${vm} could not be read"; continue
-			fi
-			if snap_output="$("${AZ}" snapshot create -g "${GROUP}" -n "${snap}" -l "${REGION}" \
-				--source "${disk}" --sku Standard_LRS --incremental true \
-				--query provisioningState -o tsv 2>/dev/null)" && grep -q '^Succeeded$' <<< "${snap_output}"; then
-				ok "${snap} created in ${REGION}"
-				done_n=$((done_n + 1))
-			else
-				bad "${snap} could not be created"
-			fi
-		done
-		[ "${done_n}" -eq 3 ] || bad "there are ${done_n} snapshots and not 3"
-	fi
-
 	# gate/p2.sh compares the binary of the hosts byte for byte with the one it
 	# builds. deploy.sh copies the file that is in gate/out and builds nothing,
-	# so a file from before the last commit would fail the run with the machines
-	# on. It is built again here, and with it the certificates, if they have
-	# little time left.
+	# so a file from before the last commit would fail the run. It is built
+	# again here, and with it the certificates, if they have little time left.
 	step "The binary of this commit and the certificates, built here"
 	mkdir -p "${OUT_DIR}"
 	if "${GATE_DIR}/build.sh" >"${OUT_DIR}/preflight-build.txt" 2>&1; then
@@ -498,101 +394,9 @@ hot() {
 	echo "    steps: ${#STEP_NAMES[@]}, failed: ${STEPS_BAD}, reasons: ${FAILING}"
 	if [ "${FAILING}" -eq 0 ]; then
 		echo "    The hosts are ready for ./gate/p2.sh all."
-		echo "    Not checked here: the size and the region of the machines, and that the"
-		echo "    addresses are the ones of these machines. When the run ends, close the session"
-		echo "    with ./gate/p2-preflight.sh close, or the machines go on costing money."
+		echo "    Not checked here: that the addresses are the ones of the machines that you mean."
 	else
-		echo "    Correct what fails and run this again, or turn the machines off with"
-		echo "    ./gate/p2-preflight.sh close. What fails:"
-		local k
-		for k in "${!STEP_NAMES[@]}"; do
-			[ "${STEP_FAILURES[$k]:-0}" -eq 1 ] && echo "      - ${STEP_NAMES[$k]}"
-		done
-	fi
-	return "$(( FAILING > 0 ? 1 : 0 ))"
-}
-
-# ---- close: at the end ----
-
-closing() {
-	echo "CLOSE OF AN IRON RUN OF PHASE 2"
-	echo "date: $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
-	echo "It turns the three machines off, removes the three snapshots and checks that none is left."
-
-	# Inside a step, so that the summary counts it.
-	step "az, which the next steps need"
-	if ! has_az; then
-		bad "az is not there or its login has expired: nothing was turned off and nothing was removed, and the machines still cost money"
-		info "it is fixed with: az login, and then run this again"
-		echo
-		echo "CLOSE SUMMARY"
-		echo "    steps: ${#STEP_NAMES[@]}, failed: ${STEPS_BAD}, reasons: ${FAILING}"
-		echo "    THE SESSION IS STILL OPEN. What fails:"
-		echo "      - ${STEP_NAMES[0]}"
-		return 1
-	fi
-	ok "az answers"
-
-	step "Turning the three off with deallocate, which is what stops the cost"
-	local v state
-	for v in "${VMS[@]}"; do
-		if "${AZ}" vm deallocate -g "${GROUP}" -n "${v}" >/dev/null 2>&1; then
-			ok "${v} deallocated"
-		else
-			bad "${v} could not be deallocated; a machine that is only stopped still costs money"
-		fi
-	done
-
-	# It is read, and not assumed.
-	step "The three are deallocated"
-	for v in "${VMS[@]}"; do
-		state="$(az_lee vm show -d -g "${GROUP}" -n "${v}" --query powerState -o tsv)" || state="no answer"
-		[ "${state}" = "VM deallocated" ] && ok "${v}: ${state}" \
-			|| bad "${v} says [${state}] and not [VM deallocated]"
-	done
-
-	# The snapshots to remove are the ones that the count finds, and not a
-	# list of names.
-	step "Removing the snapshots of this gate"
-	local snap listing
-	if ! listing="$(gate_snapshots)"; then
-		bad "the snapshots could not be listed, so none was removed"
-	elif [ -z "${listing}" ]; then
-		ok "there was none"
-	else
-		while IFS= read -r snap; do
-			[ -n "${snap}" ] || continue
-			# The name comes from az, so its form is checked before
-			# anything is removed.
-			case "${snap}" in
-				*"${SNAP_FAMILY}"*) ;;
-				*) bad "[${snap}] is not a name that this script gives"; continue ;;
-			esac
-			if "${AZ}" snapshot delete -g "${GROUP}" -n "${snap}" >/dev/null 2>&1; then
-				ok "${snap} removed"
-			else
-				bad "${snap} could not be removed, and it still costs money"
-			fi
-		done <<< "${listing}"
-	fi
-
-	step "No snapshot is left"
-	local left
-	if ! left="$(gate_snapshots | tr '\n' ' ')"; then
-		bad "the snapshots could not be listed, so it is not known whether one is left, and it would still cost money"
-	elif [ -z "${left}" ]; then
-		ok "no snapshot of this gate in ${GROUP}"
-	else
-		bad "still there: ${left}"
-	fi
-
-	echo
-	echo "CLOSE SUMMARY"
-	echo "    steps: ${#STEP_NAMES[@]}, failed: ${STEPS_BAD}, reasons: ${FAILING}"
-	if [ "${FAILING}" -eq 0 ]; then
-		echo "    THE SESSION IS CLOSED: the three machines are deallocated and no snapshot is left."
-	else
-		echo "    THE SESSION IS NOT CLOSED, and what is left still costs money. What fails:"
+		echo "    Correct what fails and run this again. What fails:"
 		local k
 		for k in "${!STEP_NAMES[@]}"; do
 			[ "${STEP_FAILURES[$k]:-0}" -eq 1 ] && echo "      - ${STEP_NAMES[$k]}"
@@ -607,26 +411,18 @@ case "${1:-}" in
 		# shellcheck source=common.sh
 		source "${GATE_DIR}/common.sh"
 		hot ;;
-	close|closing) closing ;;
 	*)
 		cat >&2 <<'USAGE'
-usage: p2-preflight.sh <cold|hot|close>
+usage: p2-preflight.sh <cold|hot>
 
-  cold    with the machines off, and at no cost: nothing uncommitted, a signed
-          commit with CI green, certificates that last long enough, the eight
-          ports of the rehearsal free, no snapshot left from an older session,
-          and a rehearsal over this tree that passes
-  hot     with the three machines on: they answer over ssh, sysrq allows the
-          reboot, sudo asks for no password, a snapshot of each disk is taken,
-          the binary and the certificates are built and copied, what an earlier
-          session left is stopped and removed, and the cluster starts and elects
-          a leader. It needs the three variables of gate/common.sh, and it can
-          be run again
-  close   at the end: turns the three machines off, checks that they are
-          deallocated, removes the snapshots and checks that none is left
-
-The machines are started by hand, with az vm start, one at a time, and only
-after cold exits 0.
+  cold    without the hosts: nothing uncommitted, a signed commit with CI green,
+          certificates that last long enough, the eight ports of the rehearsal
+          free, and a rehearsal over this tree that passes
+  hot     with the three hosts on: they answer over ssh, sysrq allows the reboot,
+          sudo asks for no password, the binary and the certificates are built and
+          copied, what an earlier session left is stopped and removed, and the
+          cluster starts and elects a leader. It needs the three variables of
+          gate/common.sh, and it can be run again
 USAGE
 		exit 2
 		;;

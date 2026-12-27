@@ -99,15 +99,14 @@ To cut a node off by hand, `./gate/partition.sh apply 2`, and
 ### The power cut
 
 `p2.sh all` restarts the three hosts with `echo b > /proc/sysrq-trigger`, twice,
-and so does `persist.sh`. `p2-preflight.sh` prepares the hosts and closes the
-session. It works on Azure and needs `az` and `gh`. The names of the machines are
-at the top of the file.
+and so does `persist.sh`. `p2-preflight.sh` looks at what can stop them half way:
+`cold` at this machine, with a rehearsal, and `hot` at the hosts, which it leaves
+with the cluster that `p2.sh` takes. `cold` needs `gh`.
 
-    ./gate/p2-preflight.sh cold     # with the machines off
-    ./gate/p2-preflight.sh hot      # with the machines on
+    ./gate/p2-preflight.sh cold
+    ./gate/p2-preflight.sh hot
     ./gate/p2.sh all
     ./gate/persist.sh
-    ./gate/p2-preflight.sh close    # turns them off and removes the snapshots
 
 ### On one Linux machine
 

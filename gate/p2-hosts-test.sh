@@ -14,8 +14,8 @@
 # the tail of the canary and the log of the mutant. A real cut is what a run on
 # the hosts is for.
 #
-# The first row is a session as it has to be, from p2-preflight.sh hot to close.
-# Each of the others has one mistake, in a script or in a host, and asks for the
+# The first row is a session as it has to be, from p2-preflight.sh hot. Each of the
+# others has one mistake, in a script or in a host, and asks for the
 # verdict that has to see it.
 #
 # It works on a copy of the tracked files in a temporary folder, which it
@@ -36,32 +36,6 @@ echo "BENCH: ${BENCH}"
 
 # ---- what only this test needs ----
 
-# az, with the snapshots in a folder. With state/az-cannot-list it cannot list
-# them, as when the login has expired.
-cat > "${WORK}/bin/az" <<'AZ'
-#!/bin/sh
-d="$(cd "$(dirname "$0")/.." && pwd)"
-command="$1 $2"; name=""; query=""
-while [ $# -gt 0 ]; do
-	case "$1" in -n) name="$2"; shift ;; --query) query="$2"; shift ;; esac
-	shift
-done
-case "${command}" in
-	'account show') ;;
-	'snapshot list') [ ! -e "${d}/state/az-cannot-list" ] || exit 1; ls "${d}/azure" ;;
-	'snapshot show') [ -e "${d}/azure/${name}" ] || exit 3
-		case "${query}" in timeCreated) date -u '+%Y-%m-%dT%H:%M:%S' ;; *) echo Succeeded ;; esac ;;
-	'snapshot create') : > "${d}/azure/${name}"; echo Succeeded ;;
-	'snapshot delete') rm -f -- "${d}/azure/${name}" ;;
-	'vm deallocate') : > "${d}/state/${name}.off" ;;
-	'vm show') case "${query}" in
-		powerState) if [ -e "${d}/state/${name}.off" ]; then echo 'VM deallocated'; else echo 'VM running'; fi ;;
-		*) echo "disk of ${name}" ;; esac ;;
-	*) exit 9 ;;
-esac
-AZ
-chmod +x "${WORK}/bin/az"
-
 # The ports that the nodes and the clients of the two fleets get here.
 . "${ROOT}/gate/p2-common.sh"
 busy="$(busy_ports 21401 22401 23401 21490 21411 22411 23411 21500)" || exit 2
@@ -79,10 +53,9 @@ cp "${WORK}/native/naylampd" "${WORK}/native/naylampd-mutant"
 
 # ---- what the rows use ----
 
-# p2_hosts: new hosts, and no snapshot.
+# p2_hosts: new hosts.
 p2_hosts() {
 	new_hosts
-	rm -rf -- "${WORK}/azure"; mkdir -p "${WORK}/azure"
 }
 
 # hot <log>: the hot half of the preflight, which leaves the nodes running.
@@ -135,8 +108,6 @@ row_session() {
 	done
 	row session "0|0|yes||0" "${r1}|${r2}|$(says "${L}-all" 'gate: all IRON checks passed')|${repeated}|${leftovers}" \
 		"after p2-preflight.sh hot, p2.sh all passes every check, its seal has each verdict once, and it leaves nothing on the hosts and no mark of a live run" "${L}-all"
-	with_limit 60 "${L}-close" ./gate/p2-preflight.sh close; r1=$?
-	row close "0|yes" "${r1}|$(says "${L}-close" 'THE SESSION IS CLOSED')" "and p2-preflight.sh close turns the machines off and leaves no snapshot" "${L}-close"
 }
 
 row_again() {
@@ -182,13 +153,6 @@ row_clock() {
 	hot "${L}-hot"
 	row clock "1|1|2|1" "$?|$(grep -cE 'FAIL  host 2: its clock is -720[0-9] s from this one' "${L}-hot")|$(grep -c 'its clock is less than' "${L}-hot")|$(grep -c '^    FAIL' "${L}-hot")" \
 		"p2-preflight.sh hot names a host whose clock is two hours behind, and lets one that is half a minute ahead pass" "${L}-hot"
-}
-
-row_not-listed() {
-	p2_hosts
-	: > "${WORK}/state/az-cannot-list"
-	with_limit 60 "${L}-close" ./gate/p2-preflight.sh close
-	row not-listed "1|yes" "$?|$(says "${L}-close" 'THE SESSION IS NOT CLOSED')" "when the snapshots cannot be listed, close does not say that none is left" "${L}-close"
 }
 
 row_width() {
@@ -305,4 +269,4 @@ row_unreadable() {
 		"a host that does not answer is not a clean host" "${L}-unread"
 }
 
-run_rows "session again twice bad-hosts clock not-listed width no-answer never input no-end clean-restart not-cut not-armed none-armed not-back mutant-keeps not-the-mutant unreadable" "$@"
+run_rows "session again twice bad-hosts clock width no-answer never input no-end clean-restart not-cut not-armed none-armed not-back mutant-keeps not-the-mutant unreadable" "$@"
