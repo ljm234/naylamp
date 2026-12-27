@@ -982,8 +982,7 @@ IN_FLIGHT_MAX=120
 IN_FLIGHT_FAILURES_MAX=3
 # The name of its files in the output of the run. The red arm has a writer too.
 IN_FLIGHT=in-flight
-# How long to wait for the first acknowledgement, in seconds. The canary is not
-# armed yet, so this is not part of the window.
+# How long to wait for the first acknowledgement, in seconds.
 IN_FLIGHT_WAIT_MAX=30
 
 # verdict_in_flight is a function so that gate/p2-iron-test.sh can call it
@@ -1137,7 +1136,7 @@ stop_writing() {
 before_the_cut() { delta "$(grep '^ack ' "${OUT_LOCAL}/${IN_FLIGHT}.txt" | tail -1 | cut -d' ' -f4)" "${T_CUT}"; }
 
 phase_cut_iron() {
-	local n before after rc t_armed window v id_before boundary_line
+	local n before after rc v id_before boundary_line
 	declare -a BOOT_BEFORE=() CANARY_BEFORE=()
 
 	# --- the boot ids before, which say later whether each host restarted ---
@@ -1183,12 +1182,9 @@ phase_cut_iron() {
 
 	# --- arm and cut ---
 	#
-	# Each host adds the tail to its canary and cuts itself. The clock is read
-	# before the connections are opened, so the window that is printed is longer
-	# than the real one and never shorter.
+	# Each host cuts itself, and adds the tail to its canary right before.
 	note "arming the canaries and cutting the three hosts with echo b > /proc/sysrq-trigger, at the same time"
-	t_armed="$(now)"
-	cut_all_three "$(canary_grow)"
+	cut_all_three "$(canary_ready)" "$(canary_grow)"
 	if [ -z "${T_CUT}" ]; then
 		stop_writing -TERM
 		fail "P2.cut.fired: no host armed its canary and got as far as the cut"
@@ -1197,8 +1193,6 @@ phase_cut_iron() {
 		not_run P2.cut.bytes "no host was cut"
 		return
 	fi
-	window="$(delta "${t_armed}" "${T_CUT}")"
-	note "window between arming the canaries and the last cut: ${window} s (bound ${WINDOW_MAX} s, root is mounted commit=30)"
 
 	# --- they come back, each within a limit and with another boot id ---
 	local turns=0
@@ -1272,11 +1266,9 @@ phase_cut_iron() {
 	elif [ "${unreadable}" -ne 0 ]; then
 		not_run P2.cut.bytes "${unreadable} of ${#NODE_IDS[@]} canaries could not be read after the cut"
 	elif [ "${dry_n}" -eq "${#NODE_IDS[@]}" ]; then
-		pass "P2.cut.bytes: the ${dry_n} canaries lost the tail that was not synced, so the three hosts lost power; window ${window} s"
-	elif window_within "${window}"; then
-		not_run P2.cut.bytes "${whole} of ${#NODE_IDS[@]} canaries came back whole, so those hosts restarted and lost nothing that was not synced"
+		pass "P2.cut.bytes: the ${dry_n} canaries lost the tail that was not synced, so the three hosts lost power"
 	else
-		not_run P2.cut.bytes "${whole} of ${#NODE_IDS[@]} canaries came back whole, ${window} s after they were armed; the bound is ${WINDOW_MAX} s, and with commit=30 the file system may have written the tail on its own"
+		not_run P2.cut.bytes "${whole} of ${#NODE_IDS[@]} canaries came back whole, so those hosts restarted and lost nothing that was not synced"
 	fi
 	end_check P2.cut.bytes
 }
@@ -1850,10 +1842,9 @@ start_mutant_build() {
 # had, an engine with that mistake would pass this gate.
 #
 # A write that is gone is proof, however long it waited. When they are all
-# there, it matters when the last one was acknowledged: ext4 writes by itself
-# about every 30 seconds on these hosts, so after WINDOW_MAX it says nothing
-# about the missing fsync. The writer goes on until the cut so that the last one
-# is recent.
+# there, it matters when the last one was acknowledged: Linux writes by itself
+# what has waited some seconds, so after WINDOW_MAX it says nothing about the
+# missing fsync. The writer goes on until the cut so that the last one is recent.
 phase_red_iron() {
 	local n v rc window mutant_copy restarts=0 faithful=0 losses=0 unreadable=0
 	# Inside this function the client and the lists of peers use the ports of the
@@ -1916,7 +1907,7 @@ phase_red_iron() {
 		return
 	fi
 	window="$(before_the_cut)"
-	note "the mutant acknowledged $(grep -c '^ack ' "${OUT_LOCAL}/${IN_FLIGHT}.txt") write(s), the last one ${window} s before the last cut (bound ${WINDOW_MAX} s, root is mounted commit=30)"
+	note "the mutant acknowledged $(grep -c '^ack ' "${OUT_LOCAL}/${IN_FLIGHT}.txt") write(s), the last one ${window} s before the last cut (bound ${WINDOW_MAX} s)"
 	for n in "${NODE_IDS[@]}"; do
 		mutant_copy="${OUT_LOCAL}/cold-mutant-node${n}"
 		rm -rf -- "${mutant_copy}"
@@ -1945,7 +1936,7 @@ phase_red_iron() {
 	elif window_within "${window}"; then
 		fail "P2.red.barrier: every acknowledged write of the mutant is still on ${faithful} of ${#NODE_IDS[@]} hosts, and the last one came ${window} s before the cut, so this gate cannot see a missing barrier"
 	else
-		not_run P2.red.barrier "every acknowledged write of the mutant is still on ${faithful} of ${#NODE_IDS[@]} hosts, and the last one came ${window} s before the cut; the bound is ${WINDOW_MAX} s, and with commit=30 the file system may have written it on its own"
+		not_run P2.red.barrier "every acknowledged write of the mutant is still on ${faithful} of ${#NODE_IDS[@]} hosts, and the last one came ${window} s before the cut; the bound is ${WINDOW_MAX} s, and by then the system may have written it by itself"
 	fi
 	end_check P2.red.barrier
 }

@@ -225,7 +225,7 @@ arm() {
 		done
 	done
 
-	cut_all_three "$(canary_grow)"
+	cut_all_three "$(canary_ready)" "$(canary_grow)"
 	[ -n "${T_CUT}" ] || stop "PS.cut.${name}: no host said that it was cutting"
 	for n in "${NODE_IDS[@]}"; do
 		if ! secs="$(wait_for_restart "$n" "${before[$n]}" "${T_CUT}")"; then

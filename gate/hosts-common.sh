@@ -227,7 +227,7 @@ def ssh(args):
     command = ' '.join(args)
     fails = bool(text(n, 'fails')) and text(n, 'fails') in command
     drops = is_dropped(n, command)
-    if there_is(n, 'cannot-arm'): command = command.replace('head -c', 'false')
+    if there_is(n, 'cannot-arm'): command = command.replace('test -w', 'false')
     command = command.replace('/proc/', home(n) + '/proc/')
     command = re.sub(r'198\.51\.100\.([123]):(\d+)', lambda m: '127.0.0.1:%d' % (11000 + 1000 * int(m.group(1)) + int(m.group(2))), command)
     command = re.sub(r'\./bin/(naylampd(-mutant)?) ', lambda m: os.path.join(WORK, 'native', m.group(1)) + ' ', command)

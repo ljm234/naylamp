@@ -926,6 +926,20 @@ head -c "${CANARY_SEED}" /dev/zero > "${BENCH}/home/1/${CANARY_REMOTE}"
 row 24 "${CANARY_SEED}" "$(canary_size 1)" "after a cut it is back to its first size"
 red_row 25 "$(( CANARY_SEED + CANARY_TAIL ))" "$(canary_plant 2 >/dev/null 2>&1; run_on 2 "$(canary_grow)" >/dev/null 2>&1; canary_size 2)" "a canary with its tail means that nothing was cut"
 
+# 25b and 25c: the tail reaches the canary after the wait, right before the
+# restart, and without it there is no restart. The sleep of these rows writes
+# down what the canary has while the host waits.
+mkdir -p "${BENCH}/cut"
+printf '%s\n' '#!/bin/sh' 'shift; exec "$@"' > "${BENCH}/cut/sudo"
+printf '%s\n' '#!/bin/sh' "wc -c < ${CANARY_REMOTE} | tr -d ' ' > waiting" > "${BENCH}/cut/sleep"
+chmod +x "${BENCH}/cut/sudo" "${BENCH}/cut/sleep"
+canary_plant 3 >/dev/null 2>&1
+( PATH="${BENCH}/cut:${PATH}"; cut_on 3 "$(canary_ready)" "$(canary_grow)" )
+row 25b "${CANARY_SEED}|$(( CANARY_SEED + CANARY_TAIL ))|b" "$(cat "${BENCH}/home/3/waiting")|$(canary_size 3)|$(cat "${BENCH}/home/3/proc/sysrq-trigger")" "the tail is added after the wait, right before the restart"
+rm -f -- "${BENCH}/home/3/proc/sysrq-trigger"
+( PATH="${BENCH}/cut:${PATH}"; cut_on 3 "$(canary_ready)" false )
+red_row 25c "stays up" "$([ -e "${BENCH}/home/3/proc/sysrq-trigger" ] && echo restarts || echo "stays up")" "a host that cannot add its tail does not restart"
+
 # ---- 26 to 31: the decisions of p2.sh, called by their names ----
 row 26 "2" "$(majority_of 3)" "majority_of(3) is 2, as in engine/cluster/config.go"
 row 27 "passes" "$(faithful_enough 2 3 && echo passes || echo fails)" "faithful_enough(2,3) passes, because the third copy may not have reached the disk"
@@ -934,7 +948,7 @@ red_row 29 "fails" "$(faithful_enough 1 3 && echo passes || echo fails)" "faithf
 
 # ---- 30 and 31: window_within ----
 row 30 "inside" "$(window_within 1.2 && echo inside || echo outside)" "window_within(1.2) is inside the limit of ${WINDOW_MAX} s"
-red_row 31 "outside" "$(window_within 31.0 && echo inside || echo outside)" "window_within(31.0) is not, and by then the file system may have written the tail"
+red_row 31 "outside" "$(window_within 31.0 && echo inside || echo outside)" "window_within(31.0) is not, and by then the system may have written it"
 
 # ---- 32 to 39: each decision with a mistake in it, beside the real one ----
 echo

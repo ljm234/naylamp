@@ -37,7 +37,8 @@ sysrq_of() {
 # ---- what the cut has to leave ----
 
 # window_within <seconds>: whether the time between a write and the cut is
-# within WINDOW_MAX.
+# within WINDOW_MAX. After it the system may have written that by itself.
+WINDOW_MAX=5
 window_within() { [ "$(/usr/bin/python3 -c "print(1 if $1 > ${WINDOW_MAX} else 0)")" = 0 ]; }
 
 # canary_verdict <size> <seed> <tail>: what the size of the canary file means
@@ -64,17 +65,17 @@ canary_verdict() {
 #
 # After the cut, a size of SEED means that the bytes that were not synced are
 # gone, and the power went. SEED+TAIL means that nothing was cut, or that the
-# filesystem had written them by itself, which ext4 does about every 30 seconds
-# on these hosts.
+# system had written them by itself. Linux looks every five seconds for what has
+# waited long enough, and it counts from the first change of the file, so it can
+# write a tail that has just been added. That is why the shell that cuts is the
+# one that adds it, as the last thing that it does before.
 #
-# So a tail that is gone is proof, however long it waited, and one that is there
-# says nothing when it waited more than WINDOW_MAX seconds. A restart that is
-# not a power cut changes the boot id too, and the system syncs before it. This
-# file is what tells the two apart, so it is looked at on each of the three.
+# A restart that is not a power cut changes the boot id too, and the system syncs
+# before it. This file is what tells the two apart, so it is looked at on each of
+# the three.
 CANARY_REMOTE="naylamp/canary.bin"
 CANARY_SEED=4096
 CANARY_TAIL=65536
-WINDOW_MAX=5
 
 canary_plant() {
 	local n="$1"
@@ -98,9 +99,10 @@ os.close(h)
 \""
 }
 
-# canary_grow: the command that adds the tail. It travels with the cut, in the
-# same connection, so what passes between the two does not depend on the
-# network.
+# canary_ready: a command that says whether the host can write its canary.
+canary_ready() { printf 'test -w %s' "${CANARY_REMOTE}"; }
+
+# canary_grow: the command that adds the tail. It travels with the cut.
 canary_grow() { printf 'head -c %s /dev/zero >> %s' "${CANARY_TAIL}" "${CANARY_REMOTE}"; }
 
 # canary_size <n>: the size of the canary as a plain number. `wc -c` puts
@@ -115,42 +117,43 @@ canary_size() {
 	printf '%s' "${v}"
 }
 
-# cut_on <n> [<command>]: the cut. The host runs the command if there is one,
-# says that it is about to cut, waits a moment so that the word gets out, and
-# restarts without syncing. The instant when the word arrives goes to a file.
-# The cut comes CUT_WAIT seconds after the host said it, so never later than
-# that instant and CUT_WAIT together.
+# cut_on <n> [<check> <command>]: the cut. A host that passes the check says that
+# it is about to cut, waits a moment so that the word gets out, runs the command,
+# and restarts without syncing. If the command fails it does not restart. The
+# instant when the word arrives goes to a file, and the cut comes CUT_WAIT
+# seconds after the host said it, plus what the command takes.
 #
 # Nothing closes the connection of a host that lost power. ssh ends by itself
 # when ServerAlive finds no answer, and its status says nothing.
 CUT_WAIT=0.2
 cut_on() {
-	local n="$1" before="${2:-true}" word
+	local n="$1" check="${2:-true}" command="${3:-true}" word
 	# -n makes sudo fail when it needs a password, instead of waiting for one.
-	run_on "${n}" "${before} && sudo -n sh -c 'echo cutting; sleep ${CUT_WAIT}; echo b > /proc/sysrq-trigger'" 2>/dev/null \
+	run_on "${n}" "${check} && sudo -n sh -c 'echo cutting; sleep ${CUT_WAIT}; ${command} && echo b > /proc/sysrq-trigger'" 2>/dev/null \
 		| while IFS= read -r word; do
 			[ "${word}" = cutting ] && now > "${OUT_LOCAL}/cut-${n}.txt"
 		done || true
 }
 
-# said_it_was_cutting <n>: whether that host got as far as the cut.
+# said_it_was_cutting <n>: whether that host said that it was about to cut.
 said_it_was_cutting() { [ -s "${OUT_LOCAL}/cut-$1.txt" ]; }
 
-# cut_all_three [<command>]: cuts the three at the same time, and waits until
-# each one has said that it is about to, or its ssh has ended without the word.
+# cut_all_three [<check> <command>]: cuts the three at the same time, and waits
+# until each one has said that it is about to, or its ssh has ended without the
+# word.
 # T_CUT is the instant of the last cut, and empty when no host said it.
 #
-# The ssh of each cut stays in CUT_PIDS and is not waited for here. It ends
-# some seconds after the host is gone, and that time is not part of the window.
+# The ssh of each cut stays in CUT_PIDS and is not waited for here, because it
+# ends some seconds after the host is gone.
 T_CUT=""
 CUT_PIDS=""
 cut_all_three() {
-	local before="${1:-true}" n pid missing
+	local check="${1:-true}" command="${2:-true}" n pid missing
 	declare -a pids=()
 	CUT_PIDS=""
 	for n in "${NODE_IDS[@]}"; do
 		rm -f -- "${OUT_LOCAL}/cut-${n}.txt"
-		cut_on "$n" "${before}" &
+		cut_on "$n" "${check}" "${command}" &
 		pids[$n]=$!
 		CUT_PIDS="${CUT_PIDS} $!"
 	done

@@ -449,6 +449,14 @@ mistake M69 '		if kill -0 "${pid}" 2>/dev/null || ps -p "${pid}" >/dev/null 2>&1
 mistake M70 "	trap '' INT TERM" '	:' \
 'a second signal ends the exit trap half way'
 
+# M71 and M72: the tail of the canary, which goes right before the restart.
+mistake M71 '"${check} && sudo -n sh -c '"'"'echo cutting; sleep ${CUT_WAIT}; ${command} && echo b' \
+'"${check} && ${command} && sudo -n sh -c '"'"'echo cutting; sleep ${CUT_WAIT}; echo b' \
+'the tail of the canary is added before the wait' power-cut.sh
+
+mistake M72 '${command} && echo b > /proc/sysrq-trigger' '${command}; echo b > /proc/sysrq-trigger' \
+'a host that could not add its tail restarts all the same' power-cut.sh
+
 echo
 # The last line has the form of the other benches: the rows, and how
 # many of them fail. A failing row here is a mistake that no row of the bench
