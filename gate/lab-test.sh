@@ -10,7 +10,7 @@
 # that has to see it is the one that must fail.
 #
 # It needs Linux, root or sudo, and what lab.sh needs, and also tcpdump, openssl
-# and nc on this machine. The gates build for linux/arm64, so it runs on arm64.
+# and nc on this machine.
 #
 # Usage: ./gate/lab-test.sh [row]...    every row, or the ones named
 # Exit:  0 when every row gives what it has to

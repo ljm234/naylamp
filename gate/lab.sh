@@ -35,6 +35,8 @@ print_env() {
 	printf 'export NAYLAMP_GATE_PRIVATE=%s.11,%s.12,%s.13\n' "${PRIVATE}" "${PRIVATE}" "${PRIVATE}"
 	printf 'export NAYLAMP_GATE_KEY=%s/key\n' "${LAB}"
 	printf 'export NAYLAMP_GATE_USER=root\n'
+	# The hosts are of the kind of this machine.
+	case "$(uname -m)" in x86_64) echo 'export NAYLAMP_GATE_ARCH=amd64' ;; *) echo 'export NAYLAMP_GATE_ARCH=arm64' ;; esac
 }
 
 # down can be run at any time, also over a lab that was made half way.

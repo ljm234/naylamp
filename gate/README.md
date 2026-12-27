@@ -44,34 +44,35 @@ is bash over `ssh` and `scp`, with a little Python.
 not in the repository. Each one begins with its time, its commit and what each
 host is and runs, and ends with its verdicts.
 
-Ten files are loaded by the others. `common.sh` has the hosts and the functions
-that ask them something, `verdicts.sh` how a gate keeps its verdicts and what it
-says at the end, `cluster-common.sh` what the gates of a running cluster share,
-`seal.sh` how `p1.sh`, `p2.sh` and `persist.sh` protect what a run writes,
-`power-cut.sh` how the hosts lose power and how it is known that they did,
-`p2-common.sh` what the gates of the power cut and `p2-preflight.sh` have to
-agree on, `cert-margin.sh` the time that a certificate must have left,
-`environment.sh` a check of the grep patterns of the script that loads it,
-`mutant.sh` the programs with one line changed that some red arms need, and
-`hosts-common.sh` the three folders that take the place of the hosts in the
-tests that run a gate whole.
+Eleven files are loaded by the others. `common.sh` has the hosts and the
+functions that ask them something, `for-hosts.sh` how a program is built for
+them, `verdicts.sh` how a gate keeps its verdicts and what it says at the end,
+`cluster-common.sh` what the gates of a running cluster share, `seal.sh` how
+`p1.sh`, `p2.sh` and `persist.sh` protect what a run writes, `power-cut.sh` how
+the hosts lose power and how it is known that they did, `p2-common.sh` what the
+gates of the power cut and `p2-preflight.sh` have to agree on, `cert-margin.sh`
+the time that a certificate must have left, `environment.sh` a check of the
+grep patterns of the script that loads it, `mutant.sh` the programs with one
+line changed that some red arms need, and `hosts-common.sh` the three folders
+that take the place of the hosts in the tests that run a gate whole.
 
 ## Running them on hosts
 
-Three Linux hosts on arm64 are needed, in one private network, with `ssh` open
-to this machine and TCP ports 9401 and 9490 open between them. The user needs
-`sudo` without a password. On the hosts, `p2.sh` also needs `python3`, and
-`tls.sh` needs `tcpdump`, `openssl`, `nc`, `od` and `timeout`.
+Three Linux hosts are needed, in one private network, with `ssh` open to this
+machine and TCP ports 9401 and 9490 open between them. The user needs `sudo`
+without a password. On the hosts, `p2.sh` also needs `python3`, and `tls.sh` needs
+`tcpdump`, `openssl`, `nc`, `od` and `timeout`.
 
     export NAYLAMP_GATE_HOSTS=<public 1>,<public 2>,<public 3>
     export NAYLAMP_GATE_PRIVATE=<private 1>,<private 2>,<private 3>
     export NAYLAMP_GATE_KEY=<path of the ssh key>
     export NAYLAMP_GATE_USER=ubuntu    # the default
+    export NAYLAMP_GATE_ARCH=arm64     # the default; amd64 is the other one
 
 The two lists go in the order of the node ids: 1, 2 and 3. Then, from the root
 of the repository:
 
-    ./gate/build.sh             # builds for linux/arm64, makes the certificates
+    ./gate/build.sh             # builds for the hosts, makes the certificates
     ./gate/deploy.sh            # copies them to ~/naylamp on each host
     ./gate/cluster.sh start
     ./gate/cluster.sh status    # until one node says role=leader
@@ -111,8 +112,7 @@ at the top of the file.
     eval "$(./gate/lab.sh env)"       # the variables above, for these hosts
 
 After that, every gate but `p1.sh`, `p2.sh` and `persist.sh` runs as on three
-machines. The gates build for arm64, so the machine has to be one.
-`sudo ./gate/lab.sh down` removes the hosts. `lab-test.sh` does all this by
+machines. `sudo ./gate/lab.sh down` removes the hosts. `lab-test.sh` does all this by
 itself.
 
 The three share a kernel, a disk and a clock, so a run there says nothing about a

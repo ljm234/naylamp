@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # build.sh: build the binaries and mint the certificates the gate needs, all on
-# this machine. naylampd is cross compiled for linux/arm64 as a static binary
-# (CGO_ENABLED=0), ready to scp to an EC2 host. The demo naylamp is built
-# natively only to mint certificates with its gencerts subcommand. Certificates
-# are minted once and reused, so re-running does not rotate identities.
+# this machine. naylampd is built for the hosts, as for-hosts.sh says, and is
+# ready to be copied to them. The demo naylamp is built natively only to mint
+# certificates with its gencerts subcommand. Certificates are minted once and
+# reused, so re-running does not rotate identities.
 set -euo pipefail
 export LC_ALL=C
 
@@ -25,6 +25,8 @@ case "${CERT_MARGIN_S:-}" in
 		exit 2
 		;;
 esac
+# shellcheck source=for-hosts.sh
+. "${GATE_DIR}/for-hosts.sh"
 REPO_DIR="$(cd "${GATE_DIR}/.." && pwd)"
 OUT_DIR="${GATE_DIR}/out"
 CERT_DIR="${OUT_DIR}/certs"
@@ -44,15 +46,15 @@ mkdir -p "${OUT_DIR}"
 echo "gate: building the native demo (only for gencerts)"
 ( cd "${REPO_DIR}" && go build -o "${OUT_DIR}/naylamp" ./engine/cmd/naylamp )
 
-echo "gate: cross compiling naylampd for linux/arm64 (static, CGO_ENABLED=0)"
-( cd "${REPO_DIR}" && GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o "${OUT_DIR}/naylampd" ./engine/cmd/naylampd )
+echo "gate: building naylampd for linux/${HOSTS_ARCH}, static"
+( cd "${REPO_DIR}" && for_hosts go build -o "${OUT_DIR}/naylampd" ./engine/cmd/naylampd )
 
 # The log-fidelity gate (faithlog.sh) runs the faultlog injector on the hosts,
 # and faultlog is a subcommand of the demo naylamp and not of naylampd. So
-# naylamp is cross compiled for the hosts too. The gate runs it on copies of the
+# naylamp is built for the hosts too. The gate runs it on copies of the
 # data and never as a daemon.
-echo "gate: cross compiling naylamp for linux/arm64 (the faultlog injector for the log-fidelity gate)"
-( cd "${REPO_DIR}" && GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o "${OUT_DIR}/naylamp-linux" ./engine/cmd/naylamp )
+echo "gate: building naylamp for linux/${HOSTS_ARCH} (the faultlog injector for the log-fidelity gate)"
+( cd "${REPO_DIR}" && for_hosts go build -o "${OUT_DIR}/naylamp-linux" ./engine/cmd/naylamp )
 
 # The ids this gate mints for, written once. The check below goes through this
 # same list, so a new id is both minted and checked.

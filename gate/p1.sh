@@ -7,11 +7,10 @@
 # (iii) a k-NN query returns min(k, live) live ids, and they agree with a
 # brute-force search above a recall floor.
 #
-# What runs on the hosts are the test binaries of this repository, cross
-# compiled for linux/arm64 as static files, and not a program written for
-# this gate. They make the same checks as CI. CGO_ENABLED=0 rules out the
-# race detector, so for concurrency these runs show less than CI, and the
-# output says so.
+# What runs on the hosts are the test binaries of this repository, built for
+# them as static files, and not a program written for this gate. They make the
+# same checks as CI. CGO_ENABLED=0 rules out the race detector, so for
+# concurrency these runs show less than CI, and the output says so.
 #
 # There is no daemon, no cluster and no TLS. The engine runs as a library,
 # so gate/build.sh and its certificates are not needed. The script needs
@@ -58,8 +57,8 @@ OUT_LOCAL="${OUT_DIR}/p1-${RUN_ID}"
 MUT_ROOT="${TMPDIR:-/tmp}/naylamp-p1-mut-${RUN_ID}"
 DST_BIN="${OUT_DIR}/p1-dst.test"
 HNSW_BIN="${OUT_DIR}/p1-hnsw.test"
-# The native pair answers -test.list in P1.pre. The cross compiled one cannot
-# run on this machine.
+# The native pair answers -test.list in P1.pre. The one of the hosts may not run
+# on this machine.
 DST_NATIVE="${OUT_DIR}/p1-dst.native.test"
 HNSW_NATIVE="${OUT_DIR}/p1-hnsw.native.test"
 
@@ -869,7 +868,7 @@ build_mutant() {
 	if [ "${NAYLAMP_P1_LOCAL:-}" = 1 ]; then
 		( cd "${root}" && go test -c -o "${out}" "./engine/${pkg}/" ) || return 2
 	else
-		( cd "${root}" && GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go test -c -o "${out}" "./engine/${pkg}/" ) || return 2
+		( cd "${root}" && for_hosts go test -c -o "${out}" "./engine/${pkg}/" ) || return 2
 	fi
 	return 0
 }
@@ -1144,7 +1143,7 @@ phase_hygiene() {
 phase_build() {
 	mkdir -p "${OUT_DIR}" "${OUT_LOCAL}"
 	if [ "${NAYLAMP_P1_LOCAL:-}" = 1 ]; then
-		note "rehearsal: building the two test binaries for this machine; an iron run builds them for linux/arm64"
+		note "rehearsal: building the two test binaries for this machine; an iron run builds them for the hosts"
 		( cd "${REPO_DIR}/engine" && go test -c -o "${DST_BIN}" ./dst/ ) \
 			|| stop "the dst test binary did not build"
 		( cd "${REPO_DIR}/engine" && go test -c -o "${HNSW_BIN}" ./hnsw/ ) \
@@ -1153,11 +1152,11 @@ phase_build() {
 		cp "${DST_BIN}" "${DST_NATIVE}"
 		cp "${HNSW_BIN}" "${HNSW_NATIVE}"
 	else
-		note "cross compiling the two test binaries to linux/arm64, static"
-		( cd "${REPO_DIR}/engine" && GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go test -c -o "${DST_BIN}" ./dst/ ) \
-			|| stop "the dst test binary did not cross compile"
-		( cd "${REPO_DIR}/engine" && GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go test -c -o "${HNSW_BIN}" ./hnsw/ ) \
-			|| stop "the hnsw test binary did not cross compile"
+		note "building the two test binaries for linux/${HOSTS_ARCH}, static"
+		( cd "${REPO_DIR}/engine" && for_hosts go test -c -o "${DST_BIN}" ./dst/ ) \
+			|| stop "the dst test binary did not build for the hosts"
+		( cd "${REPO_DIR}/engine" && for_hosts go test -c -o "${HNSW_BIN}" ./hnsw/ ) \
+			|| stop "the hnsw test binary did not build for the hosts"
 		# The native pair, which only answers -test.list. The other one cannot
 		# run on this machine.
 		( cd "${REPO_DIR}/engine" && go test -c -o "${DST_NATIVE}" ./dst/ ) \

@@ -34,9 +34,8 @@ build_mutant() {
 	done
 	printf '{"Replace": {%s}}\n' "${pairs}" > "${dir}/overlay.json"
 	( cd "${repo}" || exit 1
-		export GOOS=linux GOARCH=arm64 CGO_ENABLED=0
-		go build -o "${dir}/real" ./engine/cmd/naylampd || exit 1
-		go build -overlay "${dir}/overlay.json" -o "${dir}/${name}" ./engine/cmd/naylampd ) \
+		for_hosts go build -o "${dir}/real" ./engine/cmd/naylampd || exit 1
+		for_hosts go build -overlay "${dir}/overlay.json" -o "${dir}/${name}" ./engine/cmd/naylampd ) \
 		|| { echo "gate: ${name} did not build" >&2; return 1; }
 	if cmp -s "${dir}/real" "${dir}/${name}"; then
 		echo "gate: ${name} is the same program as the real one, so nothing was changed" >&2

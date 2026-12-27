@@ -28,6 +28,11 @@ put_program() {
 
 for n in "${NODE_IDS[@]}"; do
 	echo "gate: preparing host ${n} (${HOSTS[$n]})"
+	machine="$(run_on "$n" 'uname -m')"
+	case "${machine}/${HOSTS_ARCH}" in
+		aarch64/arm64|arm64/arm64|x86_64/amd64) ;;
+		*) echo "gate: host ${n} is ${machine}, and the programs are built for ${HOSTS_ARCH}. NAYLAMP_GATE_ARCH says for which" >&2; exit 2 ;;
+	esac
 	run_on "$n" 'mkdir -p naylamp/bin naylamp/certs naylamp/data naylamp/logs'
 	put_program "$n" "${OUT_DIR}/naylampd" naylampd
 	# The demo binary carries the faultlog injector that the log-fidelity

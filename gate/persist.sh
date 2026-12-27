@@ -138,14 +138,14 @@ number_in() { sed -n "s/^.*$2 \\([0-9][0-9]*\\)$3.*\$/\\1/p" "$1" | head -n 1; }
 # ---- before -----------------------------------------------------------------
 
 pre() {
-	note "PS.pre: the test binary of engine/persist, for linux/arm64, on three hosts that allow the cut"
+	note "PS.pre: the test binary of engine/persist, for linux/${HOSTS_ARCH}, on three hosts that allow the cut"
 	begin_check
 	mkdir -p "${OUT_LOCAL}"
 	write_running
 	PROV_HEAD="$(git -C "${REPO_DIR}" rev-parse HEAD)" || stop "PS.pre: the commit of this tree could not be read"
 	PROV_DIRTY="$(git -C "${REPO_DIR}" status --porcelain | grep -c . || true)"
 	[ "${PROV_DIRTY}" -eq 0 ] || stop "PS.pre: the tree has ${PROV_DIRTY} changes that are not committed, so the binary of this run would come from no commit"
-	( cd "${REPO_DIR}/engine" && GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go test -c -o "${BIN}" ./persist/ ) || stop "PS.pre: the test binary did not build"
+	( cd "${REPO_DIR}/engine" && for_hosts go test -c -o "${BIN}" ./persist/ ) || stop "PS.pre: the test binary did not build"
 	local n v there
 	PROV_SHA="$(shasum -a 256 "${BIN}" | cut -d' ' -f1)"
 	note "PS.pre: persist.test ${PROV_SHA}, of commit ${PROV_HEAD}"

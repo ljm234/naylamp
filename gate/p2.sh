@@ -162,9 +162,8 @@ else
 fi
 MANIFEST="${OUT_LOCAL}/manifest.txt"
 BIN="${OUT_DIR}/p2-naylampd"   # one for every run, so that a rehearsal does not copy it
-# NODE_BINARY is what the nodes run. On the hosts it is the build for
-# linux/arm64 that gate/build.sh leaves, and BIN only reads the copies of their
-# data.
+# NODE_BINARY is what the nodes run. On the hosts it is the build that
+# gate/build.sh leaves for them, and BIN only reads the copies of their data.
 if [ "${IS_IRON}" -eq 1 ]; then
 	NODE_BINARY="${OUT_DIR}/naylampd"
 else
@@ -234,7 +233,7 @@ NAYLAMP PHASE 2 GATE, IRON. run id ${RUN_NAME}
 THIS IS GATE EVIDENCE. The artifact of this run is sealed when it ends.
 
 WHAT IT TESTS: that an acknowledged write survives a power cut. Three real
-machines over ssh, naylampd built for linux/arm64, a real election, a real file
+machines over ssh, naylampd built for linux/${HOSTS_ARCH}, a real election, a real file
 system and a real kernel. The cut is echo b > /proc/sysrq-trigger, which reboots
 each host without syncing, so what was only in its page cache is lost.
 
@@ -654,18 +653,18 @@ phase_build() {
 	mkdir -p "${OUT_DIR}" "${OUT_LOCAL}" "${FLEET}"
 	write_running
 	if [ "${IS_IRON}" -eq 1 ]; then
-		# The hosts run linux/arm64, so their binary comes from gate/build.sh,
-		# which has the flags and the rule for renewing the certificates.
-		note "iron: cross compiling through gate/build.sh, linux/arm64 static"
+		# The binary of the hosts comes from gate/build.sh, which has the rule for
+		# renewing the certificates.
+		note "iron: building through gate/build.sh, linux/${HOSTS_ARCH} static"
 		( cd "${REPO_DIR}" && ./gate/build.sh ) >>"${OUT_LOCAL}/build.log" 2>&1 || stop "gate/build.sh failed"
-		[ -f "${OUT_DIR}/naylampd" ] || stop "gate/build.sh left no linux/arm64 naylampd in gate/out"
+		[ -f "${OUT_DIR}/naylampd" ] || stop "gate/build.sh left no naylampd for the hosts in gate/out"
 		# BIN is the native build, which reads the copies of the data here. What
-		# the hosts run, for the nodes and for the client, is the cross compiled
-		# naylampd, and P2.pre.identity compares its digest.
+		# the hosts run, for the nodes and for the client, is the one that
+		# gate/build.sh made, and P2.pre.identity compares its digest.
 		( cd "${REPO_DIR}" && go build -o "${BIN}" ./engine/cmd/naylampd ) || stop "the native naylampd, which reads the copies of the data, did not build"
-		note "cross compiled naylampd $(stat -f%z "${OUT_DIR}/naylampd" 2>/dev/null || stat -c%s "${OUT_DIR}/naylampd") bytes, sha256 $(shasum -a 256 "${OUT_DIR}/naylampd" | cut -c1-16)"
+		note "naylampd for the hosts $(stat -f%z "${OUT_DIR}/naylampd" 2>/dev/null || stat -c%s "${OUT_DIR}/naylampd") bytes, sha256 $(shasum -a 256 "${OUT_DIR}/naylampd" | cut -c1-16)"
 	else
-		note "rehearsal: building naylampd for this machine; an iron run builds it for linux/arm64 with gate/build.sh"
+		note "rehearsal: building naylampd for this machine; an iron run builds it for the hosts with gate/build.sh"
 		( cd "${REPO_DIR}" && go build -o "${BIN}" ./engine/cmd/naylampd ) || stop "naylampd did not build"
 	fi
 	note "built naylampd $(stat -f%z "${BIN}" 2>/dev/null || stat -c%s "${BIN}") bytes, sha256 $(shasum -a 256 "${BIN}" | cut -c1-16)"
@@ -782,7 +781,7 @@ phase_pre_iron() {
 	begin_check
 	sha_local="$(shasum -a 256 "${OUT_DIR}/naylampd" 2>/dev/null | cut -d' ' -f1)"
 	if [ -z "${sha_local}" ]; then
-		fail "P2.pre.identity: there is no cross compiled naylampd in gate/out to compare against"
+		fail "P2.pre.identity: there is no naylampd for the hosts in gate/out to compare against"
 	else
 		for n in "${NODE_IDS[@]}"; do
 			remote_sha="$(read_on "$n" "0" 'sha256sum naylamp/bin/naylampd | cut -d" " -f1')" || {
@@ -792,14 +791,14 @@ phase_pre_iron() {
 			if [ "${remote_sha}" = "${sha_local}" ]; then
 				seen=$((seen + 1))
 			else
-				fail "P2.pre.identity: node ${n} carries ${remote_sha:0:16} and this run cross compiled ${sha_local:0:16}"
+				fail "P2.pre.identity: node ${n} carries ${remote_sha:0:16} and this run built ${sha_local:0:16}"
 			fi
 		done
 		if [ "${seen}" -ne "${#NODE_IDS[@]}" ]; then
 			fail "P2.pre.identity: ${seen} of ${#NODE_IDS[@]} hosts carry the binary this run built"
 		fi
 	fi
-	[ "${CHECK_FAILED}" -eq 0 ] && pass "P2.pre.identity: the ${seen} hosts carry ${sha_local:0:16}, byte identical to the cross compiled build"
+	[ "${CHECK_FAILED}" -eq 0 ] && pass "P2.pre.identity: the ${seen} hosts carry ${sha_local:0:16}, byte identical to the build of this run"
 	end_check P2.pre.identity
 
 	# Without this permission the cut would do nothing and the checks below
@@ -1567,7 +1566,7 @@ PY
 # repository, and hygiene removes it.
 MUT_ROOT="${TMPDIR:-/tmp}/naylamp-p2-mut-${RUN_ID}"
 # The build of the mutant for the hosts.
-MUT_LINUX="${MUT_ROOT}/naylampd-mutant-linux-arm64"
+MUT_LINUX="${MUT_ROOT}/naylampd-mutant-linux"
 MUT_MARK="${MUT_ROOT}/.naylamp-p2-mut"
 
 mut_peers_of() {
@@ -1627,14 +1626,13 @@ MUTPY
 	fi
 	( cd "${MUT_ROOT}/tree" && go build -o "${MUTANT}" ./engine/cmd/naylampd ) >>"${OUT_LOCAL}/red-build.log" 2>&1 \
 		|| fail "P2.red.mutation: the mutant did not build"
-	# The hosts run linux/arm64, so the mutant is built for them as well. The
-	# native one is compared with the real build below, and is the daemon of a
-	# rehearsal.
+	# The mutant is built for the hosts as well. The native one is compared with
+	# the real build below, and is the daemon of a rehearsal.
 	if [ "${IS_IRON}" -eq 1 ]; then
-		( cd "${MUT_ROOT}/tree" && GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o "${MUT_LINUX}" ./engine/cmd/naylampd ) >>"${OUT_LOCAL}/red-build.log" 2>&1 \
-			|| fail "P2.red.mutation: the mutant did not cross compile for linux/arm64"
-		if [ -f "${MUT_LINUX}" ] && ! grep -q 'ELF.*ARM aarch64' <<< "$(file "${MUT_LINUX}" 2>/dev/null)"; then
-			fail "P2.red.mutation: the cross compiled mutant is not an aarch64 ELF: $(file "${MUT_LINUX}" 2>/dev/null | cut -c1-90)"
+		( cd "${MUT_ROOT}/tree" && for_hosts go build -o "${MUT_LINUX}" ./engine/cmd/naylampd ) >>"${OUT_LOCAL}/red-build.log" 2>&1 \
+			|| fail "P2.red.mutation: the mutant did not build for linux/${HOSTS_ARCH}"
+		if [ -f "${MUT_LINUX}" ] && ! grep -q "ELF.*${HOSTS_ELF}" <<< "$(file "${MUT_LINUX}" 2>/dev/null)"; then
+			fail "P2.red.mutation: the mutant for the hosts is not an ELF of ${HOSTS_ELF}: $(file "${MUT_LINUX}" 2>/dev/null | cut -c1-90)"
 		fi
 	fi
 	if [ -f "${MUTANT}" ] && cmp -s "${BIN}" "${MUTANT}"; then
@@ -1787,7 +1785,7 @@ phase_hygiene_iron() {
 # failure of P2.red.daemon. It leaves in BOOT_RED the boot ids before the cut.
 #
 # Which binary runs is read by content, with `sha256sum /proc/<pid>/exe`, and it
-# has to be the mutant that this run built for linux/arm64.
+# has to be the mutant that this run built for the hosts.
 declare -a BOOT_RED=()
 start_mutant_build() {
 	local n mutant_sha sha_real live_sha

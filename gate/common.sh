@@ -16,6 +16,8 @@ set -euo pipefail
 GATE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 OUT_DIR="${GATE_DIR}/out"
 CERT_DIR="${OUT_DIR}/certs"
+# shellcheck source=for-hosts.sh
+source "${GATE_DIR}/for-hosts.sh"
 
 # NODE_IDS are the three replica ids; CLIENT_ID is the routing client. The client
 # always runs on host 1: the nodes dial it back by address, so a fixed host keeps

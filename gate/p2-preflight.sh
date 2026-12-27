@@ -437,10 +437,10 @@ hot() {
 	done
 
 	step "The binary and the certificates, copied to the three"
-	if "${GATE_DIR}/deploy.sh" >/dev/null 2>&1; then
+	if "${GATE_DIR}/deploy.sh" >"${OUT_DIR}/preflight-deploy.txt" 2>&1; then
 		ok "deploy.sh left the binary and the certificates on the three hosts"
 	else
-		bad "deploy.sh failed"
+		bad "deploy.sh failed; its output is in gate/out/preflight-deploy.txt"
 	fi
 
 	# An entry of an earlier run would read as an id nobody wrote, and data of the

@@ -278,6 +278,8 @@ printf '%s\n' '#!/bin/sh' "trap '' HUP" 'exec "$@"' > "${WORK}/bin/nohup"
 chmod +x "${WORK}"/bin/*
 
 export PATH="${WORK}/bin:${PATH}" TMPDIR="${WORK}/tmp" NAYLAMP_RED_ARM=1
+# The hosts are of the kind of this machine.
+case "$(uname -m)" in x86_64) export NAYLAMP_GATE_ARCH=amd64 ;; *) export NAYLAMP_GATE_ARCH=arm64 ;; esac
 export NAYLAMP_GATE_HOSTS=192.0.2.1,192.0.2.2,192.0.2.3
 export NAYLAMP_GATE_PRIVATE=198.51.100.1,198.51.100.2,198.51.100.3
 export NAYLAMP_GATE_KEY="${WORK}/key" NAYLAMP_GATE_USER=nobody
