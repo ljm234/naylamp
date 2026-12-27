@@ -94,27 +94,27 @@ With `sift_base.fvecs`, `sift_query.fvecs` and `sift_groundtruth.ivecs` in one d
 
 ## Results
 
-Measured on 25 December 2026 (UTC) at commit b8b0c80, go1.26.10, Apple M1 Max, 10 cores, 64 GB:
+Measured on 27 December 2026 (UTC) at commit c07efd3, go1.27.5, Apple M1 Max, 10 cores, 64 GB:
 
 | Test | Seeds | Result | From the log |
 |---|---|---|---|
-| Cluster sweep | 500 | passed in 587 s | 269 partitions, 476 crashes, 1,373 elections, 278 snapshots installed, 452 restarts of the client, 5,128 acknowledged writes, 1,348 reads checked, 26,862 of 754,977 messages dropped, 25,697 duplicated |
+| Cluster sweep | 500 | passed in 561 s | 269 partitions, 476 crashes, 1,373 elections, 278 snapshots installed, 452 restarts of the client, 5,128 acknowledged writes, 1,348 reads checked, 26,862 of 754,977 messages dropped, 25,697 duplicated |
 | Raft sweep | 300 | passed in 0.4 s | 443 elections, 18,351 entries committed, 43,749 of 364,159 messages dropped, 38,308 duplicated |
-| Single-engine sweep | 1,000 | passed in 164 s | 2,000,000 operations, 2,000 per seed |
+| Single-engine sweep | 1,000 | passed in 159 s | 2,000,000 operations, 2,000 per seed |
 | Power loss | | 2 of 2 tests passed | the cut removed 24 unsynced bytes from the entry logs of 2 of the 3 replicas; the write came back on 3 of 3, and with fsync a no-op all 3 refused to start |
-| Recall at 50,000 vectors | | recall@10 = 0.994 | random vectors of 64 dimensions, 50 queries, floor 0.95, passed in 140 s |
-| SIFT1M | | recall@10 = 0.9942 at efSearch 100, 0.9990 at 300, 0.9993 at 600 to 2,400 | 1,000,000 vectors of 128 dimensions, 10,000 queries, passed in 4,928 s, on 7 December at commit 69d5be1 |
-| `make test`, `make test-race` | 40 per sweep | all 10 packages with tests passed | in 263 s and 273 s |
+| Recall at 50,000 vectors | | recall@10 = 0.994 | random vectors of 64 dimensions, 50 queries, floor 0.95, passed in 135 s |
+| SIFT1M | | recall@10 = 0.9942 at efSearch 100, 0.9990 at 300, 0.9993 at 600 to 2,400 | 1,000,000 vectors of 128 dimensions, 10,000 queries, passed in 4,907 s |
+| `make test`, `make test-race` | 40 per sweep | all 10 packages with tests passed | in 258 s and 277 s |
 
 The two recall rows measure the index alone, in one process: cosine distance for
 the random vectors, L2 distance for SIFT1M.
 
 Every push to main and every pull request to it runs `.github/workflows/ci.yml`:
 build, vet, the tests with `-short` under the race detector, the recall floor at
-50,000 vectors, govulncheck, golangci-lint, and the tests of the scripts in
-`gate/`, which [its README](gate/README.md) lists. In one of them, real nodes run
-on three network namespaces with a firewall each, and lose their leader by a kill
-and by a cut of the network. Once a week,
+50,000 vectors, govulncheck, golangci-lint, ShellCheck, and the tests of the
+scripts in `gate/`, which [its README](gate/README.md) lists. In one of them, real
+nodes run on three network namespaces with a firewall each, and lose their leader
+by a kill and by a cut of the network. Once a week,
 `.github/workflows/weekly.yml` runs the tests without `-short`, except two that
 build an index of 1,500,000 vectors, and the cluster and Raft sweeps with many
 more seeds.
