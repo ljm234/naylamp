@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# seal.sh: how p1.sh and p2.sh protect what a run writes. The folder of a run is
-# gate/out/<gate>-<run id>, or gate/out/<gate>-local-<run id> in a rehearsal, and
-# `make clean` looks at two files in it.
+# seal.sh: how p1.sh, p2.sh and persist.sh protect what a run writes. The folder
+# of a run is gate/out/<gate>-<run id>, or gate/out/<gate>-local-<run id> in a
+# rehearsal, and `make clean` looks at two files in it.
 #
 #   RUNNING  is there while the run is alive, and `make clean` leaves the folder
 #            alone while the process that it names is. After a kill -9 the
@@ -19,7 +19,7 @@
 # line `closed:` and the sha256 of every file of the folder, and one that was
 # killed has none of that.
 #
-# The gate loads verdicts.sh first. It sets GATE to p1 or p2, RUN_ID, OUT_DIR, and
+# The gate loads verdicts.sh first. It sets GATE to its name, RUN_ID, OUT_DIR, and
 # OUT_LOCAL, which is the folder; and then, as it learns them, SUBCOMMAND,
 # STARTED_AT, PROV_HEAD and PROV_DIRTY, for the seal. It defines seal_facts, which
 # prints the lines that only its seal has.

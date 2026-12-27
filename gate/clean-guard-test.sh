@@ -23,6 +23,7 @@
 #   5b   a p2-<run id> with no seal stops it by itself, with no p1 folder around
 #   5c   so does a p3-<run id>, of a phase this tree does not have: the guard
 #        asks for the shape of the name, not for a list of phases
+#   5d   and so does a persist-<run id>
 #   9    a folder whose RUNNING file names a live process stops it
 #   9b   the same with a p1-local-*, which row 5 lets go when it has no RUNNING
 #   9c   gate/p1.sh does write that file and does remove it
@@ -203,6 +204,19 @@ if [ "${rc}" -ne 0 ] && [ "$(count_in gate/out/p3-20260906T0000Z-1)" -eq 1 ]; th
 	log_row OK; echo "5c shape:   OK, a p3-<run id> stops it too, and no phase here writes one"
 else
 	log_row FAILING; row_fails "5c shape:   FAILING, a p3-<run id> did not stop it; status ${rc}"
+fi
+
+# ---- 5d. what gate/persist.sh writes ----
+set_up
+rm -rf gate/out/p1-no-seal gate/out/p2-no-seal
+mkdir -p gate/out/persist-20260906T0000Z-1
+printf 'what the hosts said\n' > gate/out/persist-20260906T0000Z-1/data.txt
+rc=0
+make clean >/dev/null 2>&1 || rc=$?
+if [ "${rc}" -ne 0 ] && [ "$(count_in gate/out/persist-20260906T0000Z-1)" -eq 1 ]; then
+	log_row OK; echo "5d persist: OK, a persist-<run id> with no seal stops it too"
+else
+	log_row FAILING; row_fails "5d persist: FAILING, a persist-<run id> with no seal did not stop it; status ${rc}"
 fi
 
 # ---- 9. a live run stops the cleaning ----

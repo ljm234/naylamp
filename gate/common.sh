@@ -95,6 +95,19 @@ run_on() {
 	ssh -n "${SSH_OPTS[@]}" "${NAYLAMP_GATE_USER}@${HOSTS[$n]}" "$@"
 }
 
+# start_on <node id> <command string>: the same in the background, with the pid
+# of the ssh in STARTED. `run_on ... &` gives the pid of a shell around the ssh,
+# and when that shell is ended the ssh stays, and so does what it runs on the
+# host.
+STARTED=""
+start_on() {
+	local n="$1"
+	shift
+	ssh -n "${SSH_OPTS[@]}" "${NAYLAMP_GATE_USER}@${HOSTS[$n]}" "$@" &
+	# shellcheck disable=SC2034  # persist.sh reads it
+	STARTED=$!
+}
+
 # ask_on <node id> <probe>: asks a yes or no question on that host and gives one
 # of three answers. The probe runs with both streams dropped, and the remote
 # shell prints which branch it took as a word:

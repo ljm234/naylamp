@@ -16,15 +16,15 @@ is bash over `ssh` and `scp`, with a little Python.
   counts as not passed.
 - **Red arm**: the same check over something broken on purpose, where it has to
   fail. It shows that the check can fail.
-- **Iron run**: a run of `p1.sh` or `p2.sh` on the three hosts.
+- **Iron run**: a run of `p1.sh`, `p2.sh` or `persist.sh` on the three hosts.
 - **Rehearsal**: the same script with three folders of this machine in place of
   the hosts. It tests the script and says nothing about the engine.
 - **Lab**: three hosts on one Linux machine, made by `lab.sh`. Each is a network
   namespace with its own addresses, firewall, ssh server, processes and home. The
   gates run on it as they are.
-- **Artifact** and **seal**: what an iron run writes, in `gate/out/p1-<run id>`
-  or `gate/out/p2-<run id>`, and the file named `SEALED` that the script adds to
-  it with the verdicts.
+- **Artifact** and **seal**: what an iron run writes, in `gate/out/p1-<run id>`,
+  `gate/out/p2-<run id>` or `gate/out/persist-<run id>`, and the file named
+  `SEALED` that the script adds to it, with the verdicts and the sum of each file.
 
 ## Gates
 
@@ -38,20 +38,23 @@ is bash over `ssh` and `scp`, with a little Python.
 | `omnibus.sh` | the cluster goes on serving after its leader is killed and after it is cut off, and then the state that is left is audited | the one of `readindex.sh`, which it runs |
 | `p1.sh` | after thousands of upserts and deletes the index has exactly the live ids, finds each one, and keeps its recall | five changes to the source, each of which has to fail its own check |
 | `p2.sh` | every acknowledged write is there after the three hosts lose power at once | a build that does not call fsync, which has to lose writes |
+| `persist.sh` | the same of the single-node engine of `engine/persist`, with checkpoints under way: what it opens is the state of the operations it had acknowledged and no other | the engine without its barrier, which has to lose operations |
 
-`p2.sh` has not run on real hosts yet. What the gates print is not in the
-repository. Each one begins with its time, its commit and what each host is and
-runs, and ends with its verdicts.
+`p2.sh` and `persist.sh` have not run on real hosts yet. What the gates print is
+not in the repository. Each one begins with its time, its commit and what each
+host is and runs, and ends with its verdicts.
 
-Nine files are loaded by the others. `common.sh` has the hosts and the functions
+Ten files are loaded by the others. `common.sh` has the hosts and the functions
 that ask them something, `verdicts.sh` how a gate keeps its verdicts and what it
 says at the end, `cluster-common.sh` what the gates of a running cluster share,
-`seal.sh` how `p1.sh` and `p2.sh` protect what a run writes, `p2-common.sh` what
-`p2.sh` and `p2-preflight.sh` have to agree on, `cert-margin.sh` the time that a
-certificate must have left, `environment.sh` a check of the grep patterns of the
-script that loads it, `mutant.sh` the programs with one line changed that some
-red arms need, and `hosts-common.sh` the three folders that take the place of
-the hosts in the tests that run a gate whole.
+`seal.sh` how `p1.sh`, `p2.sh` and `persist.sh` protect what a run writes,
+`power-cut.sh` how the hosts lose power and how it is known that they did,
+`p2-common.sh` what the gates of the power cut and `p2-preflight.sh` have to
+agree on, `cert-margin.sh` the time that a certificate must have left,
+`environment.sh` a check of the grep patterns of the script that loads it,
+`mutant.sh` the programs with one line changed that some red arms need, and
+`hosts-common.sh` the three folders that take the place of the hosts in the
+tests that run a gate whole.
 
 ## Running them on hosts
 
@@ -91,13 +94,15 @@ To cut a node off by hand, `./gate/partition.sh apply 2`, and
 
 ### The power cut
 
-`p2.sh all` restarts the three hosts with `echo b > /proc/sysrq-trigger`, twice.
-`p2-preflight.sh` prepares the hosts and closes the session. It works on Azure
-and needs `az` and `gh`. The names of the machines are at the top of the file.
+`p2.sh all` restarts the three hosts with `echo b > /proc/sysrq-trigger`, twice,
+and so does `persist.sh`. `p2-preflight.sh` prepares the hosts and closes the
+session. It works on Azure and needs `az` and `gh`. The names of the machines are
+at the top of the file.
 
     ./gate/p2-preflight.sh cold     # with the machines off
     ./gate/p2-preflight.sh hot      # with the machines on
     ./gate/p2.sh all
+    ./gate/persist.sh
     ./gate/p2-preflight.sh close    # turns them off and removes the snapshots
 
 ### On one Linux machine
@@ -105,9 +110,10 @@ and needs `az` and `gh`. The names of the machines are at the top of the file.
     sudo ./gate/lab.sh up
     eval "$(./gate/lab.sh env)"       # the variables above, for these hosts
 
-After that, every gate but `p1.sh` and `p2.sh` runs as on three machines. The
-gates build for arm64, so the machine has to be one. `sudo ./gate/lab.sh down`
-removes the hosts. `lab-test.sh` does all this by itself.
+After that, every gate but `p1.sh`, `p2.sh` and `persist.sh` runs as on three
+machines. The gates build for arm64, so the machine has to be one.
+`sudo ./gate/lab.sh down` removes the hosts. `lab-test.sh` does all this by
+itself.
 
 The three share a kernel, a disk and a clock, so a run there says nothing about a
 loss of power or about a real network. Every gate prints the boot id of each host,
@@ -130,8 +136,9 @@ for the key.
 | `lab-test.sh` | every gate that cuts no power, whole, in the lab, one over what the other left, and then some of them over an engine with one line changed | yes |
 | `p1-hosts-test.sh` | whole runs of `p1.sh` on three hosts that are folders of this machine, with the tests of the engine replaced by what they print | yes |
 | `p2-hosts-test.sh` | whole sessions of `p2.sh` on three hosts that are folders of this machine, and what it says when a script or a host has a mistake | yes |
+| `persist-test.sh` | whole runs of `persist.sh` on three hosts that are folders of this machine, and what it says when a host or the engine has a mistake | yes |
 | `p2-iron-test.sh` | the functions of `p2.sh` that only a run on the hosts uses, one by one | yes |
-| `seal-test.sh` | how `p1.sh` and `p2.sh` seal what a run wrote, and that a seal is never lost | yes |
+| `seal-test.sh` | how a run seals what it wrote, and that a seal is never lost | yes |
 | `clean-guard-test.sh` | that `make clean` keeps what is sealed and what is still running | yes |
 | `cert-margin-test.sh` | that every script asks the certificates for the same time left | yes |
 | `environment-test.sh` | that the scripts read the same on macOS and on Linux | yes |

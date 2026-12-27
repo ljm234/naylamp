@@ -221,7 +221,9 @@ row_never() {
 
 row_input() {
 	p2_hosts
-	change common.sh '	ssh -n "${SSH_OPTS[@]}"' '	ssh "${SSH_OPTS[@]}"'
+	change common.sh '	ssh -n "${SSH_OPTS[@]}" "${NAYLAMP_GATE_USER}@${HOSTS[$n]}" "$@"
+}' '	ssh "${SSH_OPTS[@]}" "${NAYLAMP_GATE_USER}@${HOSTS[$n]}" "$@"
+}'
 	hot "${L}-hot"
 	phases 240 "${L}-input" phase_build phase_pre phase_workload phase_cut phase_recover
 	row input "fail|yes" "$(verdict "${L}-input" P2.recover.acked)|$(says "${L}-input" 'and only 1 were looked for')" \

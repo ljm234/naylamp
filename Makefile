@@ -129,7 +129,7 @@ clean:
 	}
 	@test ! -d gate/out || { \
 		u=$$(find gate/out -mindepth 1 -maxdepth 1 -type d \
-			-name 'p[0-9]-*' ! -name 'p[0-9]-local-*' \
+			\( -name 'p[0-9]-*' -o -name 'persist-[0-9]*' \) ! -name 'p[0-9]-local-*' \
 			! -exec test -e {}/SEALED \; \
 			-exec sh -c 'test -n "$$(ls -A "$$1" | grep -vx RUNNING)"' _ {} \; -print | sed 's#.*/##' | tr '\n' ' '); \
 		if [ -n "$$u" ] && [ -z "$(UNSEALED_OK)" ]; then \

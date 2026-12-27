@@ -22,17 +22,20 @@ FAILING=0
 WHOLE=0
 LIVE_GROUP=""
 
-# stop_all stops every process that a row started. The script that is running
-# and its children are one group. The nodes and the sessions of a host that is
-# gone are not in it, but they have the path of this folder in their command
-# line. The path goes to awk through the environment, so that awk does not find
-# itself.
+# stop_all stops every process that a row started, and waits until they are gone.
+# The script that is running and its children are one group. What runs on the
+# hosts is not in it, but it has the path of this folder in its command line. The
+# path goes to awk through the environment, so that awk does not find itself.
 stop_all() {
-	local pid
+	local pids i=0
 	[ -z "${LIVE_GROUP}" ] || kill -9 -- "-${LIVE_GROUP}" 2>/dev/null
 	LIVE_GROUP=""
-	for pid in $(ps -ww -A -o pid= -o args= | T="${WORK}/" awk 'index($0, ENVIRON["T"]) { print $1 }'); do
-		[ "${pid}" = "$$" ] || kill -9 "${pid}" 2>/dev/null
+	while [ "${i}" -lt 100 ]; do
+		pids="$(ps -ww -A -o pid= -o args= | T="${WORK}/" awk -v me="$$" 'index($0, ENVIRON["T"]) && $1 != me { print $1 }')"
+		[ -n "${pids}" ] || break
+		# shellcheck disable=SC2086
+		kill -9 ${pids} 2>/dev/null
+		sleep 0.1; i=$((i + 1))
 	done
 	return 0
 }
@@ -80,7 +83,8 @@ git_here() { git -C "${TREE}" -c user.name=test -c user.email=test@localhost "$@
 #
 # The addresses of the hosts become ports of loopback, /proc becomes a folder of
 # the host, and the nodes run a binary of this machine while their files are the
-# ones that were copied.
+# ones that were copied. The tests of engine/persist are called by their whole
+# path, so that stop_all finds them.
 #
 # Files of state/ for one host, with its number first:
 #
@@ -96,7 +100,9 @@ git_here() { git -C "${TREE}" -c user.name=test -c user.email=test@localhost "$@
 #   N.cannot-arm     the canary cannot be written
 #   N.not-back       it does not come back
 #   N.clean-restart  what was not synced is there after the restart
-#   N.mutant-keeps   the same, for the log of the mutant alone
+#   N.mutant-keeps   the same, for what the red arms write alone
+#   N.loses-synced   the database of gate/persist.sh is empty after the restart
+#   N.damages        the snapshot of that database has a byte changed after it
 #   N.runs-the-real  the mutant runs the real build
 cat > "${WORK}/bin/ssh" <<'SSH'
 #!/usr/bin/python3
@@ -105,7 +111,7 @@ import glob, os, re, select, shutil, signal, subprocess, sys, time
 WORK = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ME = os.path.basename(sys.argv[0])
 HOSTS = {'192.0.2.1': '1', '192.0.2.2': '2', '192.0.2.3': '3'}
-SEED = 4096      # what gate/p2.sh syncs of its canary
+SEED = 4096      # what gate/power-cut.sh syncs of the canary
 DOWN_S = 1.5        # how long a host is down
 
 if os.environ.get('NAYLAMP_RED_ARM') != '1':
@@ -164,24 +170,46 @@ def proc(n):
         try: os.symlink(os.path.join(home(n), 'naylamp', 'bin', file), os.path.join(d, 'exe'))
         except FileExistsError: pass
 
+def end_group(pid):
+    "ends a session. A Mac says that it is not permitted when everything in it has ended already"
+    try: os.killpg(pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError): pass
+
 def cut(n):
-    "the power goes"
+    "the power goes. Everything that runs there ends first, and then what was not synced is taken away"
+    # Every session of the host looks at the trigger, and only one of them cuts.
+    # The others wait until the host is down, because theirs end with it.
+    try: os.close(os.open(state(n, 'cutting'), os.O_CREAT | os.O_EXCL))
+    except FileExistsError:
+        while there_is(n, 'cutting') and not there_is(n, 'down'): time.sleep(0.01)
+        return
+    goes = os.path.getsize(trigger(n)) > 0 and not there_is(n, 'not-cut')
+    if goes: open(state(n, 'down'), 'w').close()
     open(trigger(n), 'w').close()
-    if there_is(n, 'not-cut'): return
-    open(state(n, 'down'), 'w').close()
+    if not goes:
+        os.remove(state(n, 'cutting'))
+        return
+    for f in glob.glob(state(n, 'session-*')): end_group(int(f.rsplit('-', 1)[1]))
     for _, pid, lives in nodes(n):
         if lives: os.kill(pid, signal.SIGKILL)
+    time.sleep(0.1)
+    database = os.path.join(home(n), 'naylamp-persist-*')
+    if there_is(n, 'loses-synced'):
+        for f in glob.glob(os.path.join(database, 'always', '*')): os.remove(f)
+    if there_is(n, 'damages'):
+        for f in glob.glob(os.path.join(database, 'always', 'snapshot.snap')):
+            with open(f, 'r+b') as g: g.seek(-1, 2); b = g.read(1); g.seek(-1, 2); g.write(bytes([b[0] ^ 1]))
     if not there_is(n, 'clean-restart'):
-        canary = os.path.join(home(n), 'naylamp', 'canary.bin')
-        if os.path.exists(canary) and os.path.getsize(canary) > SEED: os.truncate(canary, SEED)
+        for canary in glob.glob(os.path.join(home(n), 'naylamp*', 'canary.bin')):
+            if os.path.getsize(canary) > SEED: os.truncate(canary, SEED)
         if not there_is(n, 'mutant-keeps'):
-            for f in glob.glob(os.path.join(home(n), 'naylamp', 'data-mutant', 'raft-*.log')): os.truncate(f, 0)
+            for f in glob.glob(os.path.join(home(n), 'naylamp', 'data-mutant', 'raft-*.log')) + glob.glob(os.path.join(database, 'never', 'wal-*')): os.truncate(f, 0)
     with open(os.path.join(home(n), 'proc', 'sys', 'kernel', 'random', 'boot_id'), 'w') as f: f.write('%s-%.6f\n' % (n, time.time()))
     if not there_is(n, 'not-back') and os.fork() == 0:
         os.setsid()
         for fd in (0, 1, 2): os.close(fd)
         time.sleep(DOWN_S)
-        os.remove(state(n, 'down'))
+        for what in ('cutting', 'down'): os.remove(state(n, what))
         os._exit(0)
 
 def hang(o):
@@ -203,10 +231,14 @@ def ssh(args):
     command = command.replace('/proc/', home(n) + '/proc/')
     command = re.sub(r'198\.51\.100\.([123]):(\d+)', lambda m: '127.0.0.1:%d' % (11000 + 1000 * int(m.group(1)) + int(m.group(2))), command)
     command = re.sub(r'\./bin/(naylampd(-mutant)?) ', lambda m: os.path.join(WORK, 'native', m.group(1)) + ' ', command)
+    folder = re.match(r'cd (naylamp-persist-\S+) ', command)
+    if folder: command = command.replace('./persist.test ', os.path.join(home(n), folder.group(1), 'persist.test '))
     proc(n)
     env = dict(os.environ, HOME=home(n), HOSTS_THIS=state(n, ''))
     env.update([text(n, 'variable').split('=', 1)] if there_is(n, 'variable') else [])
     p = subprocess.Popen(['bash', '-c', command], cwd=home(n), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, preexec_fn=os.setsid)
+    session = state(n, 'session-%d' % p.pid)
+    open(session, 'w').close()
     outputs = {p.stdout.fileno(): 1, p.stderr.fileno(): 2}
     while outputs:
         for fd in select.select(list(outputs), [], [], 0.03)[0]:
@@ -215,8 +247,8 @@ def ssh(args):
             elif not drops: os.write(outputs[fd], data)
         if os.path.getsize(trigger(n)) > 0: cut(n)
         if there_is(n, 'down'):
-            os.killpg(p.pid, signal.SIGKILL); hang(o)
-    rc = p.wait(); proc(n)
+            end_group(p.pid); hang(o)
+    rc = p.wait(); proc(n); os.remove(session)
     sys.exit(1 if fails else 255 if drops or rc < 0 else rc)
 
 def scp(args):
@@ -259,7 +291,8 @@ unset NAYLAMP_P1_LOCAL NAYLAMP_P2_LOCAL NAYLAMP_GATE_NODE_FLAGS
 new_hosts() {
 	local n
 	stop_all
-	rm -rf -- "${WORK:?}/home" "${WORK:?}/state" "${TREE:?}"/gate/out/p[12]-[0-9]* "${TREE:?}"/gate/out/p2-fleet-*
+	rm -rf -- "${WORK:?}/home" "${WORK:?}/state" "${TREE:?}"/gate/out/p[12]-[0-9]* "${TREE:?}"/gate/out/p2-fleet-* "${TREE:?}"/gate/out/persist-[0-9]*
+	[ ! -e "${WORK}/home" ] || { echo "${BENCH}: something still writes in the hosts of the last row" >&2; exit 2; }
 	mkdir -p "${WORK}/state"
 	for n in 1 2 3; do
 		mkdir -p "${WORK}/home/${n}/proc/sys/kernel/random"
