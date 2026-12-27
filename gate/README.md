@@ -73,7 +73,13 @@ without a password. On the hosts, `p2.sh` also needs `python3`, and `tls.sh` nee
     export NAYLAMP_GATE_ARCH=arm64     # the default; amd64 is the other one
 
 The two lists go in the order of the node ids: 1, 2 and 3. Then, from the root
-of the repository:
+of the repository, this runs every gate, one after another, and prints a table at
+the end. It takes some three hours, and `p1.sh` is two of them:
+
+    ./gate/session.sh
+
+With names after it, such as `./gate/session.sh p2 persist`, it runs those. It
+removes what earlier runs left on the hosts. By hand it goes like this:
 
     ./gate/build.sh             # builds for the hosts, makes the certificates
     ./gate/deploy.sh            # copies them to ~/naylamp on each host
@@ -114,8 +120,7 @@ With KVM, three virtual machines run every gate, also the ones that cut the powe
 
     sudo ./gate/machines.sh up
     eval "$(./gate/machines.sh env)"  # the variables above, for these hosts
-    ./gate/p2-preflight.sh hot
-    ./gate/p2.sh all
+    ./gate/session.sh
     sudo ./gate/machines.sh down
 
 They need `qemu-system-x86` or `qemu-system-arm`, `mmdebstrap` and 12 GB of memory.
@@ -149,6 +154,7 @@ for the key.
 | Script | What it tests | In CI |
 |---|---|---|
 | `verdicts-test.sh` | that a gate ends well only when it got to its end and every check that was expected passed | yes |
+| `session-test.sh` | what `session.sh` runs, in what order, and how it ends when a gate fails | yes |
 | `common_red.sh` | how the gates read a host that answers yes, answers no or does not answer | yes |
 | `lab-test.sh` | every gate that cuts no power, whole, in the lab, one over what the other left, and then some of them over an engine with one line changed | yes |
 | `p1-hosts-test.sh` | whole runs of `p1.sh` on three hosts that are folders of this machine, with the tests of the engine replaced by what they print | yes |

@@ -377,7 +377,7 @@ phase_pre() {
 	if ( cd "${REPO_DIR}/engine" && go run golang.org/x/vuln/cmd/govulncheck@latest ./... ); then
 		pass "OM.pre: govulncheck is clean over the engine"
 	else
-		fail "OM.pre: govulncheck reported a vulnerability"
+		fail "OM.pre: govulncheck found a vulnerability or could not look for one; what it said is above"
 	fi
 
 	note "OM.pre: the simulation of the whole cluster"

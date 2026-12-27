@@ -99,6 +99,11 @@ jobs:
       - name: Verdicts guard
         if: ${{ !cancelled() }}
         run: ./gate/verdicts-test.sh
+      # Tests the script that runs the gates one after another, with gates that
+      # only print: what it runs, in what order, and how it ends when one fails.
+      - name: Session guard
+        if: ${{ !cancelled() }}
+        run: ./gate/session-test.sh
       # Tests that `make clean` refuses to delete the artifact of a real run
       # that has no seal, and keeps the ones that have it, with a red row for
       # each part of the recipe. It works on a copy of the Makefile in a
@@ -184,8 +189,7 @@ jobs:
         run: ./gate/${{ matrix.test }}.sh
 
   # The gates that cut no power, whole, on three hosts that are network namespaces
-  # of the runner, with the real ssh and the real iptables. The runner is arm64,
-  # which is what the gates build for.
+  # of the runner, with the real ssh and the real iptables. The runner is arm64.
   #
   # The last group runs some of them over something broken, and the verdict that
   # has to see it must fail.
