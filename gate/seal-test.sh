@@ -77,9 +77,15 @@ plant
 row written "4 of 5|0" "$(words verdicts) of $(words expected)|$(grep -c '^closed:' "${FOLDER}/SEALED" || true)" "in the middle of a run the seal has a verdict less than it expects, and no line closed:"
 in_a_run finish_seal
 row finished "5 of 5|1" "$(words verdicts) of $(words expected)|$(grep -cE '^closed:      [0-9-]{10}T[0-9:]{8}Z$' "${FOLDER}/SEALED" || true)" "at the end it has them all, and the time when it was closed"
-row the-rest "" "$(diff <(grep -v '^verdicts:' "${WORK}/planted") <(grep -v '^verdicts:\|^closed:' "${FOLDER}/SEALED"))" "every other line is the same, byte for byte"
+row the-rest "" "$(diff <(grep -v '^verdicts:' "${WORK}/planted") <(sed '$d' "${FOLDER}/SEALED" | sed '$d' | sed '$d' | grep -v '^verdicts:\|^closed:'))" "every other line is the same, byte for byte, but the last three"
+sums() { ( cd "${FOLDER}" && grep -E '^[0-9a-f]{64}  ' SEALED | shasum -a 256 -c > /dev/null 2>&1 && echo hold || echo 'do not hold' ); }
+row sums "hold|1" "$(sums)|$(tail -n 1 "${FOLDER}/SEALED" | grep -c '  \./run\.txt$')" "the last ones have the sum of the one file that the run wrote"
+cp "${FOLDER}/run.txt" "${WORK}/kept.txt"; echo more >> "${FOLDER}/run.txt"
+row sums-changed "do not hold" "$(sums)" "and a file that is changed afterwards does not agree with its sum"
+cp "${WORK}/kept.txt" "${FOLDER}/run.txt"
+cp "${FOLDER}/SEALED" "${WORK}/planted"
 in_a_run finish_seal
-row twice "1|1|SEALED run.txt " "$(grep -c '^closed:' "${FOLDER}/SEALED")|$(grep -c '^verdicts:' "${FOLDER}/SEALED")|$(cd "${FOLDER}" && ls -A | tr '\n' ' ')" "a second call adds nothing, and nothing is left beside the seal"
+row twice "${AS_IT_WAS}" "$(state)" "a second call changes nothing, and nothing is left beside the seal"
 plant
 in_a_run 'VERDICTS=" P1.pre=pass "; finish_seal'
 row cut-short "1 of 5|1" "$(words verdicts) of $(words expected)|$(grep -c '^closed:' "${FOLDER}/SEALED")" "a run that stopped half way closes its seal with the verdicts that it has"
@@ -107,6 +113,9 @@ sed '/^verdicts:/d' "${WORK}/planted" > "${FOLDER}/SEALED"
 cp "${FOLDER}/SEALED" "${WORK}/planted"
 in_a_run finish_seal
 row no-line "${AS_IT_WAS}|1" "$(state)|$(grep -c 'no verdicts line' "${WORK}/said")" "one with no line verdicts: has nothing to finish"
+plant
+in_a_run 'shasum() { return 1; }; export -f shasum; find() { command find "$@" 2>/dev/null; case "$*" in *shasum*) return 1 ;; esac; }; finish_seal'
+row no-sums "${AS_IT_WAS}|1" "$(state)|$(grep -c 'sums of its files could not' "${WORK}/said")" "one whose files cannot be summed is not finished"
 plant
 in_a_run 'mv() { return 1; }; finish_seal'
 row not-moved "${AS_IT_WAS}|1" "$(state)|$(grep -c 'could not be moved' "${WORK}/said")" "a new text that cannot be moved over the seal is removed"

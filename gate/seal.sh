@@ -15,8 +15,9 @@
 #
 # The seal has the checks that the run expected and the verdicts that it gave. It
 # is written while the run is alive, before the last verdict, and finished when
-# the run ends. So a run that got to its end has as many verdicts as checks, and
-# a line `closed:`, and one that was killed has neither.
+# the run ends. So a run that got to its end has as many verdicts as checks, a
+# line `closed:` and the sha256 of every file of the folder, and one that was
+# killed has none of that.
 #
 # The gate loads verdicts.sh first. It sets GATE to p1 or p2, RUN_ID, OUT_DIR, and
 # OUT_LOCAL, which is the folder; and then, as it learns them, SUBCOMMAND,
@@ -117,16 +118,18 @@ seal_artifact() {
 	note "sealed the artifact: ${OUT_LOCAL}/SEALED"
 }
 
-# finish_seal puts in the seal every verdict of the run and the line `closed:`. It
-# does nothing to a seal that this run did not write: `p1.sh hygiene <run id>`
-# would leave one verdict where there were all of them.
+# finish_seal puts in the seal every verdict of the run, the line `closed:`, and
+# the sums of the files. It does nothing to a seal that is closed, or that this run
+# did not write: `p1.sh hygiene <run id>` would leave one verdict where there were
+# all of them.
 #
 # The new text is written beside the seal, checked, and moved over it in one step.
 # An edit in place that died half way would leave a seal that still stops `make
 # clean` and has lost what it said.
 finish_seal() {
 	[ "${SEAL_WRITTEN_HERE}" -eq 1 ] && [ -f "${OUT_LOCAL}/SEALED" ] || return 0
-	local folder="${OUT_DIR:?}/${GATE:?}-${RUN_ID:?}" wanted line seen=0
+	! grep -q '^closed:' "${OUT_LOCAL}/SEALED" || return 0
+	local folder="${OUT_DIR:?}/${GATE:?}-${RUN_ID:?}" wanted line seen=0 sums
 	if [ "${OUT_LOCAL}" != "${folder}" ]; then
 		echo "gate: the seal was written but NOT completed: ${OUT_LOCAL} is not ${GATE}-${RUN_ID}" >&2
 		return 0
@@ -144,11 +147,11 @@ finish_seal() {
 					seen=$((seen + 1))
 					printf 'verdicts:    %s\n' "${VERDICTS# }"
 					printf 'closed:      %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" ;;
-				closed:*) ;;
 				*) printf '%s\n' "${line}" ;;
 			esac
 		done < "${folder}/SEALED"
 	} > "${folder}/SEALED.part" || true
+	sums="$(sums_of "${folder}")" || sums=unread
 	# The order of the questions matters. In a folder that cannot be written the
 	# loop does not run, and asking for the verdicts first would blame the seal.
 	if [ ! -s "${folder}/SEALED.part" ]; then
@@ -158,9 +161,20 @@ finish_seal() {
 	elif [ "$(grep -m1 '^expected:' "${folder}/SEALED.part")" != "${wanted}" ] \
 		|| [ "$(grep -c '' "${folder}/SEALED.part")" -lt "$(grep -c '' "${folder}/SEALED")" ]; then
 		not_finished "the new text did not match the seal that it came from"
+	elif [ "${sums}" = unread ] || ! printf '\nThe files, by their sha256:\n%s\n' "${sums}" >> "${folder}/SEALED.part"; then
+		not_finished "the sums of its files could not be added"
 	elif ! mv -f -- "${folder}/SEALED.part" "${folder}/SEALED"; then
 		not_finished "the new text could not be moved on top of it"
 	fi
+}
+
+# sums_of <folder>: a line for each file but the two of this script, in the form
+# that `shasum -a 256 -c` reads. It returns 1 if one could not be read.
+sums_of() {
+	local sums
+	sums="$(cd "$1" && find . -type f ! -name 'SEALED*' ! -name RUNNING -exec shasum -a 256 {} + | LC_ALL=C sort -k 2)" || return 1
+	[ "$(grep -c . <<< "${sums}")" -eq "$(find "$1" -type f ! -name 'SEALED*' ! -name RUNNING | grep -c .)" ] || return 1
+	printf '%s' "${sums}"
 }
 
 # not_finished <why>: the seal stays as it was, and nothing is left beside it.

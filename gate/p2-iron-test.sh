@@ -435,11 +435,16 @@ plant_seal() {
 seal_digest() { md5 -q "${OUT_LOCAL}/SEALED" 2>/dev/null || md5sum "${OUT_LOCAL}/SEALED" | cut -d' ' -f1; }
 leftovers_beside() { if [ -e "${OUT_LOCAL}/SEALED.part" ]; then echo 1; else echo 0; fi; }
 
-# 17n: with two `closed:` lines the new text has one line fewer, and it is
-# not published.
-BEFORE_17N="$(plant_seal 2)"
-OUTPUT_17N="$(finish_seal 2>&1)"
+# 17n: a write that loses two lines, and the new text is not published.
+BEFORE_17N="$(plant_seal 0)"
+# shellcheck disable=SC2329  # finish_seal calls it
+OUTPUT_17N="$(printf() { case "${2-}" in (''|This*) return 0 ;; esac; builtin printf "$@"; }; finish_seal 2>&1)"
 red_row 17n "${BEFORE_17N}|0|1" "$(seal_digest)|$(leftovers_beside)|$(printf '%s' "${OUTPUT_17N}" | grep -c 'did not match the seal')" "a rewrite that loses a line is not published: the seal stays as it was, and a message says so"
+
+# 17nc: a seal that has its line `closed:` is finished already.
+BEFORE_17NC="$(plant_seal 1)"
+OUTPUT_17NC="$(finish_seal 2>&1)"
+red_row 17nc "${BEFORE_17NC}|0|" "$(seal_digest)|$(leftovers_beside)|${OUTPUT_17NC}" "a seal that is closed stays as it is, and nothing is said"
 
 # 17o: with no line `verdicts:` there is nothing to finish.
 BEFORE_17O="$(plant_seal 0 no-verdicts)"
