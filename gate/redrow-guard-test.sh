@@ -111,6 +111,7 @@ row middle 'one that was cut says CUT when an earlier package had ended' CUT "$(
 conclusion() {
 	(
 		OUT_LOCAL="${WORK}"
+		MUT_ROOT="${WORK}"
 		RED_NODE=1
 		REMOTE_DIR=none
 		output="$1"

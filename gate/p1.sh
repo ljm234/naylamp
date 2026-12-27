@@ -870,6 +870,7 @@ build_mutant() {
 	else
 		( cd "${root}" && for_hosts go test -c -o "${out}" "./engine/${pkg}/" ) || return 2
 	fi
+	note "P1.red: engine/${pkg} with the mutation ${mut} gives a program with sha256 $(shasum -a 256 "${out}" | cut -d' ' -f1)"
 	return 0
 }
 
@@ -905,7 +906,7 @@ red_row() {
 
 red_checks() {
 	local id="$1" mut="$2" pkg="$3" sel="$4" tmo="$5" want="$6" gmode="$7" green="${8:-}" ganchor="${9:-}"
-	local bin="${OUT_LOCAL}/${mut}.test" remote="p1-${mut}.test" out="${OUT_LOCAL}/red-${mut}.txt"
+	local bin="${MUT_ROOT}/${mut}.test" remote="p1-${mut}.test" out="${OUT_LOCAL}/red-${mut}.txt"
 	note "${id}: mutation ${mut}, on node ${RED_NODE}, which has to fail ${want}"
 	local brc=0
 	build_mutant "${mut}" "${pkg}" "${bin}" || brc=$?
@@ -965,7 +966,7 @@ red_checks() {
 # and the seeded sweep must pass with it: the recall falls while every id can
 # still be reached.
 red_checks_floor_rest() {
-	local hbin="${OUT_LOCAL}/ef18-hnsw.test" out sel anchor id v brc=0
+	local hbin="${MUT_ROOT}/ef18-hnsw.test" out sel anchor id v brc=0
 	build_mutant ef18 hnsw "${hbin}" || brc=$?
 	if [ "${brc}" -ne 0 ]; then
 		fail "P1.red.floor: the hnsw mutant did not build (${brc}), so the three recall targets of this row did not run"

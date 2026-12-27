@@ -14,5 +14,7 @@ case "${HOSTS_ARCH}" in
 esac
 
 # for_hosts <command>...: runs a command of go that builds for the hosts, as a
-# static file.
-for_hosts() { GOOS=linux GOARCH="${HOSTS_ARCH}" CGO_ENABLED=0 "$@"; }
+# static file. With -trimpath the folder of the build is not in the program, so
+# the same commit gives the same bytes in any folder, and the sha256 of a program
+# is enough to say which one ran and to make it again.
+for_hosts() { GOOS=linux GOARCH="${HOSTS_ARCH}" CGO_ENABLED=0 GOFLAGS=-trimpath "$@"; }
