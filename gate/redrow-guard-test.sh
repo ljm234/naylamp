@@ -89,7 +89,7 @@ total="$(grep -c . "${WORK}/ended")"
 found=""
 n=0
 while [ "${n}" -le "${total}" ]; do
-	head -n "${n}" "${WORK}/ended" > "${WORK}/cut"
+	awk -v n="${n}" 'NR <= n' "${WORK}/ended" > "${WORK}/cut"
 	found="${found}$(says "${WORK}/cut") "
 	n=$((n + 1))
 done
