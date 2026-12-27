@@ -190,6 +190,7 @@ jobs:
 
   # The gates that cut no power, whole, on three hosts that are network namespaces
   # of the runner, with the real ssh and the real iptables. The runner is arm64.
+  # The workflow Power runs every gate on x86-64.
   #
   # The last group runs some of them over something broken, and the verdict that
   # has to see it must fail.

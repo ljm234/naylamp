@@ -1,0 +1,63 @@
+name: Power
+# Every gate, over three virtual machines of the runner, each with its own
+# kernel, memory, disk and clock. p2.sh and persist.sh cut their power while
+# they write. It takes about two hours, so it runs once a week and when someone
+# asks for it.
+#
+# What the hosts said, with the seal of each run, is kept for 90 days as an
+# artifact of the run.
+on:
+  schedule:
+    - cron: "17 7 * * 3"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  three-machines:
+    # KVM is there on the runners for x86-64 and not on the ones for arm64.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        gates:
+          - p2
+          - persist
+          - omnibus readindex tls servicehealth checkquorum faithlog
+          - p1
+    name: ${{ matrix.gates }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Go
+        run: ./.github/install.sh go
+      - name: What the machines need
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends qemu-system-x86 mmdebstrap iptables openssl
+      - name: Three machines
+        run: sudo ./gate/machines.sh up
+      - name: ${{ matrix.gates }}
+        run: |
+          eval "$(./gate/machines.sh env)"
+          ./gate/session.sh ${{ matrix.gates }}
+      # The name of an artifact takes no spaces, so it has the first of the gates.
+      # The keys of the certificates stay out of it, and so do the programs, which
+      # the commit gives again.
+      - name: What is kept
+        id: kept
+        if: ${{ !cancelled() }}
+        run: |
+          gates="${{ matrix.gates }}"
+          echo "name=power-${gates%% *}" >> "${GITHUB_OUTPUT}"
+          mkdir -p gate/out/machines
+          sudo sh -c 'cp /var/lib/naylamp-machines/*.console /var/lib/naylamp-machines/packages.txt gate/out/machines/ && chmod a+r gate/out/machines/*'
+          rm -rf gate/out/certs gate/out/naylamp* gate/out/p2-naylampd gate/out/*.test
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: ${{ steps.kept.outputs.name }}
+          path: gate/out/
+          retention-days: 90
+          if-no-files-found: error

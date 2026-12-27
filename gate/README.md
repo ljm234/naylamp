@@ -126,7 +126,8 @@ With KVM, three virtual machines run every gate, also the ones that cut the powe
 They need `qemu-system-x86` or `qemu-system-arm`, `mmdebstrap` and 12 GB of memory.
 Each loses its memory when it is restarted, like any machine, and what the kernel
 had written to its disk stays. The three share one computer, so a run there says
-nothing about a real network.
+nothing about a real network. The workflow Power does this once a week, and keeps
+what the hosts said for 90 days.
 
 Without KVM there is the lab, for the gates that cut no power:
 

@@ -117,7 +117,8 @@ nodes run on three network namespaces with a firewall each, and lose their leade
 by a kill and by a cut of the network. Once a week,
 `.github/workflows/weekly.yml` runs the tests without `-short`, except two that
 build an index of 1,500,000 vectors, and the cluster and Raft sweeps with many
-more seeds.
+more seeds. Also once a week, `.github/workflows/power.yml` makes three virtual
+machines, runs every gate on them, and cuts their power while they write.
 
 ## Repository layout
 
