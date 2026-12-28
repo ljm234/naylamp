@@ -109,19 +109,6 @@ case "${SEED_VEC}" in
 	''|*[!0-9.,-]*) echo "gate: NAYLAMP_READINDEX_VEC must be a comma separated vector, got '${SEED_VEC}'" >&2; exit 2 ;;
 esac
 
-# heal_node1 removes any isolation from node 1. It repeats each delete until
-# there is no rule left, so a missing or a repeated rule does not stop it.
-# `partition.sh heal` would stop at the first missing rule and leave the rest
-# of a partial apply in place. It runs at the start, in the red check and from
-# the exit trap.
-heal_node1() {
-	local x
-	for x in 2 3; do
-		run_on 1 "while sudo iptables -D INPUT -s ${PRIV[$x]} -j DROP 2>/dev/null; do :; done; while sudo iptables -D OUTPUT -d ${PRIV[$x]} -j DROP 2>/dev/null; do :; done" >/dev/null 2>&1 || true
-	done
-	return 0
-}
-
 # cleanup runs on every exit path. It heals, prints the verdicts, and makes the
 # exit status non-zero when the run did not pass whole.
 cleanup() {
@@ -129,7 +116,7 @@ cleanup() {
 	trap '' INT TERM   # a second signal would leave the hosts half cleaned
 	set +e
 	[ -n "${EXPECTED}" ] || exit "${rc}"   # a wrong subcommand, and nothing was done
-	heal_node1
+	clear_cuts
 	end_mutant
 	if ! emit_final_verdict; then
 		[ "${rc}" -eq 0 ] && rc=1
@@ -257,7 +244,7 @@ red() {
 	"${GATE_DIR}/partition.sh" apply 1
 	ri_before="$(readindex_count 1)" || {
 		fail "RI.red: the count of readindex lines on node 1 could not be read after the cut"
-		heal_node1
+		clear_cuts
 		end_check RI.red
 		return
 	}
@@ -267,7 +254,7 @@ red() {
 	sleep "${SETTLE_S}"
 	ri_after="$(readindex_count 1)" || {
 		fail "RI.red: the count of readindex lines on node 1 could not be read after the wait"
-		heal_node1
+		clear_cuts
 		end_check RI.red
 		return
 	}
@@ -281,7 +268,7 @@ red() {
 	else
 		fail "RI.red: the read exited neither 0 nor 1, so the client did not start, because of its certificates, its address or its arguments; see the output"
 	fi
-	heal_node1
+	clear_cuts
 	end_check RI.red
 }
 
@@ -335,7 +322,7 @@ held() {
 	before="$(role_of 1)"
 	ri_before="$(readindex_count 1)" || {
 		fail "RI.held: the count of readindex lines on node 1 could not be read after the cut"
-		heal_node1
+		clear_cuts
 		end_check RI.held
 		return
 	}
@@ -344,7 +331,7 @@ held() {
 	printf '%s\n' "${out}"
 	ri_after="$(readindex_count 1)" || {
 		fail "RI.held: the count of readindex lines on node 1 could not be read after the read"
-		heal_node1
+		clear_cuts
 		end_check RI.held
 		return
 	}
@@ -358,7 +345,7 @@ held() {
 	else
 		fail "RI.held: the read exited neither 0 nor 1, so the client did not start, because of its certificates, its address or its arguments; see the output"
 	fi
-	heal_node1
+	clear_cuts
 	end_check RI.held
 }
 
@@ -371,7 +358,7 @@ case "${cmd}" in
 	*) echo "usage: readindex.sh <all|short>" >&2; exit 2 ;;
 esac
 say_run "readindex.sh ${cmd}"
-heal_node1
+clear_cuts
 precondition
 green
 red

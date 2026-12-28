@@ -23,8 +23,8 @@
 #       it looks for
 #
 # Before every subcommand that needs the hosts, one short ssh to each asks
-# whether they answer. The teardown takes twelve ssh round trips and never
-# runs before F0.
+# whether they answer. To clear the rules of a cut takes six more, and is never
+# done before F0.
 #
 # The manifest records what the client sent, and with it the audit knows what
 # the log must hold. Two rules keep it right:
@@ -169,26 +169,6 @@ copy_dir_to() {
 	scp -r "${SSH_OPTS[@]}" "${src}" "${NAYLAMP_GATE_USER}@${HOSTS[$n]}:${dst}"
 }
 
-# teardown removes any partition rule, and repeats each delete until there is
-# none, so that it also clears what an earlier run left. It runs from the exit
-# trap when the hosts answered, and before provenance, operability, audit and
-# bench. It does not run before hygiene, which looks for those rules.
-#
-# The audit needs it because its read arm cuts node 1 off and heals it, and a
-# rule left on any host would use up all its restarts. Inside a whole run that
-# arm looks for rules itself, because operability can leave one when a heal
-# stops half way.
-teardown() {
-	local n x
-	for n in "${NODE_IDS[@]}"; do
-		for x in "${NODE_IDS[@]}"; do
-			[ "$x" = "$n" ] && continue
-			run_on_ok "$n" "while sudo iptables -D INPUT -s ${PRIV[$x]} -j DROP 2>/dev/null; do :; done"
-			run_on_ok "$n" "while sudo iptables -D OUTPUT -d ${PRIV[$x]} -j DROP 2>/dev/null; do :; done"
-		done
-	done
-}
-
 # require_hosts_reachable asks whether the three hosts answer, before anything
 # that takes time. It runs its own ssh, with a short timeout and with BatchMode,
 # so that a host that asks for a password fails at once.
@@ -244,10 +224,10 @@ cleanup() {
 	# The hosts are cleaned only if they answered. Otherwise a run that stopped
 	# because they do not answer would wait for every connection again.
 	if [ "${HOSTS_REACHABLE}" -eq 1 ]; then
-		teardown
+		clear_cuts
 	elif [ "${RUN_STARTED}" -eq 1 ]; then
 		# A run that began says so. A wrong subcommand has nothing to clean.
-		echo "gate: skipping teardown; no host was ever confirmed reachable, so there is nothing to clean and nothing to wait for" >&2
+		echo "gate: the hosts are not cleaned; none was ever confirmed reachable, so there is nothing to clean and nothing to wait for" >&2
 	fi
 	if ! emit_final_verdict; then
 		[ "${rc}" -eq 0 ] && rc=1
@@ -640,7 +620,7 @@ phase_readindex() {
 	stale="$(rules_left)"
 	if [ -n "${stale}" ]; then
 		note "OM.readindex: there were still partition rules on the hosts (${stale}); clearing them"
-		teardown
+		clear_cuts
 	fi
 
 	# How many lines this id has in the manifest now, to compare it afterwards.
@@ -691,14 +671,14 @@ phase_readindex() {
 	note "OM.readindex: the manifest had ${before} lines for id=${READINDEX_ID} and has ${after}, the last one ${seeded:-absent}"
 
 	# The cut has to be gone, and this is checked before the verdict.
-	# readindex.sh heals node 1 from its exit trap with one ssh for each peer,
-	# and if one fails nothing says so. With node 1 still cut off, the checks
+	# readindex.sh clears it from its exit trap with an ssh for each rule, and
+	# if one fails nothing says so. With node 1 still cut off, the checks
 	# that follow would fail and blame something else.
 	local leftover
 	leftover="$(rules_left)"
 	if [ -n "${leftover}" ]; then
 		fail "OM.readindex: readindex.sh left a partition rule in place (${leftover}). Clearing it now, because the checks below need the three nodes connected"
-		teardown
+		clear_cuts
 	else
 		note "OM.readindex: no host has a partition rule"
 	fi
@@ -734,7 +714,7 @@ rules_left() {
 		for x in "${NODE_IDS[@]}"; do
 			[ "$x" = "$n" ] && continue
 			ar=0
-			ask_on "$n" "sudo iptables -C INPUT -s ${PRIV[$x]} -j DROP || sudo iptables -C OUTPUT -d ${PRIV[$x]} -j DROP" || ar=$?
+			ask_on "$n" "sudo iptables -C INPUT -s ${PRIV[$x]} -j DROP" || ar=$?
 			case "${ar}" in
 				0) found="${found} ${n}-x-${x}" ;;
 				1) ;;
@@ -1007,20 +987,7 @@ phase_hygiene() {
 					;;
 				1) ;;
 				2)
-					fail "OM.hygiene: node ${n} could not be read on the input probe for node ${x}"
-					left=1
-					;;
-			esac
-			ar=0
-			ask_on "$n" "sudo iptables -C OUTPUT -d ${PRIV[$x]} -j DROP" || ar=$?
-			case "${ar}" in
-				0)
-					fail "OM.hygiene: node ${n} still drops output to node ${x}"
-					left=1
-					;;
-				1) ;;
-				2)
-					fail "OM.hygiene: node ${n} could not be read on the output probe for node ${x}"
+					fail "OM.hygiene: node ${n} could not be read, so it is not known whether it drops input from node ${x}"
 					left=1
 					;;
 			esac
@@ -1080,8 +1047,13 @@ case "${cmd}" in
 esac
 RUN_STARTED=1
 
-# Whether the hosts answer is asked before anything that takes time. The
-# teardown goes after F0. pre touches no host.
+# Whether the hosts answer is asked before anything that takes time. pre touches
+# no host.
+#
+# clear_cuts goes after F0 and before every part but hygiene, which looks for the
+# rules. The audit needs it because its read arm cuts node 1 off, and a rule left
+# on any host would use up all its restarts. Inside a whole run that arm looks for
+# rules itself, because operability can leave one when a heal stops half way.
 if [ "${cmd}" = pre ]; then
 	say_run "omnibus.sh pre" no-hosts
 else
@@ -1128,24 +1100,24 @@ case "${cmd}" in
 		;;
 	provenance)
 		EXPECTED="OM.provenance"
-		teardown
+		clear_cuts
 		phase_provenance
 		;;
 	operability)
 		EXPECTED="OM.serve OM.kill OM.partition"
-		teardown
+		clear_cuts
 		phase_serve
 		phase_kill
 		phase_partition
 		;;
 	audit)
 		EXPECTED="OM.readindex OM.faithful OM.digest OM.logmatch OM.election"
-		teardown
+		clear_cuts
 		run_audit
 		;;
 	bench)
 		EXPECTED="OM.bench"
-		teardown
+		clear_cuts
 		phase_bench
 		;;
 	hygiene)
@@ -1155,7 +1127,7 @@ case "${cmd}" in
 	all)
 		EXPECTED="OM.pre OM.provenance OM.serve OM.kill OM.partition OM.readindex OM.faithful OM.digest OM.logmatch OM.election OM.bench OM.hygiene"
 		phase_pre
-		teardown
+		clear_cuts
 		phase_provenance
 		phase_serve
 		phase_kill

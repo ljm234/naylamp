@@ -134,6 +134,19 @@ found() { [[ $'\n'$2 == *$'\n'"id=$1 dist="* ]]; }
 # process that has ended is no error. Everywhere else a failure has to be seen.
 run_on_ok() { run_on "$@" || true; }
 
+# clear_cuts removes from the three hosts the rules that partition.sh apply makes.
+# It repeats each delete until there is no rule left, so a cut that was made half
+# way, or twice, goes too, and `partition.sh heal` would stop at the first rule
+# that is missing.
+clear_cuts() {
+	local n x
+	for n in "${NODE_IDS[@]}"; do
+		for x in "${NODE_IDS[@]}"; do
+			[ "$x" = "$n" ] || run_on_ok "$n" "while sudo iptables -D INPUT -s ${PRIV[$x]} -j DROP 2>/dev/null; do :; done"
+		done
+	done
+}
+
 # wipe_hosts takes away the data and the logs of the three hosts. The binary and
 # the certificates stay. A host that could not be cleared ends the run.
 wipe_hosts() {

@@ -3,11 +3,17 @@
 # or mutes only the answers of a node to the client, and unmutes it.
 # Usage: partition.sh <apply|heal|status|mute|unmute> N
 #
-# apply inserts the DROP rules at position 1 of INPUT and OUTPUT and does not
-# append them, so that they go before any rule the host already has, such as an
-# ACCEPT for established connections. It drops the traffic to and from both
-# peers, so the node is fully isolated. heal deletes the same rules with -D. The
-# host needs sudo without a password, which the ubuntu user of an EC2 image has.
+# apply makes the node drop what comes from its two peers, and each of them drop
+# what comes from it, so nothing passes in either direction. The rules go at
+# position 1 of INPUT and are not appended, so that they come before any rule the
+# host already has, such as an ACCEPT for established connections. heal deletes
+# the same rules with -D. The hosts need sudo without a password, which the ubuntu
+# user of an EC2 image has.
+#
+# None of them is in OUTPUT, because the kernel gives the sender an error for a
+# packet that is dropped there. TCP then tries again with the next write, and the
+# links are back as soon as the rule is gone. A network that is away gives no
+# error, and TCP waits longer each time.
 #
 # mute adds one OUTPUT rule that drops only the answers of the node to the
 # client. The rule names the port of the client as well as its ip, because the
@@ -26,7 +32,11 @@ cmd="${1:-}"
 n="${2:?gate: partition.sh needs an action and a node id, e.g. partition.sh apply 2}"
 
 show_rules() {
-	run_on "$n" 'sudo iptables -L INPUT -n --line-numbers; echo ---; sudo iptables -L OUTPUT -n --line-numbers'
+	local x
+	for x in "${NODE_IDS[@]}"; do
+		echo "node ${x}:"
+		run_on "$x" 'sudo iptables -L INPUT -n --line-numbers'
+	done
 }
 
 apply_rules() {
@@ -35,7 +45,7 @@ apply_rules() {
 		if [ "$x" != "$n" ]; then
 			echo "gate: dropping traffic between node ${n} and node ${x} (${PRIV[$x]})"
 			run_on "$n" "sudo iptables -I INPUT 1 -s ${PRIV[$x]} -j DROP"
-			run_on "$n" "sudo iptables -I OUTPUT 1 -d ${PRIV[$x]} -j DROP"
+			run_on "$x" "sudo iptables -I INPUT 1 -s ${PRIV[$n]} -j DROP"
 		fi
 	done
 }
@@ -46,7 +56,7 @@ heal_rules() {
 		if [ "$x" != "$n" ]; then
 			echo "gate: restoring traffic between node ${n} and node ${x} (${PRIV[$x]})"
 			run_on "$n" "sudo iptables -D INPUT -s ${PRIV[$x]} -j DROP"
-			run_on "$n" "sudo iptables -D OUTPUT -d ${PRIV[$x]} -j DROP"
+			run_on "$x" "sudo iptables -D INPUT -s ${PRIV[$n]} -j DROP"
 		fi
 	done
 }
@@ -79,16 +89,16 @@ show_mute() {
 case "$cmd" in
 	apply)
 		apply_rules
-		echo "gate: iptables on node ${n} after apply:"
+		echo "gate: the INPUT chain of each host after apply:"
 		show_rules
 		;;
 	heal)
 		heal_rules
-		echo "gate: iptables on node ${n} after heal:"
+		echo "gate: the INPUT chain of each host after heal:"
 		show_rules
 		;;
 	status)
-		echo "gate: iptables on node ${n}:"
+		echo "gate: the INPUT chain of each host:"
 		show_rules
 		;;
 	mute)

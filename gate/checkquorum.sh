@@ -64,21 +64,6 @@ POLL_S=1
 # What the last wait took, in seconds.
 WAITED=0
 
-# teardown removes any peer isolation this run may have left on any node, looping
-# the delete so it clears even duplicate rules from an earlier aborted run. It runs
-# at start and from the exit trap, so a run killed mid-partition never leaves a
-# node isolated.
-teardown() {
-	local n x
-	for n in "${NODE_IDS[@]}"; do
-		for x in "${NODE_IDS[@]}"; do
-			if [ "$x" != "$n" ]; then
-				run_on_ok "$n" "while sudo iptables -D INPUT -s ${PRIV[$x]} -j DROP 2>/dev/null; do :; done; while sudo iptables -D OUTPUT -d ${PRIV[$x]} -j DROP 2>/dev/null; do :; done"
-			fi
-		done
-	done
-}
-
 # cleanup runs on every exit path: it heals, then emits the final verdict, and
 # forces a non-zero exit whenever the run did not end all-pass, so a run that died
 # partway or left a check without a verdict can never print success.
@@ -86,7 +71,7 @@ cleanup() {
 	local rc=$?
 	trap '' INT TERM   # a second signal would leave the hosts half cleaned
 	set +e
-	teardown
+	clear_cuts   # a run that is stopped during a cut leaves no node cut off
 	end_mutant
 	if ! emit_final_verdict; then
 		[ "${rc}" -eq 0 ] && rc=1
@@ -104,14 +89,14 @@ leaderfield_of() { leader_role "$1" | grep -oE 'leader=[0-9]+' | tail -1 | cut -
 # alive_on, from common.sh, tells a leader that is cut off from one that
 # crashed. Neither writes a new role line, so only the pid tells them apart.
 
-# partition_installed checks that the DROP rules toward both peers are there, in
-# both directions, so that no verdict is read after an apply that did not take.
+# partition_installed checks that the DROP rules are there, on the node and on
+# both peers, so that no verdict is read after an apply that did not take.
 partition_installed() {
 	local n="$1" x
 	for x in "${NODE_IDS[@]}"; do
 		[ "$x" = "$n" ] && continue
 		run_on "$n" "sudo iptables -C INPUT -s ${PRIV[$x]} -j DROP 2>/dev/null" || return 1
-		run_on "$n" "sudo iptables -C OUTPUT -d ${PRIV[$x]} -j DROP 2>/dev/null" || return 1
+		run_on "$x" "sudo iptables -C INPUT -s ${PRIV[$n]} -j DROP 2>/dev/null" || return 1
 	done
 	return 0
 }
@@ -394,7 +379,7 @@ case "$cmd" in
 esac
 
 say_run "checkquorum.sh ${cmd}"
-teardown
+clear_cuts
 if [ "${cmd}" != red ]; then
 	precondition
 	f3_green
