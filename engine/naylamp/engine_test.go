@@ -181,3 +181,32 @@ func mustUpsert(t *testing.T, c *Collection, id uint64, data []float32) {
 		t.Fatalf("Upsert(%d): %v", id, err)
 	}
 }
+
+// BenchmarkCollectionQuery measures one query through the API, over the same
+// number of vectors as the benchmarks of engine/hnsw.
+func BenchmarkCollectionQuery(b *testing.B) {
+	const n, dim, k = 5000, 64, 10
+	rng := testRNG(1)
+	random := func() []float32 {
+		v := make([]float32, dim)
+		for i := range v {
+			v[i] = float32(rng.NormFloat64())
+		}
+		return v
+	}
+	col, err := New().CreateCollection("docs", dim, vector.CosineDistance, 2)
+	if err != nil {
+		b.Fatalf("CreateCollection: %v", err)
+	}
+	for id := uint64(1); id <= n; id++ {
+		if err := col.Upsert(id, random()); err != nil {
+			b.Fatalf("Upsert(%d): %v", id, err)
+		}
+	}
+	query := random()
+	for b.Loop() {
+		if _, err := col.Query(query, k); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

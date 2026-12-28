@@ -1,6 +1,7 @@
 package vector
 
 import (
+	"fmt"
 	"math"
 	"math/rand/v2"
 	"testing"
@@ -93,6 +94,28 @@ func TestDistances_OverRandomVectors(t *testing.T) {
 					t.Fatalf("%s, dim %d: from a vector to itself it is %v, want 0", m.name, dim, self)
 				}
 			}
+		}
+	}
+}
+
+// BenchmarkDistances measures one distance between two vectors, at a small width
+// and at the one of a common model of embeddings.
+func BenchmarkDistances(b *testing.B) {
+	rng := rand.New(rand.NewPCG(1, 0)) //nolint:gosec // a fixed seed gives the same vectors in every run
+	for _, dim := range []int{64, 768} {
+		x, y := make([]float32, dim), make([]float32, dim)
+		for i := range x {
+			x[i], y[i] = float32(rng.NormFloat64()), float32(rng.NormFloat64())
+		}
+		for _, m := range []struct {
+			name     string
+			distance MetricFunc
+		}{{"L2", L2Distance}, {"cosine", CosineDistance}} {
+			b.Run(fmt.Sprintf("%s/%d", m.name, dim), func(b *testing.B) {
+				for b.Loop() {
+					_ = m.distance(x, y)
+				}
+			})
 		}
 	}
 }
