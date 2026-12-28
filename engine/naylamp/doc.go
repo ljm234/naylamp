@@ -2,12 +2,12 @@
 // spans two layers built on the same vector store and HNSW index.
 //
 // The single-node layer is the in-process facade. An Engine owns named
-// Collections (New, CreateCollection, and Collection lookup); a Collection is a
-// self-contained group of vectors of one dimension that you Upsert into, Query
-// for nearest neighbors, and Delete from. It is safe for concurrent use and has
-// no consensus or durability of its own. It also carries two read-only audit
-// accessors, IndexIDs and StoreIDs, which enumerate the ids its index and its
-// store hold.
+// Collections (New, CreateCollection, DropCollection, and Collection lookup); a
+// Collection is a self-contained group of vectors of one dimension that you
+// Upsert into, Query for nearest neighbors, and Delete from. It is safe for
+// concurrent use and has no consensus or durability of its own. It also carries
+// two read-only audit accessors, IndexIDs and StoreIDs, which enumerate the ids
+// its index and its store hold.
 //
 // Every Collection operation that touches state is atomic against the others
 // through a sync.RWMutex, and a running Query holds the read lock for the whole
@@ -40,6 +40,6 @@ package naylamp
 // stable-in-progress version, so the surface may still evolve before it reaches
 // 1.0.
 //
-// An added method, as Collection.IndexIDs and StoreIDs were, breaks no consumer
-// and does not move it.
+// An added method, as Engine.DropCollection was, breaks no consumer and does not
+// move it.
 const APIVersion = "0.1.0"

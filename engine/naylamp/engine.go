@@ -140,6 +140,20 @@ func (e *Engine) CreateCollection(name string, dim int, metric vector.MetricFunc
 	return c, nil
 }
 
+// DropCollection takes the collection with the given name off the engine, or
+// returns ErrCollectionNotFound. The name is free again at once. A caller that
+// still has the collection can go on with it, and its memory is given back when
+// nobody has it.
+func (e *Engine) DropCollection(name string) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if _, ok := e.collections[name]; !ok {
+		return ErrCollectionNotFound
+	}
+	delete(e.collections, name)
+	return nil
+}
+
 // Collection returns the collection with the given name, or ErrCollectionNotFound.
 func (e *Engine) Collection(name string) (*Collection, error) {
 	e.mu.RLock()

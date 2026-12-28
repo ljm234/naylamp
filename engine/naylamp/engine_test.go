@@ -106,6 +106,41 @@ func TestEngine_Errors(t *testing.T) {
 	}
 }
 
+// TestEngine_DropCollection drops one collection of two. Its name is free, the
+// other one stays, and whoever had it can still read it.
+func TestEngine_DropCollection(t *testing.T) {
+	e := New()
+	for _, name := range []string{"docs", "images"} {
+		col, err := e.CreateCollection(name, 3, vector.CosineDistance, 1)
+		if err != nil {
+			t.Fatalf("CreateCollection(%s): %v", name, err)
+		}
+		mustUpsert(t, col, 1, []float32{1, 0, 0})
+	}
+	held, err := e.Collection("docs")
+	if err != nil {
+		t.Fatalf("Collection: %v", err)
+	}
+	if err := e.DropCollection("docs"); err != nil {
+		t.Fatalf("DropCollection: %v", err)
+	}
+	if _, err := e.Collection("docs"); !errors.Is(err, ErrCollectionNotFound) {
+		t.Errorf("the collection that was dropped: got %v, want ErrCollectionNotFound", err)
+	}
+	if err := e.DropCollection("docs"); !errors.Is(err, ErrCollectionNotFound) {
+		t.Errorf("dropped twice: got %v, want ErrCollectionNotFound", err)
+	}
+	if _, err := e.Collection("images"); err != nil {
+		t.Errorf("the other collection: %v", err)
+	}
+	if got, err := held.Query([]float32{1, 0, 0}, 1); err != nil || len(got) != 1 {
+		t.Errorf("a query to the one that was dropped: %v and %v, want its vector", got, err)
+	}
+	if again, err := e.CreateCollection("docs", 3, vector.CosineDistance, 1); err != nil || again.Len() != 0 {
+		t.Errorf("a new collection with the same name: %v, want an empty one", err)
+	}
+}
+
 // TestCollection_QueryComesInOrder deletes some of the vectors of a collection and
 // asks for fewer than are left, and for more. The answer has as many as it can,
 // none of the deleted ones, and each neighbor at least as far as the one before.
