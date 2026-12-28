@@ -789,7 +789,7 @@ phase_faithful() {
 
 	local out
 	for n in "${NODE_IDS[@]}"; do
-		out="$(run_on "$n" "cd naylamp && ./bin/naylampd verify-log -dir data.cold -id ${n} -peers '$(peers_of "$n")' -dim ${DIM} -manifest '${MANIFEST_REMOTE}' ; echo exit=\$?" 2>&1)"
+		out="$(told_on "$n" "cd naylamp && ./bin/naylampd verify-log -dir data.cold -id ${n} -peers '$(peers_of "$n")' -dim ${DIM} -manifest '${MANIFEST_REMOTE}'")"
 		printf '%s\n' "${out}"
 		if ended 0 "${out}"; then
 			pass "OM.faithful: node ${n} committed log is faithful"
@@ -807,7 +807,7 @@ phase_digest() {
 
 	local n out d first="" same=1
 	for n in "${NODE_IDS[@]}"; do
-		out="$(run_on "$n" "cd naylamp && ./bin/naylampd state-hash -dir data.cold -id ${n} -peers '$(peers_of "$n")' -dim ${DIM} ; echo exit=\$?" 2>&1)"
+		out="$(told_on "$n" "cd naylamp && ./bin/naylampd state-hash -dir data.cold -id ${n} -peers '$(peers_of "$n")' -dim ${DIM}")"
 		printf '%s\n' "${out}"
 		if ! ended 0 "${out}"; then
 			fail "OM.digest: node ${n} could not be digested"
@@ -846,7 +846,7 @@ phase_logmatch() {
 	done
 
 	local out
-	out="$(run_on 1 "cd naylamp && ./bin/naylampd compare-logs -replica 1=data.cold -replica 2=data.cold.2 -replica 3=data.cold.3 -peers '$(peers_of 1)' -dim ${DIM} ; echo exit=\$?" 2>&1)"
+	out="$(told_on 1 "cd naylamp && ./bin/naylampd compare-logs -replica 1=data.cold -replica 2=data.cold.2 -replica 3=data.cold.3 -peers '$(peers_of 1)' -dim ${DIM}")"
 	printf '%s\n' "${out}"
 	if ended 0 "${out}"; then
 		pass "OM.logmatch: every replica carries the same command at every position of the shared prefix. It compares the commands of the clients and not the raft log itself"

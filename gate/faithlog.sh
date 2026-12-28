@@ -123,7 +123,7 @@ data_checksum() {
 # exit=<code>. It needs no TLS material.
 verify_copy() {
 	local n="$1" dir="$2"
-	run_on "$n" "cd naylamp && ./bin/naylampd verify-log -dir '${dir}' -id ${n} -peers '$(peers_of "$n")' -dim ${DIM} -manifest '${MANIFEST_REMOTE}' ; echo exit=\$?" 2>&1
+	told_on "$n" "cd naylamp && ./bin/naylampd verify-log -dir '${dir}' -id ${n} -peers '$(peers_of "$n")' -dim ${DIM} -manifest '${MANIFEST_REMOTE}'"
 }
 faithful() { ended 0 "$1"; }
 notfaithful() { ended 1 "$1"; }

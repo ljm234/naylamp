@@ -210,7 +210,7 @@ group_leader_first() {
 client_reach() {
 	local dl="$1" cnt="$2" group
 	group="$(group_natural)"
-	run_on 1 "cd naylamp && NAYLAMP_TLS_CERT=certs/node-${CLIENT_ID}.pem NAYLAMP_TLS_KEY=certs/node-${CLIENT_ID}-key.pem NAYLAMP_TLS_CA=certs/ca.pem ./bin/naylampd client -listen ${PRIV[1]}:${CLIENT_PORT} -group '${group}' -op put -id ${MARKER_ID} -vec ${VEC} -service-health -count ${cnt} -tick ${TICK_MS}ms -deadline ${dl}; echo exit=\$?" 2>&1
+	told_on 1 "cd naylamp && NAYLAMP_TLS_CERT=certs/node-${CLIENT_ID}.pem NAYLAMP_TLS_KEY=certs/node-${CLIENT_ID}-key.pem NAYLAMP_TLS_CA=certs/ca.pem ./bin/naylampd client -listen ${PRIV[1]}:${CLIENT_PORT} -group '${group}' -op put -id ${MARKER_ID} -vec ${VEC} -service-health -count ${cnt} -tick ${TICK_MS}ms -deadline ${dl}"
 }
 
 # client_single runs one operation on host 1 with the feature off, with the
@@ -218,7 +218,7 @@ client_reach() {
 client_single() {
 	local L="$1" dl="$2" group
 	group="$(group_leader_first "$L")"
-	run_on 1 "cd naylamp && NAYLAMP_TLS_CERT=certs/node-${CLIENT_ID}.pem NAYLAMP_TLS_KEY=certs/node-${CLIENT_ID}-key.pem NAYLAMP_TLS_CA=certs/ca.pem ./bin/naylampd client -listen ${PRIV[1]}:${CLIENT_PORT} -group '${group}' -op put -id ${MARKER_ID} -vec ${VEC} -deadline ${dl}; echo exit=\$?" 2>&1
+	told_on 1 "cd naylamp && NAYLAMP_TLS_CERT=certs/node-${CLIENT_ID}.pem NAYLAMP_TLS_KEY=certs/node-${CLIENT_ID}-key.pem NAYLAMP_TLS_CA=certs/ca.pem ./bin/naylampd client -listen ${PRIV[1]}:${CLIENT_PORT} -group '${group}' -op put -id ${MARKER_ID} -vec ${VEC} -deadline ${dl}"
 }
 
 # ---- starting and moving the cluster ----

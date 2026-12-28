@@ -114,7 +114,7 @@ move_leader_to() {
 CLIENT_CERTS=certs
 client_op() {
 	local group="1=${PRIV[1]}:${NODE_PORT},2=${PRIV[2]}:${NODE_PORT},3=${PRIV[3]}:${NODE_PORT}" mine="${CLIENT_CERTS}/node-${CLIENT_ID}"
-	run_on 1 "cd naylamp && NAYLAMP_TLS_CERT=${mine}.pem NAYLAMP_TLS_KEY=${mine}-key.pem NAYLAMP_TLS_CA=certs/ca.pem ./bin/naylampd client -listen ${PRIV[1]}:${CLIENT_PORT} -group '${group}' $* ; echo exit=\$?" 2>&1
+	told_on 1 "cd naylamp && NAYLAMP_TLS_CERT=${mine}.pem NAYLAMP_TLS_KEY=${mine}-key.pem NAYLAMP_TLS_CA=certs/ca.pem ./bin/naylampd client -listen ${PRIV[1]}:${CLIENT_PORT} -group '${group}' $*"
 }
 
 # ended <status> <output>: whether the last line of the output says that status.

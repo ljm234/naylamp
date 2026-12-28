@@ -168,6 +168,13 @@ read_on() {
 	return 0
 }
 
+# told_on <node id> <command>: runs it on that host and prints all that it says,
+# and then a line exit=<status>. Its two outputs are joined there, because ssh
+# brings them apart and that line could arrive before the end of the other one.
+told_on() {
+	run_on "$1" "exec 2>&1; $2; echo exit=\$?" 2>&1
+}
+
 # alive_on <node id> [pid file]: whether the naylampd of that pid file, which is
 # the one of cluster.sh unless another is given, is running on that host. Returns
 # 0 alive, 1 dead, 2 unreadable. It asks for the file that the process runs,

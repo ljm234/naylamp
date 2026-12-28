@@ -119,7 +119,7 @@ on_the_three() {
 	local n
 	declare -a running=()
 	for n in "${NODE_IDS[@]}"; do
-		start_on "$n" "cd ${REMOTE_DIR} && { ${2//@/${n}}; echo exit=\$?; }" > "${OUT_LOCAL}/$1-${n}.txt" 2>&1
+		start_on "$n" "cd ${REMOTE_DIR} && { exec 2>&1; ${2//@/${n}}; echo exit=\$?; }" > "${OUT_LOCAL}/$1-${n}.txt" 2>&1
 		running[$n]="${STARTED}"
 		SESSIONS="${running[*]}"
 	done
@@ -262,7 +262,7 @@ arm() {
 
 	for n in "${NODE_IDS[@]}"; do
 		[ -n "${ACKED[$n]:-}" ] || continue
-		run_on "$n" "cd ${REMOTE_DIR} && { NAYLAMP_POWER_DIR=${how} NAYLAMP_POWER_SEED=$(seed_of "$n") NAYLAMP_POWER_ACKED=${ACKED[$n]} ./persist.test -test.run '^TestPower_Check\$' -test.v -test.timeout 15m; echo exit=\$?; }" \
+		run_on "$n" "cd ${REMOTE_DIR} && { exec 2>&1; NAYLAMP_POWER_DIR=${how} NAYLAMP_POWER_SEED=$(seed_of "$n") NAYLAMP_POWER_ACKED=${ACKED[$n]} ./persist.test -test.run '^TestPower_Check\$' -test.v -test.timeout 15m; echo exit=\$?; }" \
 			> "${OUT_LOCAL}/${name}-check-${n}.txt" 2>&1 || true
 	done
 }

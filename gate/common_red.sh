@@ -84,7 +84,7 @@ export PATH="${RED}/bin:${PATH}"
 # folder of that node, with the folder of the stubs first in PATH so that sudo is
 # the one below. The /proc of a node is a folder of its home. It skips the
 # options but one: without -n it reads its input to the end, as ssh does.
-# state/<n>.mode puts a node in one of three states:
+# state/<n>.mode puts a node in one of four states:
 #
 #   down   everything fails with 255 except a bare `true`, which is what
 #          require_hosts_reachable sends. It is a connection that dies in the
@@ -94,6 +94,8 @@ export PATH="${RED}/bin:${PATH}"
 #   nolog  everything answers except a read of the node log. cut cannot give
 #          this state when the answer is one line, because the last line that
 #          read_on adds still fits in the two that are kept
+#   late   what a command writes to its stderr arrives after all the rest, as it
+#          can with ssh
 cat > "${RED}/bin/ssh" <<'STUB'
 #!/usr/bin/env bash
 set -u
@@ -147,6 +149,12 @@ if [ "${mode}" = cut ]; then
 			exit 255
 			;;
 	esac
+fi
+if [ "${mode}" = late ]; then
+	cd "${RED}/home/${n}" && PATH="${RED}/bin:${PATH}" NAYLAMP_RED_NODE="${n}" bash -c "${cmd}" 2> "${RED}/state/${n}.stderr"
+	rc=$?
+	cat "${RED}/state/${n}.stderr" >&2
+	exit "${rc}"
 fi
 cd "${RED}/home/${n}" && PATH="${RED}/bin:${PATH}" NAYLAMP_RED_NODE="${n}" bash -c "${cmd}"
 STUB
@@ -329,6 +337,10 @@ want="$(cat "${RED}/home/1/naylamp/logs/node.log")"
 row "B7" "0/$(printf '%s' "${want}" | shasum -a 256 | cut -c1-16)" "${rc}/$(printf '%s' "${out}" | shasum -a 256 | cut -c1-16)" "read_on: a log arrives byte for byte"
 out="$(read_on 3 "0" "cd naylamp && cat logs/absent.log")" && rc=0 || rc=$?
 row "B8" "2" "${rc}" "read_on: a log that is missing cannot be read, and is not an empty one"
+printf 'late' > "${RED}/state/1.mode"
+out="$(told_on 1 'echo one; echo two >&2; false')"
+row "B9" "one two exit=1 " "$(printf '%s\n' "${out}" | tr '\n' ' ')" "told_on: the status comes last, also when ssh brings the stderr of the command after the rest"
+printf '' > "${RED}/state/1.mode"
 
 # ---- C: alive_on and stop_on --------------------------------------------------
 
@@ -804,6 +816,12 @@ loaded="$(cd "${GATE_DIR}" && printf '%s\n' *.sh | grep -v -e '-test\.sh$' -e '^
 	| xargs grep -hoE '^[[:space:]]*(\.|source) "[^"]*/[a-z0-9-]+\.sh"' | sed -e 's|.*/||' -e 's|"$||' | sort -u)"
 twice="$(cd "${GATE_DIR}" && printf '%s\n' "${loaded}" | xargs grep -hoE '^[a-z_][a-z0-9_]*\(\)' | sort | uniq -d | tr '\n' ' ')"
 row "T4" "common.sh p2-common.sh/" "$(printf '%s\n' "${loaded}" | grep -E '^(p2-)?common\.sh$' | tr '\n' ' ' | sed 's/ $//')/${twice}" "no function is defined in two of the files that the gates load"
+
+# A status that comes as the last line of what a command says needs the two
+# outputs of that command in one, as in told_on.
+apart="$(cd "${GATE_DIR}" && printf '%s\n' *.sh | grep -v -e '-test\.sh$' -e '^common_red\.sh$' | xargs grep -nE 'echo (exit|__RC__)=' \
+	| grep -v -e 'exec 2>&1;' -e '^[a-z0-9_-]*\.sh:[0-9]*:[[:space:]]*#' | cut -c1-60 || true)"
+row "T5" "" "${apart}" "every status that a host gives as a last line comes after the two outputs of its command"
 
 # ---- verdict ------------------------------------------------------------------
 
