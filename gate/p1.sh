@@ -19,7 +19,7 @@
 # NAYLAMP_P1_LOCAL=1 makes a rehearsal instead: three folders on this machine
 # play the hosts, the binaries are native, both streams say that it is a
 # rehearsal, and its output goes to p1-local-<run id>. It is for testing this
-# script before machines are rented.
+# script without hosts.
 set -euo pipefail
 export LC_ALL=C
 
@@ -116,8 +116,8 @@ SHIM
 	}
 	echo "gate: REHEARSAL RUN (NAYLAMP_P1_LOCAL=1): the hosts are directories on this machine and the binaries are native; nothing this run prints is gate evidence" >&2
 	echo "gate: REHEARSAL RUN (NAYLAMP_P1_LOCAL=1): the hosts are directories on this machine and the binaries are native; nothing this run prints is gate evidence"
-	echo "gate: a host of the fleet has 2 vCPU and 4 GiB, so no time or memory figure of a rehearsal says how long an iron run takes" >&2
-	echo "gate: a host of the fleet has 2 vCPU and 4 GiB, so no time or memory figure of a rehearsal says how long an iron run takes"
+	echo "gate: no time or memory figure of a rehearsal says what a run on the hosts takes" >&2
+	echo "gate: no time or memory figure of a rehearsal says what a run on the hosts takes"
 fi
 
 # ---- time limits ----
@@ -1131,7 +1131,7 @@ phase_hygiene() {
 	[ "${CHECK_FAILED}" -eq 0 ] || left=1
 
 	if [ "${left}" -eq 0 ]; then
-		pass "P1.hygiene: the working directory is gone from all three hosts, the mutated copies are gone from this machine, no iron artifact is left unsealed, and nothing else was written"
+		pass "P1.hygiene: the working directory is gone from all three hosts, the mutated copies are gone from this machine, no artifact is left unsealed, and nothing else was written"
 		# Only here. After a removal that failed, the exit trap still has to
 		# print its warning and the command.
 		UPLOADED=0
@@ -1144,7 +1144,7 @@ phase_hygiene() {
 phase_build() {
 	mkdir -p "${OUT_DIR}" "${OUT_LOCAL}"
 	if [ "${NAYLAMP_P1_LOCAL:-}" = 1 ]; then
-		note "rehearsal: building the two test binaries for this machine; an iron run builds them for the hosts"
+		note "rehearsal: building the two test binaries for this machine, and not for the hosts"
 		( cd "${REPO_DIR}/engine" && go test -c -o "${DST_BIN}" ./dst/ ) \
 			|| stop "the dst test binary did not build"
 		( cd "${REPO_DIR}/engine" && go test -c -o "${HNSW_BIN}" ./hnsw/ ) \
@@ -1196,7 +1196,7 @@ usage: p1.sh <all|pre|provenance|sweep|recall|point|red|hygiene <run id>|seals>
               clause
   hygiene     removes what a run uploaded and checks that it is gone. It needs
               the id of that run
-  seals       says which iron artifacts under gate/out have no seal, and which
+  seals       says which artifacts under gate/out have no seal, and which
               ones a newer run replaces. It writes and removes nothing
 
 hygiene runs after red, because red uploads the mutated binaries.
@@ -1208,9 +1208,8 @@ NAYLAMP_P1_LOCAL=1 runs a rehearsal: the hosts are three folders on this
 machine, the binaries are native, and the artifact is p1-local-<run id>. It
 tests this script and says nothing about the engine.
 
-The time limits are about ten times what the tests take on a laptop. They were
-not measured on the hosts, which slow down when they run out of credits, so run
-the whole test on one host before an iron run.
+The time limits are about ten times what the tests take on a laptop, because the
+hosts may be much slower.
 USAGE
 }
 
@@ -1240,22 +1239,22 @@ SUBCOMMAND="${cmd}"
 if [ "${cmd}" = seals ]; then
 	echo "=== NAYLAMP PHASE 1 GATE, seals under ${OUT_DIR} ==="
 	rc=0
-	unsealed="$(unsealed_iron_artifacts)"
-	iron_seen="${unsealed%% *}"
-	unsealed="${unsealed#"${iron_seen}"}"
+	unsealed="$(unsealed_artifacts)"
+	how_many="${unsealed%% *}"
+	unsealed="${unsealed#"${how_many}"}"
 	if [ -n "${unsealed}" ]; then
 		echo "gate: these have no seal:${unsealed}" >&2
 		echo "gate: seal one by writing gate/out/<name>/SEALED with who cites it and why it is kept" >&2
 		rc=1
-	elif [ "${iron_seen}" -eq 0 ]; then
-		echo "gate: there is no iron artifact under gate/out"
+	elif [ "${how_many}" -eq 0 ]; then
+		echo "gate: there is no artifact of a run on the hosts under gate/out"
 	else
-		echo "gate: all ${iron_seen} iron artifacts under gate/out are sealed"
+		echo "gate: all ${how_many} artifacts under gate/out are sealed"
 	fi
 	for d in "${OUT_DIR}"/*; do
 		[ -d "${d}" ] || continue
 		b="$(basename "${d}")"
-		is_iron_artifact "${b}" || continue
+		is_host_artifact "${b}" || continue
 		[ -e "${d}/SEALED" ] || continue
 		echo "gate: sealed  ${b}"
 		# And whether the seal is finished. It holds the checks the run expected
@@ -1280,10 +1279,10 @@ if [ "${cmd}" = seals ]; then
 	# the older one may be all the evidence there is.
 	for d in "${OUT_DIR}"/*; do
 		b="$(basename "${d}")"
-		[ -e "${d}/SEALED" ] && is_iron_artifact "${b}" || continue
+		[ -e "${d}/SEALED" ] && is_host_artifact "${b}" || continue
 		for e in "${OUT_DIR}"/*; do
 			c="$(basename "${e}")"
-			[ -e "${e}/SEALED" ] && is_iron_artifact "${c}" && [ "${c}" \> "${b}" ] || continue
+			[ -e "${e}/SEALED" ] && is_host_artifact "${c}" && [ "${c}" \> "${b}" ] || continue
 			[ "$(seal_line "${e}" expected)" = "$(seal_line "${d}" expected)" ] && seal_passes "${e}" || continue
 			echo "gate: replaced by ${c}, which expected the same checks and passed them all: ${b}"
 			proposed=1
@@ -1302,7 +1301,7 @@ if [ "${NAYLAMP_P1_LOCAL:-}" = 1 ]; then
 	rehearsal_setup
 fi
 
-echo "=== NAYLAMP PHASE 1 IRON GATE, $(date -u) ==="
+echo "=== NAYLAMP PHASE 1 GATE, $(date -u) ==="
 echo "subcommand: ${cmd}"
 echo "run id: ${RUN_ID}"
 echo "hosts (pub): ${NAYLAMP_GATE_HOSTS}"

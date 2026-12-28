@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# p2-iron-sweep.sh: tests the tests of gate/p2.sh. It puts one mistake at a
-# time in a copy of gate/, runs gate/p2-iron-test.sh there, and says which rows
+# p2-parts-sweep.sh: tests the tests of gate/p2.sh. It puts one mistake at a
+# time in a copy of gate/, runs gate/p2-parts-test.sh there, and says which rows
 # fail. A mistake that makes no row fail is a decision that nobody checks.
 #
 # The copy is made without gate/out. The working tree is not touched. A mistake
@@ -12,7 +12,7 @@
 # before the total says how long it took.
 #
 # Usage:
-#   bash gate/p2-iron-sweep.sh <repository path> <parent directory>
+#   bash gate/p2-parts-sweep.sh <repository path> <parent directory>
 set -uo pipefail
 export LC_ALL=C
 
@@ -21,7 +21,7 @@ export LC_ALL=C
 # prints the usage.
 if [ "$#" -lt 2 ]; then
 	cat >&2 <<'USAGE'
-usage: bash gate/p2-iron-sweep.sh <repository path> <parent directory>
+usage: bash gate/p2-parts-sweep.sh <repository path> <parent directory>
 
 The work goes in a folder that is made inside the parent directory and removed at
 the end. The parent directory has to exist, and nothing else in it is touched.
@@ -35,21 +35,21 @@ fi
 REPO="$1"
 PARENT="$2"
 [ -d "${REPO}/gate" ] && [ -f "${REPO}/go.work" ] || {
-	echo "p2-iron-sweep: ${REPO} does not look like the root of this repository" >&2; exit 2; }
+	echo "p2-parts-sweep: ${REPO} does not look like the root of this repository" >&2; exit 2; }
 [ -d "${PARENT}" ] || {
-	echo "p2-iron-sweep: ${PARENT} does not exist, and this script does not create the parent directory" >&2; exit 2; }
+	echo "p2-parts-sweep: ${PARENT} does not exist, and this script does not create the parent directory" >&2; exit 2; }
 # Each mistake has a name of its own. This is checked before anything is made,
 # because two with the same name could not be told apart in the report.
 REPEATED_IDS="$(grep -oE '^(mistake|half) M[0-9a-z]+' "$0" | awk '{print $2}' | sort | uniq -d | tr '\n' ' ')"
 if [ -n "${REPEATED_IDS%% }" ]; then
-	echo "p2-iron-sweep: these names are repeated: ${REPEATED_IDS}" >&2
+	echo "p2-parts-sweep: these names are repeated: ${REPEATED_IDS}" >&2
 	exit 2
 fi
-WORK="$(mktemp -d "${PARENT}/naylamp-p2-iron-sweep.XXXXXX")" || exit 2
+WORK="$(mktemp -d "${PARENT}/naylamp-p2-parts-sweep.XXXXXX")" || exit 2
 mkdir -p "${WORK}/gate/out"
 
 T_START="$(/usr/bin/python3 -c 'import time; print("%.3f" % time.time())' 2>/dev/null || echo 0)"
-echo "SWEEP: gate/p2-iron-test.sh against one mistake at a time in gate/p2.sh"
+echo "SWEEP: gate/p2-parts-test.sh against one mistake at a time in gate/p2.sh"
 echo "date: $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
 echo "machine: $(sysctl -n hw.model 2>/dev/null || uname -m), $(uname -sr)"
 echo "tree: $(cd "${REPO}" && git rev-parse --short HEAD), $(cd "${REPO}" && git status --porcelain | wc -l | tr -d ' ') uncommitted entries"
@@ -59,7 +59,7 @@ echo
 CONTROL=0; MISTAKES=0; SILENT=0; HALVES=0; HALVES_WRONG=0
 run_one() {
 	# The bench runs with the PATH as it is. It does not need go.
-	bash "${WORK}/gate/p2-iron-test.sh" 2>/dev/null
+	bash "${WORK}/gate/p2-parts-test.sh" 2>/dev/null
 }
 control() {
 	cp "${REPO}"/gate/*.sh "${WORK}/gate/"
@@ -203,8 +203,8 @@ mistake M12 '	if [ ! -s "${folder}/SEALED.part" ]; then
 'a folder that cannot be written gets the message of another cause' seal.sh
 
 # M13 and M14: the two messages of verdict_of_the_seal.
-mistake M13 '		fail "$1: ${GATE} iron artifacts under gate/out with no SEALED file:${unsealed}"' \
-'		note "$1: ${GATE} iron artifacts under gate/out with no SEALED file:${unsealed}"' \
+mistake M13 '		fail "$1: artifacts of ${GATE}.sh under gate/out with no SEALED file:${unsealed}"' \
+'		note "$1: artifacts of ${GATE}.sh under gate/out with no SEALED file:${unsealed}"' \
 'the outputs with no seal are named and the phase does not fail' seal.sh
 
 mistake M14 '	if [[ "$(basename "${OUT_LOCAL}")" != "${GATE}"-local-* ]] && [ ! -e "${OUT_LOCAL}/SEALED" ] \
@@ -237,8 +237,8 @@ mistake M19 '		[ "${name}" = "${own}" ] && continue' '		:' \
 mistake M20 '		[ "${n}" -le "${KEEP_REHEARSALS}" ] && continue' '		[ "${n}" -le 0 ] && continue' \
 'every output but the current one is removed'
 
-mistake M21 '	[ "${IS_IRON}" -eq 1 ] && { printf '"'"'0'"'"'; return 0; }' '	:' \
-'an iron run removes rehearsals too'
+mistake M21 '	[ "${ON_HOSTS}" -eq 1 ] && { printf '"'"'0'"'"'; return 0; }' '	:' \
+'a run on the hosts removes rehearsals too'
 
 # M22: two checks keep the output of a run on the hosts from being removed, the
 # pattern that lists the folders and the `case` that looks at each name. With
@@ -249,7 +249,7 @@ half M22 '	for name in $(cd "${OUT_DIR}" 2>/dev/null && ls -dt p2-local-[0-9]*Z-
 		[ -d "${d}" ] || continue' '	for name in $(cd "${OUT_DIR}" 2>/dev/null && ls -dt p2-[0-9a-z]*Z-[0-9]* 2>/dev/null); do
 		d="${OUT_DIR}/${name}"
 		[ -d "${d}" ] || continue' \
-'the first of two checks: the pattern lists iron runs too'
+'the first of two checks: the pattern lists the runs on the hosts too'
 
 half M22b '		case "${name}" in
 			p2-local-[0-9]*Z-[0-9]*)
@@ -324,16 +324,16 @@ mistake M27 '	[ -f "${d}/RUNNING" ] || { printf '"'"'no-marker'"'"'; return 0; }
 
 # M28 to M33: what a run on the hosts prints, how its canary is made, and what
 # the writer writes down.
-mistake M28 '	if [ "${IS_IRON}" -eq 1 ]; then
-		banner_iron
-		banner_iron >&2
+mistake M28 '	if [ "${ON_HOSTS}" -eq 1 ]; then
+		banner_hosts
+		banner_hosts >&2
 	else' '	if false; then
 		:
 	else' \
-'an iron run prints the text of a rehearsal'
+'a run on the hosts prints the text of a rehearsal'
 
-mistake M29 '	[ "${IS_IRON}" -eq 0 ] || ALL_PASSED="all IRON checks passed"
-' '' 'the last line of an iron run says rehearsal'
+mistake M29 '	[ "${ON_HOSTS}" -eq 0 ] || ALL_PASSED="all checks passed on the hosts"
+' '' 'the last line of a run on the hosts says rehearsal'
 
 # M31 leaves a script that still runs. A mistake that broke the syntax would
 # stop the bench and show nothing about the row.

@@ -59,9 +59,9 @@ remove_running() {
 
 # ---- the seal ----
 
-# is_iron_artifact <name>: whether it is the name of a folder of a run of this
+# is_host_artifact <name>: whether it is the name of a folder of a run of this
 # gate on the hosts. The one of a rehearsal is ruled out first.
-is_iron_artifact() {
+is_host_artifact() {
 	case "$1" in
 		"${GATE}"-local-*) return 1 ;;
 		"${GATE}"-[0-9]*Z-[0-9]*) return 0 ;;
@@ -78,7 +78,7 @@ has_content() { [ -n "$(find "$1" -mindepth 1 -maxdepth 1 ! -name RUNNING 2>/dev
 # the seal there. An empty folder gets none, because `make clean` would then keep
 # it for good.
 seal_artifact() {
-	[ "${RUN_STARTED}" -eq 1 ] && is_iron_artifact "$(basename "${OUT_LOCAL}")" || return 0
+	[ "${RUN_STARTED}" -eq 1 ] && is_host_artifact "$(basename "${OUT_LOCAL}")" || return 0
 	[ -d "${OUT_LOCAL}" ] && has_content "${OUT_LOCAL}" || return 0
 	if [ -e "${OUT_LOCAL}/SEALED" ]; then
 		[ "${SEAL_WRITTEN_HERE}" -eq 1 ] ||
@@ -187,13 +187,13 @@ not_finished() {
 
 # ---- the seals of every run ----
 
-# unsealed_iron_artifacts prints how many folders of runs of this gate on the
+# unsealed_artifacts prints how many folders of runs of this gate on the
 # hosts have something in them, and then the ones without a seal. With no folder
 # at all the caller can then say so, and not that all of them are sealed.
-unsealed_iron_artifacts() {
+unsealed_artifacts() {
 	local d out="" seen=0
 	for d in "${OUT_DIR}"/*; do
-		[ -d "${d}" ] && is_iron_artifact "$(basename "${d}")" && has_content "${d}" || continue
+		[ -d "${d}" ] && is_host_artifact "$(basename "${d}")" && has_content "${d}" || continue
 		seen=$((seen + 1))
 		[ -e "${d}/SEALED" ] || out="${out} $(basename "${d}")"
 	done
@@ -212,14 +212,14 @@ verdict_of_the_seal() {
 		&& [ -d "${OUT_LOCAL}" ] && has_content "${OUT_LOCAL}"; then
 		fail "$1: this run wrote an artifact and did not seal it"
 	fi
-	unsealed="$(unsealed_iron_artifacts)"
+	unsealed="$(unsealed_artifacts)"
 	seen="${unsealed%% *}"
 	unsealed="${unsealed#"${seen}"}"
 	if [ -n "${unsealed}" ]; then
-		fail "$1: ${GATE} iron artifacts under gate/out with no SEALED file:${unsealed}"
+		fail "$1: artifacts of ${GATE}.sh under gate/out with no SEALED file:${unsealed}"
 	elif [ "${seen}" -eq 0 ]; then
-		note "$1: there is no ${GATE} iron artifact under gate/out, so there are no seals to look at"
+		note "$1: there is no artifact of ${GATE}.sh under gate/out, so there are no seals to look at"
 	else
-		note "$1: all ${seen} ${GATE} iron artifacts under gate/out are sealed"
+		note "$1: all ${seen} artifacts of ${GATE}.sh under gate/out are sealed"
 	fi
 }

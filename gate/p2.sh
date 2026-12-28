@@ -13,15 +13,15 @@
 # operations that exited 0, and never on a host that is cut.
 #
 # The cut is `echo b > /proc/sysrq-trigger` on the three hosts at once. It
-# restarts them without syncing, so the page cache of the guest is lost. A write
-# cache of the cloud provider below the guest is not lost with it, so nothing
-# here speaks about that layer, and the output says so.
+# restarts them without syncing, so what was only in their page cache is lost.
+# The cache of their disks is not lost with it. Nothing here speaks of that, and
+# the output says so.
 #
 # NAYLAMP_P2_LOCAL=1 makes a rehearsal on this machine instead, with three nodes
-# on loopback, to test the script before machines are rented. Its cut is `kill
-# -9`, which leaves the page cache alone, so a write survives it whether or not
-# it was synced. The verdicts that need a real cut do not run there, and the
-# output names them. The usage at the end of this file has both forms.
+# on loopback, to test the script without hosts. Its cut is `kill -9`, which
+# leaves the page cache alone, so a write survives it whether or not it was
+# synced. The verdicts that need a real cut do not run there, and the output
+# names them. The usage at the end of this file has both forms.
 set -euo pipefail
 export LC_ALL=C
 
@@ -93,14 +93,14 @@ REHEARSAL="${NAYLAMP_P2_LOCAL:-}"
 
 # ---- hosts or rehearsal ----
 #
-# IS_IRON=1 drives the three hosts over ssh, and IS_IRON=0 is the rehearsal
+# ON_HOSTS=1 drives the three hosts over ssh, and ON_HOSTS=0 is the rehearsal
 # on loopback.
-IS_IRON=0
+ON_HOSTS=0
 if [ "${REHEARSAL}" != 1 ]; then
-	IS_IRON=1
+	ON_HOSTS=1
 fi
 
-if [ "${IS_IRON}" -eq 1 ]; then
+if [ "${ON_HOSTS}" -eq 1 ]; then
 	# common.sh brings run_on, ask_on, read_on, copy_to, the hosts, the ids and
 	# the ports. It refuses to go on without NAYLAMP_GATE_HOSTS,
 	# NAYLAMP_GATE_PRIVATE or NAYLAMP_GATE_KEY.
@@ -117,8 +117,8 @@ if [ "${IS_IRON}" -eq 1 ]; then
 	# in naylamp/bin/naylampd, and gate/omnibus.sh compares the sha256 of that
 	# file on the three hosts.
 	MUT_REMOTE="naylamp/bin/naylampd-mutant"
-	MUT_PORT_IRON=9411
-	MUT_CLIENT_PORT_IRON=9500
+	MUT_PORT_HOSTS=9411
+	MUT_CLIENT_PORT_HOSTS=9500
 	# gate/cluster.sh starts the nodes on the hosts, and takes their extra flags
 	# from this variable. What it held before is not used.
 	export NAYLAMP_GATE_NODE_FLAGS="${P2_NODE_FLAGS}"
@@ -143,7 +143,7 @@ fi
 
 # RUN_NAME is the name of the run, made once for the banner, the marker
 # and timings.txt.
-if [ "${IS_IRON}" -eq 1 ]; then
+if [ "${ON_HOSTS}" -eq 1 ]; then
 	RUN_NAME="p2-${RUN_ID}"
 else
 	RUN_NAME="p2-local-${RUN_ID}"
@@ -153,7 +153,7 @@ fi
 # p2-local-<run id> is the output of a rehearsal and is removed. p2-<run id> is
 # the output of a run on the hosts. It is kept when it holds SEALED, and without
 # that file make refuses to clean unless UNSEALED_OK=1 is given.
-if [ "${IS_IRON}" -eq 1 ]; then
+if [ "${ON_HOSTS}" -eq 1 ]; then
 	FLEET="${OUT_DIR}/p2-fleet-${RUN_ID}"
 	OUT_LOCAL="${OUT_DIR}/p2-${RUN_ID}"
 else
@@ -164,7 +164,7 @@ MANIFEST="${OUT_LOCAL}/manifest.txt"
 BIN="${OUT_DIR}/p2-naylampd"   # one for every run, so that a rehearsal does not copy it
 # NODE_BINARY is what the nodes run. On the hosts it is the build that
 # gate/build.sh leaves for them, and BIN only reads the copies of their data.
-if [ "${IS_IRON}" -eq 1 ]; then
+if [ "${ON_HOSTS}" -eq 1 ]; then
 	NODE_BINARY="${OUT_DIR}/naylampd"
 else
 	NODE_BINARY="${BIN}"
@@ -193,7 +193,7 @@ pass() { echo "gate: PASS $*" >&2; }
 final_verdict() {
 	EMITTED=1
 	ALL_PASSED="all rehearsal checks passed"
-	[ "${IS_IRON}" -eq 0 ] || ALL_PASSED="all IRON checks passed"
+	[ "${ON_HOSTS}" -eq 0 ] || ALL_PASSED="all checks passed on the hosts"
 	emit_final_verdict
 }
 
@@ -217,19 +217,19 @@ banner() {
 	#
 	# A run on the hosts has a text of its own. Its output cannot be made again,
 	# so it has to say what it was.
-	if [ "${IS_IRON}" -eq 1 ]; then
-		banner_iron
-		banner_iron >&2
+	if [ "${ON_HOSTS}" -eq 1 ]; then
+		banner_hosts
+		banner_hosts >&2
 	else
 		banner_rehearsal
 		banner_rehearsal >&2
 	fi
 }
 
-banner_iron() {
+banner_hosts() {
 	cat <<BANNER
 ================================================================================
-NAYLAMP PHASE 2 GATE, IRON. run id ${RUN_NAME}
+NAYLAMP PHASE 2 GATE, ON THREE HOSTS. run id ${RUN_NAME}
 THIS IS GATE EVIDENCE. The artifact of this run is sealed when it ends.
 
 WHAT IT TESTS: that an acknowledged write survives a power cut. Three hosts over
@@ -293,7 +293,7 @@ vec_for() {
 # for each node, and on the hosts the private address with one port for all, as
 # in gate/cluster.sh.
 addr_of() {
-	if [ "${IS_IRON}" -eq 1 ]; then
+	if [ "${ON_HOSTS}" -eq 1 ]; then
 		printf '%s:%s' "${PRIV[$1]}" "${NODE_PORT}"
 	else
 		printf '%s:%s' "${HOSTADDR}" "${NODE_PORTS[$1]}"
@@ -304,7 +304,7 @@ addr_of() {
 # client runs inside host 1, because PRIV[1] is the address of that host and
 # this machine cannot bind it.
 client_addr() {
-	if [ "${IS_IRON}" -eq 1 ]; then
+	if [ "${ON_HOSTS}" -eq 1 ]; then
 		printf '%s:%s' "${PRIV[1]}" "${CLIENT_PORT}"
 	else
 		printf '%s:%s' "${HOSTADDR}" "${CLIENT_PORT}"
@@ -401,7 +401,7 @@ wait_listening() {
 client_op() {
 	local out rc
 	set +e
-	if [ "${IS_IRON}" -eq 1 ]; then
+	if [ "${ON_HOSTS}" -eq 1 ]; then
 		out="$(run_on 1 "cd naylamp && NAYLAMP_TLS_CERT=certs/node-${CLIENT_ID}.pem NAYLAMP_TLS_KEY=certs/node-${CLIENT_ID}-key.pem NAYLAMP_TLS_CA=certs/ca.pem ./bin/naylampd client -listen ${PRIV[1]}:${CLIENT_PORT} -group '$(group_spec)' -dim ${DIM} $* ; echo __RC__=\$?" 2>&1)"
 		rc="$(client_status "${out}")"
 		out="$(printf '%s' "${out}" | sed '$d')"
@@ -502,7 +502,7 @@ entry_log_bytes() {
 
 # ---- the decisions, as functions ----
 #
-# They are functions so that gate/p2-iron-test.sh can run the real ones. A test
+# They are functions so that gate/p2-parts-test.sh can run the real ones. A test
 # that wrote the comparison again would stay green after a change here.
 
 # majority_of <total>: the size of a majority, as cluster.Config.Quorum()
@@ -591,7 +591,7 @@ sweep_old_rehearsals() {
 	# Only in a rehearsal. A run on the hosts removes nothing here.
 	#
 	# It prints its zero too, so that the caller always gets a number.
-	[ "${IS_IRON}" -eq 1 ] && { printf '0'; return 0; }
+	[ "${ON_HOSTS}" -eq 1 ] && { printf '0'; return 0; }
 	local name d n=0 removed=0 own
 	own="$(basename "${OUT_LOCAL}")"
 	# The loop goes over names and not over paths, so a space in the path does
@@ -649,10 +649,10 @@ phase_build() {
 	begin_check
 	mkdir -p "${OUT_DIR}" "${OUT_LOCAL}" "${FLEET}"
 	write_running
-	if [ "${IS_IRON}" -eq 1 ]; then
+	if [ "${ON_HOSTS}" -eq 1 ]; then
 		# The binary of the hosts comes from gate/build.sh, which has the rule for
 		# renewing the certificates.
-		note "iron: building through gate/build.sh, linux/${HOSTS_ARCH} static"
+		note "building for the hosts with gate/build.sh, linux/${HOSTS_ARCH} static"
 		( cd "${REPO_DIR}" && ./gate/build.sh ) >>"${OUT_LOCAL}/build.log" 2>&1 || stop "gate/build.sh failed"
 		[ -f "${OUT_DIR}/naylampd" ] || stop "gate/build.sh left no naylampd for the hosts in gate/out"
 		# BIN is the native build, which reads the copies of the data here. What
@@ -661,7 +661,7 @@ phase_build() {
 		( cd "${REPO_DIR}" && go build -o "${BIN}" ./engine/cmd/naylampd ) || stop "the native naylampd, which reads the copies of the data, did not build"
 		note "naylampd for the hosts $(stat -f%z "${OUT_DIR}/naylampd" 2>/dev/null || stat -c%s "${OUT_DIR}/naylampd") bytes, sha256 $(shasum -a 256 "${OUT_DIR}/naylampd" | cut -c1-16)"
 	else
-		note "rehearsal: building naylampd for this machine; an iron run builds it for the hosts with gate/build.sh"
+		note "rehearsal: building naylampd for this machine, and not for the hosts"
 		( cd "${REPO_DIR}" && go build -o "${BIN}" ./engine/cmd/naylampd ) || stop "naylampd did not build"
 	fi
 	note "built naylampd $(stat -f%z "${BIN}" 2>/dev/null || stat -c%s "${BIN}") bytes, sha256 $(shasum -a 256 "${BIN}" | cut -c1-16)"
@@ -702,8 +702,8 @@ phase_build() {
 }
 
 phase_pre() {
-	if [ "${IS_IRON}" -eq 1 ]; then
-		phase_pre_iron
+	if [ "${ON_HOSTS}" -eq 1 ]; then
+		phase_pre_hosts
 		return
 	fi
 	begin_check
@@ -744,10 +744,10 @@ phase_pre() {
 	if [ "${seen}" -ne "${#NODE_IDS[@]}" ]; then
 		fail "P2.pre.identity: ${seen} of ${#NODE_IDS[@]} replicas confirmed against the binary this run built"
 	fi
-	[ "${CHECK_FAILED}" -eq 0 ] && pass "P2.pre.identity: the ${seen} replicas are executing ${BIN}, sha256 $(shasum -a 256 "${BIN}" | cut -c1-16) (on iron this compares three uploads by digest)"
+	[ "${CHECK_FAILED}" -eq 0 ] && pass "P2.pre.identity: the ${seen} replicas are executing ${BIN}, sha256 $(shasum -a 256 "${BIN}" | cut -c1-16) (on the hosts this compares three uploads by digest)"
 	end_check P2.pre.identity
 
-	not_run P2.pre.sysrq "a rehearsal does not use sysrq; an iron run reads the value on the three hosts and fails if the bit of the reboot is off"
+	not_run P2.pre.sysrq "a rehearsal does not use sysrq; a run on the hosts reads the value on the three and fails if the bit of the reboot is off"
 }
 
 # ---- phase_pre on the hosts ----
@@ -755,7 +755,7 @@ phase_pre() {
 # It starts nothing: gate/p2-preflight.sh leaves the nodes running. It asks
 # three things: whether every host answers, whether every one runs the binary of
 # this run, and whether every one allows the restart by sysrq.
-phase_pre_iron() {
+phase_pre_hosts() {
 	local n sha_local remote_sha seen=0 v allowing=0
 	HOSTS_IN_USE=1
 	begin_check
@@ -909,8 +909,8 @@ phase_workload() {
 # nothing. For the same reason the mutant would not lose anything. P2.cut.fired
 # asks for the three to have restarted, by their boot id.
 phase_cut() {
-	if [ "${IS_IRON}" -eq 1 ]; then
-		phase_cut_iron
+	if [ "${ON_HOSTS}" -eq 1 ]; then
+		phase_cut_hosts
 		return
 	fi
 	begin_check
@@ -924,7 +924,7 @@ phase_cut() {
 		BYTES_BEFORE[$n]="$(entry_log_bytes "$n")" && rc_b=0 || rc_b=$?
 		[ "${rc_b}" -ne 0 ] && BYTES_BEFORE[$n]="unreadable"
 	done
-	note "cutting nodes 1 and 2 with kill -9; an iron run cuts the three hosts with echo b > /proc/sysrq-trigger"
+	note "cutting nodes 1 and 2 with kill -9; a run on the hosts cuts the three with echo b > /proc/sysrq-trigger"
 	for n in 1 2; do
 		kill -9 "${PID_BEFORE[$n]}" 2>/dev/null || true
 	done
@@ -950,11 +950,11 @@ phase_cut() {
 		note "node ${n} entry log: ${before} bytes before the cut, ${after} after"
 		[ "${after}" -lt "${before}" ] && cut_any=$((cut_any + 1))
 	done
-	not_run P2.cut.bytes "kill -9 leaves the page cache alone, so nothing on disk can be lost here. In this run ${cut_any} of 2 replicas lost bytes and ${unreadable} could not be read. An iron run looks at a canary instead, a file with a tail that was not synced"
+	not_run P2.cut.bytes "kill -9 leaves the page cache alone, so nothing on disk can be lost here. In this run ${cut_any} of 2 replicas lost bytes and ${unreadable} could not be read. A run on the hosts looks at a canary instead, a file with a tail that was not synced"
 	not_run P2.cut.inflight "nothing is written while the nodes are cut here; the writer that does it runs on the hosts"
 }
 
-# phase_cut_iron prepares the canary, arms it, cuts the three hosts and checks
+# phase_cut_hosts prepares the canary, arms it, cuts the three hosts and checks
 # by the boot id that they went down. It does not read the Raft log to know
 # whether the cut removed something, because with a working fsync no
 # acknowledged write is lost. The canary says it.
@@ -981,7 +981,7 @@ IN_FLIGHT=in-flight
 # How long to wait for the first acknowledgement, in seconds.
 IN_FLIGHT_WAIT_MAX=30
 
-# verdict_in_flight is a function so that gate/p2-iron-test.sh can call it
+# verdict_in_flight is a function so that gate/p2-parts-test.sh can call it
 # without hosts.
 verdict_in_flight() {
 	# It opens its own check, and begin_check clears the flag of failures. So it
@@ -1131,7 +1131,7 @@ stop_writing() {
 # acknowledged.
 before_the_cut() { delta "$(grep '^ack ' "${OUT_LOCAL}/${IN_FLIGHT}.txt" | tail -1 | cut -d' ' -f4)" "${T_CUT}"; }
 
-phase_cut_iron() {
+phase_cut_hosts() {
 	local n before after rc v id_before boundary_line
 	declare -a BOOT_BEFORE=() CANARY_BEFORE=()
 
@@ -1272,8 +1272,8 @@ phase_cut_iron() {
 phase_recover() {
 	local t0 t1
 	t0="$(now)"
-	if [ "${IS_IRON}" -eq 1 ]; then
-		phase_recover_start_iron
+	if [ "${ON_HOSTS}" -eq 1 ]; then
+		phase_recover_start_hosts
 	else
 		phase_recover_start_local
 	fi
@@ -1285,16 +1285,16 @@ phase_recover() {
 # node starts, opening the storage cuts a torn tail (Storage.replaySegment)
 # and Raft brings back from the leader whatever is missing, and neither can be
 # told afterwards.
-phase_recover_start_iron() {
+phase_recover_start_hosts() {
 	local n v ready=0 t0 rc_l
-	declare -a LISTEN_BEFORE_IRON=() STARTED=()
+	declare -a LISTEN_BEFORE_HOSTS=() STARTED=()
 	begin_check
 	# How many times each one had said that it listens, before starting it. What
 	# shows that it started is that the number grew.
 	for n in "${NODE_IDS[@]}"; do
-		LISTEN_BEFORE_IRON[$n]="$(listening_lines_on "$n")" && rc_l=0 || rc_l=$?
+		LISTEN_BEFORE_HOSTS[$n]="$(listening_lines_on "$n")" && rc_l=0 || rc_l=$?
 		if [ "${rc_l}" -ne 0 ]; then
-			LISTEN_BEFORE_IRON[$n]=""
+			LISTEN_BEFORE_HOSTS[$n]=""
 			fail "P2.recover.boots: node ${n} count of listening lines could not be read before the relaunch"
 		fi
 	done
@@ -1323,13 +1323,13 @@ phase_recover_start_iron() {
 	for n in "${NODE_IDS[@]}"; do
 		# One that did not start has failed already, and is not waited for.
 		[ "${STARTED[$n]:-0}" -eq 1 ] || continue
-		if [ -z "${LISTEN_BEFORE_IRON[$n]}" ]; then
+		if [ -z "${LISTEN_BEFORE_HOSTS[$n]}" ]; then
 			fail "P2.recover.boots: node ${n} has no count from before, so it is not known whether it came back"
 			continue
 		fi
-		v="$(wait_for_listening "$n" 120 "${LISTEN_BEFORE_IRON[$n]}" "${t0}")" \
-			&& { ready=$((ready + 1)); note "node ${n} announced listening again ${v} s after the relaunch, count above ${LISTEN_BEFORE_IRON[$n]}"; } \
-			|| fail "P2.recover.boots: node ${n} never announced listening above its earlier count of ${LISTEN_BEFORE_IRON[$n]} within 120 s (${v} s elapsed)"
+		v="$(wait_for_listening "$n" 120 "${LISTEN_BEFORE_HOSTS[$n]}" "${t0}")" \
+			&& { ready=$((ready + 1)); note "node ${n} announced listening again ${v} s after the relaunch, count above ${LISTEN_BEFORE_HOSTS[$n]}"; } \
+			|| fail "P2.recover.boots: node ${n} never announced listening above its earlier count of ${LISTEN_BEFORE_HOSTS[$n]} within 120 s (${v} s elapsed)"
 	done
 	[ "${CHECK_FAILED}" -eq 0 ] && pass "P2.recover.boots: the ${ready} replicas started from their own directories, and their cold copies were taken before any of them did"
 	end_check P2.recover.boots
@@ -1465,7 +1465,7 @@ PY
 
 	# verify-log and state-hash open the folder for writing, so they work on
 	# copies. On the hosts the copies were taken before the nodes started, in
-	# phase_recover_start_iron, and this only reads them.
+	# phase_recover_start_hosts, and this only reads them.
 	#
 	# A majority has to verify, and not the three. Raft acknowledges a write
 	# once a majority has it, so one replica may not have the last one. The
@@ -1475,7 +1475,7 @@ PY
 	majority="$(majority_of "${#NODE_IDS[@]}")"
 	for n in "${NODE_IDS[@]}"; do
 		copy="${OUT_LOCAL}/cold-node${n}"
-		if [ "${IS_IRON}" -eq 0 ]; then
+		if [ "${ON_HOSTS}" -eq 0 ]; then
 			rm -rf -- "${OUT_LOCAL}/cold-node${n}"
 			cp -R "${FLEET}/node${n}/data" "${copy}"
 		fi
@@ -1585,8 +1585,8 @@ phase_red() {
 	phase_red_bites
 	# The mutant has to run as a daemon, form a cluster and acknowledge a write.
 	# On the hosts it is then cut, and in a rehearsal it runs on loopback.
-	if [ "${IS_IRON}" -eq 1 ]; then
-		phase_red_iron
+	if [ "${ON_HOSTS}" -eq 1 ]; then
+		phase_red_hosts
 	else
 		phase_red_local
 	fi
@@ -1625,7 +1625,7 @@ MUTPY
 		|| fail "P2.red.mutation: the mutant did not build"
 	# The mutant is built for the hosts as well. The native one is compared with
 	# the real build below, and is the daemon of a rehearsal.
-	if [ "${IS_IRON}" -eq 1 ]; then
+	if [ "${ON_HOSTS}" -eq 1 ]; then
 		( cd "${MUT_ROOT}/tree" && for_hosts go build -o "${MUT_LINUX}" ./engine/cmd/naylampd ) >>"${OUT_LOCAL}/red-build.log" 2>&1 \
 			|| fail "P2.red.mutation: the mutant did not build for linux/${HOSTS_ARCH}"
 		if [ -f "${MUT_LINUX}" ] && ! grep -q "ELF.*${HOSTS_ELF}" <<< "$(file "${MUT_LINUX}" 2>/dev/null)"; then
@@ -1715,8 +1715,8 @@ phase_red_local() {
 	fi
 	end_check P2.red.daemon
 
-	not_run P2.red.barrier "a rehearsal does not cut the mutant, so it cannot say what the mutant loses. An iron run does"
-	not_run P2.red.fires "a rehearsal does not cut the mutant. An iron run checks that the binary that lost power was the mutant"
+	not_run P2.red.barrier "a rehearsal does not cut the mutant, so it cannot say what the mutant loses. A run on the hosts does"
+	not_run P2.red.fires "a rehearsal does not cut the mutant. A run on the hosts checks that the binary that lost power was the mutant"
 }
 
 # ---- phase_hygiene on the hosts ----
@@ -1726,7 +1726,7 @@ phase_red_local() {
 # there too, and the real nodes are stopped to run the mutant.
 #
 # What is removed there is the list of p2-common.sh, path by path.
-phase_hygiene_iron() {
+phase_hygiene_hosts() {
 	begin_check
 	local n rc up=0
 	fetch_logs
@@ -1799,11 +1799,11 @@ start_mutant_build() {
 	[ "${CHECK_FAILED}" -eq 0 ] || return 0
 
 	for n in "${NODE_IDS[@]}"; do
-		"${GATE_DIR}/cluster.sh" stop-node "$n" >>"${OUT_LOCAL}/red-iron.log" 2>&1 || true
+		"${GATE_DIR}/cluster.sh" stop-node "$n" >>"${OUT_LOCAL}/red-hosts.log" 2>&1 || true
 	done
 	for n in "${NODE_IDS[@]}"; do
 		run_on "$n" "cd naylamp || exit 1; mkdir -p data-mutant logs; NAYLAMP_TLS_CERT=certs/node-${n}.pem NAYLAMP_TLS_KEY=certs/node-${n}-key.pem NAYLAMP_TLS_CA=certs/ca.pem nohup ./bin/naylampd-mutant node -id ${n} -listen $(addr_of "$n") -peers $(peers_of "$n") -client ${CLIENT_ID}=$(client_addr) -dir data-mutant -dim ${DIM} -tick 10ms >> logs/mutant.log 2>&1 < /dev/null & echo \$! > naylampd-mutant.pid; sleep 1" \
-			>>"${OUT_LOCAL}/red-iron.log" 2>&1 || fail "P2.red.daemon: the mutant would not start on node ${n}"
+			>>"${OUT_LOCAL}/red-hosts.log" 2>&1 || fail "P2.red.daemon: the mutant would not start on node ${n}"
 	done
 
 	mutant_sha="$(shasum -a 256 "${MUT_LINUX}" | cut -d' ' -f1)"
@@ -1827,7 +1827,7 @@ start_mutant_build() {
 	done
 }
 
-# phase_red_iron does to the mutant what phase_cut_iron does to the engine: it
+# phase_red_hosts does to the mutant what phase_cut_hosts does to the engine: it
 # cuts the three hosts while a writer writes, and looks for the acknowledged
 # writes afterwards.
 #
@@ -1840,11 +1840,11 @@ start_mutant_build() {
 # there, it matters when the last one was acknowledged: Linux writes by itself
 # what has waited some seconds, so after WINDOW_MAX it says nothing about the
 # missing fsync. The writer goes on until the cut so that the last one is recent.
-phase_red_iron() {
+phase_red_hosts() {
 	local n v rc window mutant_copy restarts=0 faithful=0 losses=0 unreadable=0
 	# Inside this function the client and the lists of peers use the ports of the
 	# mutant, and the writer has a manifest and files of its own.
-	local NODE_PORT="${MUT_PORT_IRON}" CLIENT_PORT="${MUT_CLIENT_PORT_IRON}"
+	local NODE_PORT="${MUT_PORT_HOSTS}" CLIENT_PORT="${MUT_CLIENT_PORT_HOSTS}"
 	local MANIFEST="${OUT_LOCAL}/manifest-mutant.txt" IN_FLIGHT=in-flight-mutant
 	HOSTS_IN_USE=1
 	: > "${MANIFEST}"
@@ -2012,8 +2012,8 @@ mut_sweep() {
 }
 
 phase_hygiene() {
-	if [ "${IS_IRON}" -eq 1 ]; then
-		phase_hygiene_iron
+	if [ "${ON_HOSTS}" -eq 1 ]; then
+		phase_hygiene_hosts
 		return
 	fi
 	begin_check
@@ -2048,7 +2048,7 @@ phase_hygiene() {
 	fi
 	# The prefix is written out and the run id added, and never a
 	# variable alone.
-	if [ "${IS_IRON}" -eq 1 ]; then
+	if [ "${ON_HOSTS}" -eq 1 ]; then
 		rm -rf -- "${OUT_DIR}/p2-fleet-${RUN_ID}"
 	else
 		rm -rf -- "${OUT_DIR}/p2-local-fleet-${RUN_ID}"
@@ -2061,7 +2061,7 @@ phase_hygiene() {
 	# seal_artifact does nothing there.
 	verdict_of_the_seal P2.hygiene
 	# fail keeps the flag that decides, whatever part of the phase called it.
-	[ "${CHECK_FAILED}" -eq 0 ] && pass "P2.hygiene: no node left running, the fleet directory is gone, and no p2 iron artifact is left unsealed"
+	[ "${CHECK_FAILED}" -eq 0 ] && pass "P2.hygiene: no node left running, the fleet directory is gone, and no artifact of a run on the hosts is left unsealed"
 	end_check P2.hygiene
 }
 
@@ -2071,7 +2071,7 @@ phase_hygiene() {
 # of the mutant is removed, and on every exit for the runs that did not get that
 # far.
 fetch_logs() {
-	[ "${IS_IRON}" -eq 1 ] && [ "${HOSTS_IN_USE}" -eq 1 ] || return 0
+	[ "${ON_HOSTS}" -eq 1 ] && [ "${HOSTS_IN_USE}" -eq 1 ] || return 0
 	HOSTS_IN_USE=0
 	local n
 	for n in "${NODE_IDS[@]}"; do
@@ -2108,7 +2108,7 @@ clean_fleet() {
 	for n in "${NODE_IDS[@]}"; do
 		[ -f "${FLEET}/node${n}.log" ] && cp "${FLEET}/node${n}.log" "${OUT_LOCAL}/node${n}.log" 2>/dev/null || true
 	done
-	if [ "${IS_IRON}" -eq 1 ]; then
+	if [ "${ON_HOSTS}" -eq 1 ]; then
 		rm -rf -- "${OUT_DIR}/p2-fleet-${RUN_ID}"
 	else
 		rm -rf -- "${OUT_DIR}/p2-local-fleet-${RUN_ID}"
@@ -2128,7 +2128,7 @@ on_exit() {
 	set +e
 	clean_fleet
 	fetch_logs
-	# The seal, for the runs that did not reach phase_hygiene_iron, so that
+	# The seal, for the runs that did not reach phase_hygiene_hosts, so that
 	# they keep what they wrote. That phase seals first, while the run can
 	# still check it.
 	#
@@ -2168,7 +2168,7 @@ on_exit() {
 usage() {
 	cat >&2 <<'USAGE'
 usage: NAYLAMP_P2_LOCAL=1 p2.sh <all|build|pre|provenance|red>    rehearsal
-       p2.sh <all|build|pre|provenance|red>                       iron run
+       p2.sh <all|build|pre|provenance|red>                       on the hosts
 
   all         every phase
   build       builds naylampd and makes the certificates if they are needed
@@ -2176,7 +2176,7 @@ usage: NAYLAMP_P2_LOCAL=1 p2.sh <all|build|pre|provenance|red>    rehearsal
   provenance  build, and then records the commit, the toolchain and the binary
   red         build, and then the mutant without the fsync barrier
 
-A rehearsal runs three nodes on this machine. An iron run needs the three
+A rehearsal runs three nodes on this machine. A run on the hosts needs the three
 variables of gate/common.sh and the hosts as gate/p2-preflight.sh hot leaves them,
 and it cuts the three with echo b > /proc/sysrq-trigger.
 USAGE
@@ -2191,7 +2191,7 @@ main() {
 	# would show failed checks that look like a defect of the engine. A run on
 	# the hosts uses no port of this machine.
 	local busy=""
-	if [ "${IS_IRON}" -eq 0 ]; then
+	if [ "${ON_HOSTS}" -eq 0 ]; then
 		busy="$(busy_ports "${NODE_PORTS[@]:1}" "${CLIENT_PORT}" "${MUT_PORTS[@]:1}" "${MUT_CLIENT_PORT}")"
 	fi
 	if [ -n "${busy}" ]; then
@@ -2218,13 +2218,13 @@ main() {
 	SUBCOMMAND="${sub}"
 	STARTED_AT="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
 	RUN_STARTED=1
-	[ "${IS_IRON}" -eq 0 ] || say_run "p2.sh ${sub}"
+	[ "${ON_HOSTS}" -eq 0 ] || say_run "p2.sh ${sub}"
 	case "${sub}" in
 		all)
 			# A run on the hosts has verdicts that a rehearsal cannot give: the
 			# permission for sysrq, the canary, the writes at the moment of the
 			# cut, and what the mutant lost.
-			if [ "${IS_IRON}" -eq 1 ]; then
+			if [ "${ON_HOSTS}" -eq 1 ]; then
 				EXPECTED="P2.build P2.pre.fleet P2.pre.identity P2.pre.sysrq P2.provenance P2.workload.acked P2.cut.fired P2.cut.bytes P2.cut.inflight P2.recover.boots P2.recover.elects P2.recover.acked P2.recover.faithful P2.recover.idem P2.red.mutation P2.red.bites P2.red.daemon P2.red.barrier P2.red.fires P2.hygiene"
 			else
 				EXPECTED="P2.build P2.pre.fleet P2.pre.identity P2.provenance P2.workload.acked P2.cut.fired P2.recover.boots P2.recover.elects P2.recover.acked P2.recover.faithful P2.recover.idem P2.red.mutation P2.red.bites P2.red.daemon P2.hygiene"
@@ -2244,12 +2244,12 @@ main() {
 			# P2.pre.sysrq is only for the hosts. A verdict that is not in
 			# EXPECTED would not be looked at.
 			EXPECTED="P2.build P2.pre.fleet P2.pre.identity"
-			[ "${IS_IRON}" -eq 1 ] && EXPECTED="${EXPECTED} P2.pre.sysrq"
+			[ "${ON_HOSTS}" -eq 1 ] && EXPECTED="${EXPECTED} P2.pre.sysrq"
 			phase_build; phase_pre; COMPLETED=1 ;;
 		provenance) EXPECTED="P2.build P2.provenance"; phase_build; phase_provenance; COMPLETED=1 ;;
 		red)
 			EXPECTED="P2.build P2.red.mutation P2.red.bites P2.red.daemon"
-			[ "${IS_IRON}" -eq 1 ] && EXPECTED="${EXPECTED} P2.red.barrier P2.red.fires"
+			[ "${ON_HOSTS}" -eq 1 ] && EXPECTED="${EXPECTED} P2.red.barrier P2.red.fires"
 			EXPECTED="${EXPECTED} P2.hygiene"
 			phase_build; phase_red; phase_hygiene; COMPLETED=1 ;;
 	esac
@@ -2270,7 +2270,7 @@ main() {
 }
 
 # NAYLAMP_P2_SOURCE_ONLY=1 defines the functions and runs nothing.
-# gate/p2-iron-test.sh uses it to test the ones for the hosts without hosts.
+# gate/p2-parts-test.sh uses it to test the ones for the hosts without hosts.
 if [ "${NAYLAMP_P2_SOURCE_ONLY:-}" = 1 ]; then
 	return 0 2>/dev/null || exit 0
 fi

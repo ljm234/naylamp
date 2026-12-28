@@ -230,7 +230,7 @@ no_survivors() {
 }
 
 # cap_of_rehearsals counts the rehearsal artifacts left under gate/out once
-# every row has run. gate/p2-iron-test.sh tests the same limit on a gate/out of
+# every row has run. gate/p2-parts-test.sh tests the same limit on a gate/out of
 # its own and calls the cleaning by hand. Here it is reached as in a real run,
 # from the exit trap of gate/p2.sh, so this row fails if that call goes away.
 #
@@ -376,9 +376,9 @@ output="$(NAYLAMP_RED_ARM=1 \
 	NAYLAMP_GATE_HOSTS=192.0.2.1,192.0.2.2,192.0.2.3 \
 	NAYLAMP_GATE_PRIVATE=198.51.100.1,198.51.100.2,198.51.100.3 \
 	NAYLAMP_GATE_KEY="${false_key}" \
-	NAYLAMP_P2_SOURCE_ONLY=1 bash -c "source '${P2}'; echo IS_IRON=\${IS_IRON}; basename \"\${OUT_LOCAL}\"" 2>&1)"; rc=$?
+	NAYLAMP_P2_SOURCE_ONLY=1 bash -c "source '${P2}'; echo ON_HOSTS=\${ON_HOSTS}; basename \"\${OUT_LOCAL}\"" 2>&1)"; rc=$?
 set -e
-if [ "${rc}" -eq 0 ] && [[ ${output} == *'IS_IRON=1'* ]] && [[ ${output} == 'p2-'[0123456789]* || ${output} == *$'\n''p2-'[0123456789]* ]]; then
+if [ "${rc}" -eq 0 ] && [[ ${output} == *'ON_HOSTS=1'* ]] && [[ ${output} == 'p2-'[0123456789]* || ${output} == *$'\n''p2-'[0123456789]* ]]; then
 	log_row OK; echo "F0b-hosts-given            with the hosts it takes the path for them and names p2-<run id>   OK"
 	NOT_STARTED=$((NOT_STARTED + 1))
 else
@@ -504,7 +504,7 @@ row hygiene-that-kills-nothing fail carry P2.hygiene "${copy}" 1
 # and the check has to name it.
 #
 # The rehearsal itself never writes a seal. The rows about writing it are in
-# gate/seal-test.sh and gate/p2-iron-test.sh.
+# gate/seal-test.sh and gate/p2-parts-test.sh.
 #
 # The run goes on after this verdict. An artifact with no seal is
 # read at the end and sealed or removed by hand; to stop would lose

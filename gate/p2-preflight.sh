@@ -98,7 +98,7 @@ check_certificates() {
 # ---- cold: without the hosts ----
 
 cold() {
-	echo "CHECKS BEFORE AN IRON RUN OF PHASE 2, without the hosts"
+	echo "CHECKS BEFORE A RUN OF p2.sh, without the hosts"
 	echo "date: $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
 	echo "machine: $(sysctl -n hw.model 2>/dev/null || uname -m), $(uname -sr)"
 	echo "tree: ${REPO_DIR}"
@@ -226,7 +226,7 @@ entries_on() {
 }
 
 # The text that a daemon logs when it takes office. It is in a variable so that
-# gate/p2-iron-test.sh can read it from here.
+# gate/p2-parts-test.sh can read it from here.
 LEADER_TEXT='role=leader'
 # How long to wait for a leader, in seconds.
 LEADER_MAX=40
@@ -234,7 +234,7 @@ LEADER_MAX=40
 CLOCK_MAX=60
 
 hot() {
-	echo "CHECKS BEFORE AN IRON RUN OF PHASE 2, with the hosts on"
+	echo "CHECKS BEFORE A RUN OF p2.sh, with the hosts on"
 	echo "date: $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
 	echo "hosts: ${NAYLAMP_GATE_HOSTS}"
 	local n v rc

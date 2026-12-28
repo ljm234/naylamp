@@ -125,8 +125,8 @@ jobs:
         if: ${{ !cancelled() }}
         run: ./gate/order-guard-test.sh
       # The TLS margin guard reads files of the tree and mints throwaway
-      # certificates with openssl, which every runner has. It powers nothing on,
-      # touches no cloud and writes only inside its own temporary directory.
+      # certificates with openssl, which every runner has. It reaches no host and
+      # writes only inside its own temporary folder.
       #
       # It checks that every script takes the margin from gate/cert-margin.sh.
       # With a number of its own in each one, gate/p2-preflight.sh could refuse
@@ -134,8 +134,8 @@ jobs:
       - name: TLS margin guard
         if: ${{ !cancelled() }}
         run: ./gate/cert-margin-test.sh
-      # Tests the seal that gate/p1.sh and gate/p2.sh put on what they write, so
-      # that a run killed near the end can be told from a complete one.
+      # Tests the seal that a run on the hosts puts on what it writes, so that one
+      # that was killed near the end can be told from a complete one.
       - name: Seal guard
         if: ${{ !cancelled() }}
         run: ./gate/seal-test.sh
@@ -148,9 +148,9 @@ jobs:
       # by one, and reaches no host. It writes under gate/out, always removes the
       # artifact it makes, and removes its working folder when every row is
       # green. The next job runs the script whole.
-      - name: P2 iron path guard
+      - name: P2 parts guard
         if: ${{ !cancelled() }}
-        run: ./gate/p2-iron-test.sh
+        run: ./gate/p2-parts-test.sh
       # Tests gate/common.sh, and what the other gates do when a host answers
       # yes, answers no or does not answer. Its hosts are folders behind a stub
       # of ssh, under gate/out.

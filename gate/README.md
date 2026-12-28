@@ -16,7 +16,6 @@ is bash over `ssh` and `scp`, with a little Python.
   counts as not passed.
 - **Red arm**: the same check over something broken on purpose, where it has to
   fail. It shows that the check can fail.
-- **Iron run**: a run of `p1.sh`, `p2.sh` or `persist.sh` on the three hosts.
 - **Rehearsal**: the same script with three folders of this machine in place of
   the hosts. It tests the script and says nothing about the engine.
 - **Lab**: three hosts on one Linux machine, made by `lab.sh`. Each is a network
@@ -25,9 +24,10 @@ is bash over `ssh` and `scp`, with a little Python.
 - **Three machines**: three virtual machines on one Linux machine, made by
   `machines.sh`. Each has its own kernel, memory, disk and clock, so its power can
   be cut.
-- **Artifact** and **seal**: what an iron run writes, in `gate/out/p1-<run id>`,
-  `gate/out/p2-<run id>` or `gate/out/persist-<run id>`, and the file named
-  `SEALED` that the script adds to it, with the verdicts and the sum of each file.
+- **Artifact** and **seal**: what `p1.sh`, `p2.sh` and `persist.sh` write in a run on
+  the hosts, in a folder of `gate/out` with the name of the gate and the id of the
+  run, and the file named `SEALED` that they add to it, with what each host is, the
+  verdicts and the sum of each file.
 
 ## Gates
 
@@ -161,14 +161,14 @@ for the key.
 | `p1-hosts-test.sh` | whole runs of `p1.sh` on three hosts that are folders of this machine, with the tests of the engine replaced by what they print | yes |
 | `p2-hosts-test.sh` | whole sessions of `p2.sh` on three hosts that are folders of this machine, and what it says when a script or a host has a mistake | yes |
 | `persist-test.sh` | whole runs of `persist.sh` on three hosts that are folders of this machine, and what it says when a host or the engine has a mistake | yes |
-| `p2-iron-test.sh` | the functions of `p2.sh` that only a run on the hosts uses, one by one | yes |
+| `p2-parts-test.sh` | the functions of `p2.sh` that only a run on the hosts uses, one by one | yes |
 | `seal-test.sh` | how a run seals what it wrote, and that a seal is never lost | yes |
 | `clean-guard-test.sh` | that `make clean` keeps what is sealed and what is still running | yes |
 | `cert-margin-test.sh` | that every script asks the certificates for the same time left | yes |
 | `environment-test.sh` | that the scripts read the same on macOS and on Linux | yes |
 | `order-guard-test.sh` | that two tests of the engine fail when the steps of a write change places | yes |
 | `p2-guard-test.sh` | whole rehearsals of `p2.sh`, each with one mistake | yes |
-| `p2-iron-sweep.sh` | `p2-iron-test.sh`, against one mistake at a time in `p2.sh` | no, it finds each mistake by its text, so a good change of that line would make it fail |
+| `p2-parts-sweep.sh` | `p2-parts-test.sh`, against one mistake at a time in `p2.sh` | no, it finds each mistake by its text, so a good change of that line would make it fail |
 | `redrow-guard-test.sh` | that `p1.sh` tells an output that was cut short from a whole one | yes |
 
 ## When something fails

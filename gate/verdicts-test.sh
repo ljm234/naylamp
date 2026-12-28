@@ -48,7 +48,7 @@ TWO='EXPECTED="A.one A.two"; RUN_STARTED=1'
 GOOD="${TWO}; begin_check; pass one; end_check A.one; begin_check; end_check A.two; COMPLETED=1"
 
 row 1 "0|gate: all checks passed (A.one A.two)" "$(gate "${GOOD}")" "every expected check passes and the run gets to its end: 0"
-row 2 "0|gate: all IRON checks passed (A.one A.two)" "$(gate "ALL_PASSED='all IRON checks passed'; ${GOOD}")" "a gate can say it with words of its own"
+row 2 "0|gate: all checks passed on the hosts (A.one A.two)" "$(gate "ALL_PASSED='all checks passed on the hosts'; ${GOOD}")" "a gate can say it with words of its own"
 row 3 "1|gate: NOT A SUCCESS; checks without a passing verdict: A.one(fail)" "$(gate "${TWO}; begin_check; fail one; pass one; end_check A.one; record_verdict A.two pass; COMPLETED=1")" "one fail inside a check is enough"
 row 4 "1|gate: NOT A SUCCESS; checks without a passing verdict: A.two(none)" "$(gate "${TWO}; record_verdict A.one pass; COMPLETED=1")" "a check without a verdict is not a pass"
 row 5 "1|gate: NOT A SUCCESS; the run did not reach a clean completion" "$(gate "${TWO}; record_verdict A.one pass; record_verdict A.two pass; exit 0")" "a run that stops before its end fails, even with every verdict in pass"

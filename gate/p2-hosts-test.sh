@@ -106,7 +106,7 @@ row_session() {
 			[ ! -e "${WORK}/home/${n}/naylamp/${f}" ] || leftovers=$((leftovers + 1))
 		done
 	done
-	row session "0|0|yes||0" "${r1}|${r2}|$(says "${L}-all" 'gate: all IRON checks passed')|${repeated}|${leftovers}" \
+	row session "0|0|yes||0" "${r1}|${r2}|$(says "${L}-all" 'gate: all checks passed on the hosts')|${repeated}|${leftovers}" \
 		"after p2-preflight.sh hot, p2.sh all passes every check, its seal has each verdict once, and it leaves nothing on the hosts and no mark of a live run" "${L}-all"
 	row says-hosts "6|yes" "$(grep -cE '^host [123]:      .*(processors|mounted with)' "${seal}")|$(says "${L}-all" 'A cut that also takes the cache of the disks.')" \
 		"the seal says what each host is and what disk it has, and the output says what the cut does not show" "${seal}"
@@ -250,7 +250,7 @@ row_not-back() {
 row_mutant-keeps() {
 	p2_hosts
 	hot "${L}-hot"
-	phases 240 "${L}-keeps" phase_build phase_pre phase_red_mutation /1.mutant-keeps /2.mutant-keeps phase_red_iron
+	phases 240 "${L}-keeps" phase_build phase_pre phase_red_mutation /1.mutant-keeps /2.mutant-keeps phase_red_hosts
 	row mutant-keeps "pass|pass|fail" "$(verdict "${L}-keeps" P2.red.daemon P2.red.fires P2.red.barrier)" \
 		"a mutant that loses its write on one host of three would pass P2.recover.faithful, so P2.red.barrier fails" "${L}-keeps"
 }
@@ -258,7 +258,7 @@ row_mutant-keeps() {
 row_not-the-mutant() {
 	p2_hosts
 	hot "${L}-hot"
-	phases 240 "${L}-not-mut" phase_build phase_pre phase_red_mutation /2.runs-the-real phase_red_iron
+	phases 240 "${L}-not-mut" phase_build phase_pre phase_red_mutation /2.runs-the-real phase_red_hosts
 	row not-the-mutant "fail|none|none" "$(verdict "${L}-not-mut" P2.red.daemon P2.red.barrier P2.red.fires)" \
 		"a host that runs the real build in place of the mutant is seen, and nothing is cut" "${L}-not-mut"
 }

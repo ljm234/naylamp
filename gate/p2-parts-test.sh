@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# p2-iron-test.sh: tests the functions of gate/p2.sh one by one, and above all
+# p2-parts-test.sh: tests the functions of gate/p2.sh one by one, and above all
 # the ones for the hosts, without hosts. gate/p2-hosts-test.sh runs them all
 # together.
 #
@@ -14,21 +14,21 @@
 # refuses such an address without that variable, so a real gate that found the
 # stub in its PATH would stop at its first question.
 #
-# The work folder is gate/out/p2-iron-bench. It is made again on every run and
+# The work folder is gate/out/p2-parts-bench. It is made again on every run and
 # removed when every row passes.
 set -uo pipefail
 export LC_ALL=C
 
 # The first line names the bench, which tells a saved run from a text that
 # quotes its rows.
-echo "BENCH: p2-iron-test"
+echo "BENCH: p2-parts-test"
 
 . "$(dirname "$0")/environment.sh"
 
 GATE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # The name does not begin with p2-. `make clean` keeps the folders whose name
 # has the form of a real run, and this one has to be removed.
-BENCH="${GATE_DIR}/out/p2-iron-bench"
+BENCH="${GATE_DIR}/out/p2-parts-bench"
 
 FAILING=0
 RED_ROWS=0
@@ -74,25 +74,25 @@ sweep_bench() {
 		&& [ "$(basename "${REAL_ARTIFACT}" | cut -c1-3)" = "p2-" ]; then
 		rm -rf -- "${GATE_DIR}/out/$(basename "${REAL_ARTIFACT}")"
 	elif [ -n "${REAL_ARTIFACT:-}" ]; then
-		echo "p2-iron-test: not removing ${REAL_ARTIFACT}: it is not the path that this bench makes" >&2
+		echo "p2-parts-test: not removing ${REAL_ARTIFACT}: it is not the path that this bench makes" >&2
 	fi
 	# Row 17p takes the write permission from a folder. It is given back first,
 	# or nothing could remove it.
 	[ -d "${BENCH}" ] && chmod -R u+w "${BENCH}" 2>/dev/null
 	if [ "${WHOLE}" -ne 1 ]; then
-		echo "p2-iron-test: stopped before its total, so the rows above are not a result" >&2
-		echo "p2-iron-test: its work folder stays in gate/out/p2-iron-bench" >&2
+		echo "p2-parts-test: stopped before its total, so the rows above are not a result" >&2
+		echo "p2-parts-test: its work folder stays in gate/out/p2-parts-bench" >&2
 		exit 1
 	fi
 	if [ "${rc}" -eq 0 ] && [ "${FAILING}" -eq 0 ]; then
-		cd "${GATE_DIR}/out" && rm -rf p2-iron-bench
-		echo "p2-iron-test: every row passes, and the work folder is removed"
+		cd "${GATE_DIR}/out" && rm -rf p2-parts-bench
+		echo "p2-parts-test: every row passes, and the work folder is removed"
 	else
-		echo "p2-iron-test: ${FAILING} failing rows; the work folder stays in gate/out/p2-iron-bench" >&2
+		echo "p2-parts-test: ${FAILING} failing rows; the work folder stays in gate/out/p2-parts-bench" >&2
 	fi
 }
 
-[ -d "${BENCH}" ] && { cd "${GATE_DIR}/out" && rm -rf p2-iron-bench; }
+[ -d "${BENCH}" ] && { cd "${GATE_DIR}/out" && rm -rf p2-parts-bench; }
 mkdir -p "${BENCH}/bin" "${BENCH}/home" "${BENCH}/state"
 : > "${BENCH}/key"
 chmod 600 "${BENCH}/key"
@@ -105,7 +105,7 @@ chmod 600 "${BENCH}/key"
 cat > "${BENCH}/bin/ssh" <<'SSH'
 #!/usr/bin/env bash
 if [ "${NAYLAMP_RED_ARM:-}" != 1 ]; then
-	echo "p2-iron-test ssh stub: this is not the real ssh, and it does not answer without NAYLAMP_RED_ARM=1" >&2
+	echo "p2-parts-test ssh stub: this is not the real ssh, and it does not answer without NAYLAMP_RED_ARM=1" >&2
 	exit 255
 fi
 target=""
@@ -121,7 +121,7 @@ case "${host}" in
 	192.0.2.1) n=1 ;;
 	192.0.2.2) n=2 ;;
 	192.0.2.3) n=3 ;;
-	*) echo "p2-iron-test ssh stub: unknown host ${host}" >&2; exit 255 ;;
+	*) echo "p2-parts-test ssh stub: unknown host ${host}" >&2; exit 255 ;;
 esac
 home="${BENCH_HOMES}/${n}"
 [ -f "${BENCH_STATE}/${n}.dead" ] && exit 255
@@ -137,7 +137,7 @@ chmod +x "${BENCH}/bin/ssh"
 cat > "${BENCH}/bin/scp" <<'SCP'
 #!/usr/bin/env bash
 if [ "${NAYLAMP_RED_ARM:-}" != 1 ]; then
-	echo "p2-iron-test scp stub: this is not the real scp, and it does not copy without NAYLAMP_RED_ARM=1" >&2
+	echo "p2-parts-test scp stub: this is not the real scp, and it does not copy without NAYLAMP_RED_ARM=1" >&2
 	exit 255
 fi
 args=()
@@ -200,7 +200,7 @@ source "${GATE_DIR}/p2.sh" >/dev/null 2>&1
 # REAL_ARTIFACT is the folder of this run, taken before a row moves OUT_LOCAL.
 REAL_ARTIFACT="${OUT_LOCAL}"
 trap sweep_bench EXIT
-echo "-- gate/p2.sh loaded for the hosts: IS_IRON=${IS_IRON}, output $(basename "${REAL_ARTIFACT}") --"
+echo "-- gate/p2.sh loaded for the hosts: ON_HOSTS=${ON_HOSTS}, output $(basename "${REAL_ARTIFACT}") --"
 echo
 
 # ---- 1 to 5: the value of sysrq, which is not a plain mask ----
@@ -265,7 +265,7 @@ VERDICTS=" P2.build=pass "
 # The question is whether the search names this output, and not how many it
 # finds, because gate/out may hold others.
 in_the_sweep() {
-	case " $(unsealed_iron_artifacts) " in
+	case " $(unsealed_artifacts) " in
 		*" $(basename "${OUT_LOCAL}") "*) printf 'yes' ;;
 		*) printf 'no' ;;
 	esac
@@ -491,9 +491,9 @@ CHECK_FAILED=0
 # over real ones.
 #
 # They are made in the work folder, because the function removes folders.
-SAVED_OUTDIR="${OUT_DIR}"; SAVED_OUT="${OUT_LOCAL}"; SAVED_IRON="${IS_IRON}"
+SAVED_OUTDIR="${OUT_DIR}"; SAVED_OUT="${OUT_LOCAL}"; SAVED_HOSTS="${ON_HOSTS}"
 OUT_DIR="${BENCH}/cap"
-IS_IRON=0
+ON_HOSTS=0
 
 # plant_rehearsals <how many>: makes outputs with increasing dates and prints
 # the name of the last one, which stands for the current run.
@@ -530,9 +530,9 @@ row 17w "0|3" "${REMOVED}|$(count_rehearsals)" "of three, none goes"
 LAST="$(plant_rehearsals 7)"
 OUT_LOCAL="${OUT_DIR}/${LAST}"
 mkdir -p "${OUT_DIR}/p2-20260901T000000Z-999" "${OUT_DIR}/p2-20260902T000000Z-998"
-printf 'iron, sealed\n' > "${OUT_DIR}/p2-20260901T000000Z-999/manifest.txt"
-printf 'Phase 2 iron gate artifact\n' > "${OUT_DIR}/p2-20260901T000000Z-999/SEALED"
-printf 'iron, WITHOUT a seal\n' > "${OUT_DIR}/p2-20260902T000000Z-998/manifest.txt"
+printf 'on the hosts, sealed\n' > "${OUT_DIR}/p2-20260901T000000Z-999/manifest.txt"
+printf 'artifact of a run on the hosts\n' > "${OUT_DIR}/p2-20260901T000000Z-999/SEALED"
+printf 'on the hosts, WITHOUT a seal\n' > "${OUT_DIR}/p2-20260902T000000Z-998/manifest.txt"
 touch -t 202601010000 "${OUT_DIR}/p2-20260901T000000Z-999" "${OUT_DIR}/p2-20260902T000000Z-998"
 sweep_old_rehearsals >/dev/null
 red_row 17x "yes|yes" "$([ -d "${OUT_DIR}/p2-20260901T000000Z-999" ] && echo yes || echo no)|$([ -d "${OUT_DIR}/p2-20260902T000000Z-998" ] && echo yes || echo no)" "the output of a run on the hosts stays, with a seal or without it"
@@ -549,9 +549,9 @@ red_row 17y "yes|no" "$([ -d "${OUT_DIR}/p2-local-fleet-20260901T000000Z-100" ] 
 # 17z: on the hosts nothing is removed.
 LAST="$(plant_rehearsals 7)"
 OUT_LOCAL="${OUT_DIR}/${LAST}"
-IS_IRON=1
+ON_HOSTS=1
 REMOVED="$(sweep_old_rehearsals)"
-IS_IRON=0
+ON_HOSTS=0
 red_row 17z "0|7" "${REMOVED}|$(count_rehearsals)" "on the hosts nothing is removed"
 
 # 17za: one that could not be removed is not counted.
@@ -559,15 +559,15 @@ REMOVED="$(rm() { return 1; }; sweep_old_rehearsals)"
 red_row 17za "0|7" "${REMOVED}|$(count_rehearsals)" "an output that could not be removed is not counted"
 
 rm -rf -- "${BENCH}/cap"
-OUT_DIR="${SAVED_OUTDIR}"; OUT_LOCAL="${SAVED_OUT}"; IS_IRON="${SAVED_IRON}"
+OUT_DIR="${SAVED_OUTDIR}"; OUT_LOCAL="${SAVED_OUT}"; ON_HOSTS="${SAVED_HOSTS}"
 
 # ---- 17aa to 17ad: a run that is alive ----
 #
 # An old output whose run is still alive is not removed. The live pid is the one
 # of a real process, started here and stopped at the end.
-SAVED_OUTDIR="${OUT_DIR}"; SAVED_OUT="${OUT_LOCAL}"; SAVED_IRON="${IS_IRON}"
+SAVED_OUTDIR="${OUT_DIR}"; SAVED_OUT="${OUT_LOCAL}"; SAVED_HOSTS="${ON_HOSTS}"
 OUT_DIR="${BENCH}/marker"
-IS_IRON=0
+ON_HOSTS=0
 rm -rf -- "${OUT_DIR}"; mkdir -p "${OUT_DIR}"
 
 sleep 300 &
@@ -625,7 +625,7 @@ red_row 17af "1|0" "$(grep -c 'went on' "${BENCH}/trees.txt")|$(grep -c 'swept' 
 kill "${LIVE_PID}" 2>/dev/null || true
 wait "${LIVE_PID}" 2>/dev/null || true
 rm -rf -- "${OUT_DIR}"
-OUT_DIR="${SAVED_OUTDIR}"; OUT_LOCAL="${SAVED_OUT}"; IS_IRON="${SAVED_IRON}"
+OUT_DIR="${SAVED_OUTDIR}"; OUT_LOCAL="${SAVED_OUT}"; ON_HOSTS="${SAVED_HOSTS}"
 
 # ---- 17ba to 17bh: what a run on the hosts prints, and its client ----
 
@@ -633,19 +633,19 @@ OUT_DIR="${SAVED_OUTDIR}"; OUT_LOCAL="${SAVED_OUT}"; IS_IRON="${SAVED_IRON}"
 #
 # A run on the hosts has a text of its own. The first row calls banner, so it
 # also checks that the right one is chosen.
-SAVED_IRON_B="${IS_IRON}"
-IS_IRON=1; BANNER_SHOWN_IRON="$(banner 2>/dev/null)"
-IS_IRON=0; BANNER_SHOWN_REHEARSAL="$(banner 2>/dev/null)"
-IS_IRON="${SAVED_IRON_B}"
-row 17b0 "yes|no" "$([[ ${BANNER_SHOWN_IRON} == *'THIS IS GATE EVIDENCE'* ]] && echo yes || echo no)|$([[ ${BANNER_SHOWN_IRON} == *'NOT gate evidence'* ]] && echo yes || echo no)" "with IS_IRON=1, banner prints the text for the hosts"
-red_row 17b1 "yes|no" "$([[ ${BANNER_SHOWN_REHEARSAL} == *'NOT gate evidence'* ]] && echo yes || echo no)|$([[ ${BANNER_SHOWN_REHEARSAL} == *'THIS IS GATE EVIDENCE'* ]] && echo yes || echo no)" "and with IS_IRON=0, the one for the rehearsal"
+SAVED_HOSTS_B="${ON_HOSTS}"
+ON_HOSTS=1; BANNER_SHOWN_HOSTS="$(banner 2>/dev/null)"
+ON_HOSTS=0; BANNER_SHOWN_REHEARSAL="$(banner 2>/dev/null)"
+ON_HOSTS="${SAVED_HOSTS_B}"
+row 17b0 "yes|no" "$([[ ${BANNER_SHOWN_HOSTS} == *'THIS IS GATE EVIDENCE'* ]] && echo yes || echo no)|$([[ ${BANNER_SHOWN_HOSTS} == *'NOT gate evidence'* ]] && echo yes || echo no)" "with ON_HOSTS=1, banner prints the text for the hosts"
+red_row 17b1 "yes|no" "$([[ ${BANNER_SHOWN_REHEARSAL} == *'NOT gate evidence'* ]] && echo yes || echo no)|$([[ ${BANNER_SHOWN_REHEARSAL} == *'THIS IS GATE EVIDENCE'* ]] && echo yes || echo no)" "and with ON_HOSTS=0, the one for the rehearsal"
 
-BANNER_IRON="$(banner_iron 2>/dev/null)"
+BANNER_HOSTS="$(banner_hosts 2>/dev/null)"
 BANNER_REHEARSAL="$(banner_rehearsal 2>/dev/null)"
-row 17ba "0|0|0|1" "$(printf '%s' "${BANNER_IRON}" | grep -c 'NOT gate evidence')|$(printf '%s' "${BANNER_IRON}" | grep -c '127\.0\.0\.1')|$(printf '%s' "${BANNER_IRON}" | grep -c 'kill -9')|$(printf '%s' "${BANNER_IRON}" | grep -c 'THIS IS GATE EVIDENCE')" "the text for the hosts says that the run is evidence, and names neither loopback nor kill -9"
+row 17ba "0|0|0|1" "$(printf '%s' "${BANNER_HOSTS}" | grep -c 'NOT gate evidence')|$(printf '%s' "${BANNER_HOSTS}" | grep -c '127\.0\.0\.1')|$(printf '%s' "${BANNER_HOSTS}" | grep -c 'kill -9')|$(printf '%s' "${BANNER_HOSTS}" | grep -c 'THIS IS GATE EVIDENCE')" "the text for the hosts says that the run is evidence, and names neither loopback nor kill -9"
 red_row 17bb "1|1|1|0" "$(printf '%s' "${BANNER_REHEARSAL}" | grep -c 'NOT gate evidence')|$(printf '%s' "${BANNER_REHEARSAL}" | grep -c '127\.0\.0\.1')|$(printf '%s' "${BANNER_REHEARSAL}" | grep -c 'kill -9')|$(printf '%s' "${BANNER_REHEARSAL}" | grep -c 'THIS IS GATE EVIDENCE')" "the one for the rehearsal says that it is not, and names both"
 # Whether the text is there, and not how many times.
-row 17bc "yes|yes" "$([[ ${BANNER_IRON} == *'sysrq-trigger'* ]] && echo yes || echo no)|$([[ ${BANNER_IRON} == *'the cache of the disks'* ]] && echo yes || echo no)" "the text for the hosts names sysrq-trigger and the cache of the disks"
+row 17bc "yes|yes" "$([[ ${BANNER_HOSTS} == *'sysrq-trigger'* ]] && echo yes || echo no)|$([[ ${BANNER_HOSTS} == *'the cache of the disks'* ]] && echo yes || echo no)" "the text for the hosts names sysrq-trigger and the cache of the disks"
 
 # The verdicts that only a run on the hosts gives are the ones of its list that
 # the list of the rehearsal does not have. The text of the rehearsal has to name
@@ -664,14 +664,14 @@ done
 red_row 17bi "yes||" "$([ "${ONLY_HOSTS}" -gt 0 ] && echo yes || echo no)|${NOT_NAMED}|${NOT_SAID}" "the text of the rehearsal names the verdicts that only a run on the hosts gives, and its phases report them as not run"
 
 # ---- the last line of the run ----
-SAVED_IRON="${IS_IRON}"; SAVED_EXPECTED="${EXPECTED}"; SAVED_VERDICTS="${VERDICTS}"
+SAVED_HOSTS="${ON_HOSTS}"; SAVED_EXPECTED="${EXPECTED}"; SAVED_VERDICTS="${VERDICTS}"
 SAVED_COMPLETED="${COMPLETED}"; SAVED_STARTED="${RUN_STARTED}"
 EXPECTED="P2.build"; VERDICTS=" P2.build=pass "; COMPLETED=1; RUN_STARTED=1
-IS_IRON=1; CLOSING_IRON="$(final_verdict 2>/dev/null)"
-IS_IRON=0; CLOSING_REHEARSAL="$(final_verdict 2>/dev/null)"
-row 17bd "1|0" "$(printf '%s' "${CLOSING_IRON}" | grep -c 'all IRON checks passed')|$(printf '%s' "${CLOSING_IRON}" | grep -c 'rehearsal')" "the last line of a run on the hosts does not say rehearsal"
+ON_HOSTS=1; CLOSING_HOSTS="$(final_verdict 2>/dev/null)"
+ON_HOSTS=0; CLOSING_REHEARSAL="$(final_verdict 2>/dev/null)"
+row 17bd "1|0" "$(printf '%s' "${CLOSING_HOSTS}" | grep -c 'all checks passed on the hosts')|$(printf '%s' "${CLOSING_HOSTS}" | grep -c 'rehearsal')" "the last line of a run on the hosts does not say rehearsal"
 red_row 17be "1" "$(printf '%s' "${CLOSING_REHEARSAL}" | grep -c 'all rehearsal checks passed')" "and the one of the rehearsal does"
-IS_IRON="${SAVED_IRON}"; EXPECTED="${SAVED_EXPECTED}"; VERDICTS="${SAVED_VERDICTS}"
+ON_HOSTS="${SAVED_HOSTS}"; EXPECTED="${SAVED_EXPECTED}"; VERDICTS="${SAVED_VERDICTS}"
 COMPLETED="${SAVED_COMPLETED}"; RUN_STARTED="${SAVED_STARTED}"
 
 # ---- the canary syncs its file and its folder, and not the whole machine ----
@@ -685,11 +685,11 @@ red_row 17bh "no|yes|yes" "$([[ ${CANARY_BODY}$'\n' == *'&& sync'$'\n'* || ${CAN
 #
 # They run writer_in_flight against the stub hosts, with a stand-in for
 # naylampd that answers 0 or not as the row needs.
-SAVED_OUTDIR="${OUT_DIR}"; SAVED_OUT="${OUT_LOCAL}"; SAVED_IRON="${IS_IRON}"
+SAVED_OUTDIR="${OUT_DIR}"; SAVED_OUT="${OUT_LOCAL}"; SAVED_HOSTS="${ON_HOSTS}"
 SAVED_MANIFEST="${MANIFEST}"
 OUT_LOCAL="${BENCH}/flight"; rm -rf -- "${OUT_LOCAL}"; mkdir -p "${OUT_LOCAL}"
 MANIFEST="${OUT_LOCAL}/manifest.txt"; : > "${MANIFEST}"
-IS_IRON=1
+ON_HOSTS=1
 # A lower limit, so that each row takes seconds.
 SAVED_FLIGHT_MAX="${IN_FLIGHT_MAX}"; IN_FLIGHT_MAX=6
 
@@ -729,7 +729,7 @@ IN_FLIGHT_MAX="${SAVED_FLIGHT_MAX}"
 printf 'healthy binary, the same on all three\n' > "${BENCH}/home/1/naylamp/bin/naylampd"
 rm -f -- "${BENCH}/state/1.accepts" "${BENCH}/state/1.count"
 rm -rf -- "${BENCH}/flight"
-OUT_DIR="${SAVED_OUTDIR}"; OUT_LOCAL="${SAVED_OUT}"; IS_IRON="${SAVED_IRON}"; MANIFEST="${SAVED_MANIFEST}"
+OUT_DIR="${SAVED_OUTDIR}"; OUT_LOCAL="${SAVED_OUT}"; ON_HOSTS="${SAVED_HOSTS}"; MANIFEST="${SAVED_MANIFEST}"
 
 # ---- 17ea to 17ef: what reads the manifest ----
 #
@@ -771,11 +771,11 @@ red_row 17eh "yes|yes" "$(grep -q 'P2.cut.inflight' "${GATE_DIR}/p2.sh" && echo 
 #
 # They call writer_in_flight and verdict_in_flight, and not only the
 # functions those use.
-SAVED_OUT3="${OUT_LOCAL}"; SAVED_MAN3="${MANIFEST}"; SAVED_IRON3="${IS_IRON}"
+SAVED_OUT3="${OUT_LOCAL}"; SAVED_MAN3="${MANIFEST}"; SAVED_HOSTS3="${ON_HOSTS}"
 SAVED_FIRST3="${IN_FLIGHT_FIRST_ID}"; SAVED_MAX3="${IN_FLIGHT_MAX}"
 OUT_LOCAL="${BENCH}/circuit"; rm -rf -- "${OUT_LOCAL}"; mkdir -p "${OUT_LOCAL}"
 MANIFEST="${OUT_LOCAL}/manifest.txt"; : > "${MANIFEST}"
-IS_IRON=1
+ON_HOSTS=1
 : > "${BENCH}/state/1.accepts"
 cat > "${BENCH}/home/1/naylamp/bin/naylampd" <<'FAKE'
 #!/bin/sh
@@ -815,7 +815,7 @@ red_row 17fd "none" "$(verdict_of P2.cut.inflight)" "and with none it has no ver
 IN_FLIGHT_MAX="${SAVED_MAX3}"; IN_FLIGHT_FIRST_ID="${SAVED_FIRST3}"
 printf 'healthy binary, the same on all three\n' > "${BENCH}/home/1/naylamp/bin/naylampd"
 rm -f -- "${BENCH}/state/1.accepts"; rm -rf -- "${BENCH}/circuit"
-OUT_LOCAL="${SAVED_OUT3}"; MANIFEST="${SAVED_MAN3}"; IS_IRON="${SAVED_IRON3}"
+OUT_LOCAL="${SAVED_OUT3}"; MANIFEST="${SAVED_MAN3}"; ON_HOSTS="${SAVED_HOSTS3}"
 CHECK_FAILED=0
 
 # ---- 17gb: verdict_in_flight and the failures from before ----
@@ -846,7 +846,7 @@ OUT_LOCAL="${SAVED_OUT4}"; CHECK_FAILED="${SAVED_CF}"; VERDICTS="${SAVED_V}"; T_
 # it, in a subshell because it ends with exit. It looks at what is left: the
 # seal with its line `closed:`, no marker, and no writer that could still add to
 # the output after the seal.
-SAVED_OUT5="${OUT_LOCAL}"; SAVED_MAN5="${MANIFEST}"; SAVED_IRON5="${IS_IRON}"
+SAVED_OUT5="${OUT_LOCAL}"; SAVED_MAN5="${MANIFEST}"; SAVED_HOSTS5="${ON_HOSTS}"
 SAVED_RUN5="${RUN_STARTED}"; SAVED_EMIT5="${EMITTED}"; SAVED_V5="${VERDICTS}"
 SAVED_EXP5="${EXPECTED}"; SAVED_RID5="${RUN_ID}"; SAVED_OD5="${OUT_DIR}"
 OUT_DIR="${BENCH}/trap"; RUN_ID="20260909T000000Z-1"
@@ -855,7 +855,7 @@ rm -rf -- "${OUT_DIR}"; mkdir -p "${OUT_LOCAL}"
 MANIFEST="${OUT_LOCAL}/manifest.txt"
 printf 'put 1 %s confirmed\n' "$(vec_for 1)" > "${MANIFEST}"
 printf 'something the run wrote\n' > "${OUT_LOCAL}/hygiene.log"
-IS_IRON=1; RUN_STARTED=1; EMITTED=1; SEAL_WRITTEN_HERE=0
+ON_HOSTS=1; RUN_STARTED=1; EMITTED=1; SEAL_WRITTEN_HERE=0
 EXPECTED="P2.build"; VERDICTS=" P2.build=pass "
 SUBCOMMAND=all; STARTED_AT="2026-09-09T00:00:00Z"
 write_running
@@ -885,7 +885,7 @@ set -e
 red_row 17hc "1|no" "$(cat "${OUT_LOCAL}/SEALED" 2>/dev/null | grep -c '^closed:' || true)|$([ -e "${OUT_LOCAL}/RUNNING" ] && echo yes || echo no)" "a signal that comes meanwhile does not cut it: the seal is there and closed, and the marker is gone"
 rm -rf -- "${OUT_DIR}"
 OUT_DIR="${SAVED_OD5}"; RUN_ID="${SAVED_RID5}"; OUT_LOCAL="${SAVED_OUT5}"
-MANIFEST="${SAVED_MAN5}"; IS_IRON="${SAVED_IRON5}"; RUN_STARTED="${SAVED_RUN5}"
+MANIFEST="${SAVED_MAN5}"; ON_HOSTS="${SAVED_HOSTS5}"; RUN_STARTED="${SAVED_RUN5}"
 EMITTED="${SAVED_EMIT5}"; VERDICTS="${SAVED_V5}"; EXPECTED="${SAVED_EXP5}"
 SEAL_WRITTEN_HERE=1; CHECK_FAILED=0
 
@@ -1067,7 +1067,7 @@ echo "RESULT: ${ROWS} rows, ${RED_ROWS} of them red, ${FAILING} failing"
 # its summary.
 WHOLE=1
 if [ "${ROWS}" -eq 0 ]; then
-	echo "p2-iron-test: no row ran, so nothing was checked" >&2
+	echo "p2-parts-test: no row ran, so nothing was checked" >&2
 	exit 1
 fi
 echo "Not covered: this bench starts no machine and cuts none. It checks the"

@@ -254,7 +254,7 @@ func TestVerifyLog_DurableFlagChangesTheQuestion(t *testing.T) {
 // TestVerifyLogCommand_DurableFlag runs the command itself, with the flag and
 // without it, on a copy that was cut right after an acknowledgement. The two
 // answers have to differ, and each one has to name the question it answers. The
-// iron run reads both, and it reads them from the binary.
+// gate of the power cut reads both, and it reads them from the binary.
 func TestVerifyLogCommand_DurableFlag(t *testing.T) {
 	manifestPath := filepath.Join(t.TempDir(), "manifest")
 	if err := os.WriteFile(manifestPath, []byte("put 1 1,0,0\nput 2 0,1,0\n"), 0o600); err != nil {
