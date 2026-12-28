@@ -693,3 +693,95 @@ func TestTCP_RejectsMaterialWhoseCommonNameIsNotTheSelfID(t *testing.T) {
 		t.Fatalf("the error must name both the claimed id and the certificate's, got %q", msg)
 	}
 }
+
+// inbox is a handler that keeps the frames in a channel.
+func inbox() (Handler, <-chan string) {
+	c := make(chan string, 16)
+	return func(_ NodeID, data []byte) { c <- string(data) }, c
+}
+
+// arrives sends one frame, once, and fails the test if it does not get there.
+func arrives(t *testing.T, tr *TCPTransport, to NodeID, in <-chan string, frame string) {
+	t.Helper()
+	if err := tr.Send(to, []byte(frame)); err != nil {
+		t.Fatalf("send: %v", err)
+	}
+	select {
+	case got := <-in:
+		if got != frame {
+			t.Fatalf("got the frame %q, want %q", got, frame)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("the frame %q did not arrive", frame)
+	}
+}
+
+// letsGo waits until the transport has no live link to that peer.
+func letsGo(t *testing.T, tr *TCPTransport, to NodeID) {
+	t.Helper()
+	tr.mu.Lock()
+	ob := tr.outboxes[to]
+	tr.mu.Unlock()
+	for end := time.Now().Add(5 * time.Second); ob.current() != nil; time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("the peer closed the link, and the sender still has it")
+		}
+	}
+}
+
+// TestTCP_ALinkThatThePeerClosesCostsNoFrame has the peer close the link for
+// the two reasons that it has: nothing came on it for a while, and its process
+// ended. A frame that is sent after that, once, has to arrive, also when
+// another process has taken the address by then.
+func TestTCP_ALinkThatThePeerClosesCostsNoFrame(t *testing.T) {
+	ca := mustCA(t)
+	handler, in := inbox()
+	peer, err := NewTCPTransport(2, "127.0.0.1:0", handler, mustMaterial(t, ca, 2))
+	if err != nil {
+		t.Fatalf("peer: %v", err)
+	}
+	defer func() { _ = peer.Close() }()
+	peer.mu.Lock()
+	peer.timeout = 200 * time.Millisecond
+	peer.mu.Unlock()
+
+	tr, err := NewTCPTransport(1, "127.0.0.1:0", func(NodeID, []byte) {}, mustMaterial(t, ca, 1))
+	if err != nil {
+		t.Fatalf("sender: %v", err)
+	}
+	defer func() { _ = tr.Close() }()
+	tr.AddPeer(2, peer.Addr())
+	arrives(t, tr, 2, in, "the first one")
+
+	letsGo(t, tr, 2)
+	arrives(t, tr, 2, in, "after a silence")
+
+	if err := peer.Close(); err != nil {
+		t.Fatalf("close the peer: %v", err)
+	}
+	letsGo(t, tr, 2)
+	handler, in = inbox()
+	next, err := NewTCPTransport(2, peer.Addr(), handler, mustMaterial(t, ca, 2))
+	if err != nil {
+		t.Fatalf("the process after it: %v", err)
+	}
+	defer func() { _ = next.Close() }()
+	arrives(t, tr, 2, in, "to the process after it")
+}
+
+// TestPeerOutbox_TheEndOfAnOldLinkLeavesTheNewOne has the end of a link noticed
+// when another one has taken its place already.
+func TestPeerOutbox_TheEndOfAnOldLinkLeavesTheNewOne(t *testing.T) {
+	link := func() *tls.Conn {
+		c, _ := net.Pipe()
+		return tls.Client(c, &tls.Config{MinVersion: tls.VersionTLS13})
+	}
+	ob, before, now := newPeerOutbox(), link(), link()
+	ob.publish(before)
+	ob.closeConn()
+	ob.publish(now)
+	ob.letGo(before)
+	if ob.current() != now {
+		t.Fatal("the end of a link took away the one that came after it")
+	}
+}

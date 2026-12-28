@@ -24,11 +24,12 @@ import (
 // it does not hold a signed certificate for. There is no plaintext mode.
 //
 // Send never touches a socket. It copies the frame onto a bounded per-peer
-// outbox drained by one writer goroutine that owns every socket operation for
-// that peer, dial, write and close, so the documented Transport contract,
-// "Send queues data for delivery", holds literally here. A failed dial or
-// write costs exactly the frame that provoked it and the next frame redials;
-// retries belong to the protocol above, never to the transport.
+// outbox drained by one writer goroutine, the only one that dials that peer and
+// writes to it, so the documented Transport contract, "Send queues data for
+// delivery", holds literally here. A failed dial or write costs exactly the
+// frame that provoked it and the next frame redials; retries belong to the
+// protocol above, never to the transport. A link that the peer closes costs
+// none, because watch lets go of it when that happens.
 //
 // Nothing of that comes back to the caller, so a peer that cannot be reached
 // and one that has nothing to say look the same to it. WatchLinks tells them
@@ -70,15 +71,15 @@ type TCPTransport struct {
 }
 
 // peerOutbox is one peer's outbound lane: a bounded frame queue drained by a
-// single writer goroutine that owns every socket operation toward that peer.
-// Send only enqueues, so no caller ever waits on another node's socket, and the
-// single writer keeps the frames toward a peer in order. ctx is the writer's
-// stop signal: Close cancels it, which aborts an in-flight dial immediately and
+// single writer goroutine, which dials that peer and writes to it. Send only
+// enqueues, so no caller ever waits on another node's socket, and the single
+// writer keeps the frames toward a peer in order. ctx is the writer's stop
+// signal: Close cancels it, which aborts an in-flight dial immediately and
 // tells the drain loop to exit. conn is the live connection, published under
 // its own mutex so Close can sever it from outside and unblock a writer parked
-// inside a kernel write. told and away are for Links: the reasons that Down was
-// given since the peer was last reached, and when the first of them came. Only
-// the writer uses them.
+// inside a kernel write, and so watch can take it away when it ends. told and
+// away are for Links: the reasons that Down was given since the peer was last
+// reached, and when the first of them came. Only the writer uses them.
 type peerOutbox struct {
 	ch     chan []byte
 	ctx    context.Context
@@ -145,6 +146,17 @@ func (ob *peerOutbox) closeConn() {
 	if c != nil {
 		_ = c.NetConn().Close()
 	}
+}
+
+// letGo closes a connection that has ended, and forgets it if it is still the
+// live one.
+func (ob *peerOutbox) letGo(c *tls.Conn) {
+	ob.mu.Lock()
+	if ob.conn == c {
+		ob.conn = nil
+	}
+	ob.mu.Unlock()
+	_ = c.NetConn().Close()
 }
 
 // TLSMaterial is the certificate material a transport authenticates with. Cert
@@ -317,11 +329,11 @@ func (t *TCPTransport) Send(to NodeID, data []byte) error {
 	return nil
 }
 
-// runWriter is one peer's writer goroutine, the only place this transport
-// touches that peer's socket: it drains the outbox in FIFO order, dialing on
-// demand, so frames toward one peer never interleave and never ride a
-// caller's goroutine. It exits when Close cancels the outbox context; the
-// deferred closeConn releases whatever connection is live at that moment.
+// runWriter is one peer's writer goroutine, the only one that dials that peer
+// and writes to it: it drains the outbox in FIFO order, dialing on demand, so
+// frames toward one peer never interleave and never ride a caller's goroutine.
+// It exits when Close cancels the outbox context; the deferred closeConn
+// releases whatever connection is live at that moment.
 func (t *TCPTransport) runWriter(to NodeID, ob *peerOutbox) {
 	defer t.wg.Done()
 	defer ob.closeConn()
@@ -349,6 +361,8 @@ func (t *TCPTransport) writeFrame(to NodeID, ob *peerOutbox, frame []byte) {
 			return // the frame is lost; the next frame redials
 		}
 		ob.publish(c)
+		t.wg.Add(1)
+		go t.watch(ob, c)
 		select {
 		case <-ob.ctx.Done():
 			// Close ran during the dial, and its sweep may have run before the
@@ -359,14 +373,31 @@ func (t *TCPTransport) writeFrame(to NodeID, ob *peerOutbox, frame []byte) {
 		}
 		conn = c
 	}
-	// SetDeadline, not SetWriteDeadline: over TLS a logical write may also read
-	// control records, so both directions are bounded.
-	_ = conn.SetDeadline(time.Now().Add(t.socketTimeout()))
+	// Only the write has a limit, because watch reads for as long as the link
+	// lives. A write does not read: the handshake ended inside the dial, and
+	// TLS 1.3 has no other.
+	_ = conn.SetWriteDeadline(time.Now().Add(t.socketTimeout()))
 	if _, err := persist.WriteBlock(conn, persist.BlockClusterMessage, frame); err != nil {
 		// The frame is lost and the link is dead: sever it so the next frame
 		// dials fresh.
 		ob.closeConn()
 	}
+}
+
+// watch waits for the end of a link and then lets go of it. This side only
+// writes to the link, and a write does not find out in time: on a connection
+// that the peer has closed it succeeds, and the frame is lost. So a process that
+// takes the place of another one at the same address would miss the first frame
+// of every node that had a link to that one. For a client, that is the answer it
+// waits for.
+//
+// The peer sends no frame here, so Read returns only when the link ends. What
+// TLS sends by itself, such as the tickets of a session, does not make it
+// return.
+func (t *TCPTransport) watch(ob *peerOutbox, c *tls.Conn) {
+	defer t.wg.Done()
+	_, _ = c.Read(make([]byte, 1))
+	ob.letGo(c)
 }
 
 // dialPeer establishes one outbound mutual TLS link on the writer's

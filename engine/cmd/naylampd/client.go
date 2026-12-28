@@ -162,10 +162,8 @@ func runClient(args []string) {
 	// Emit, poll for a result, and re-emit on a rotated view every
 	// reemitInterval until the deadline. The transport is at-most-once and
 	// nothing ticks the router here, so a lost response would hang
-	// forever. One can be lost, for example, on a stale link the leader
-	// kept toward a previous client process at this same identity. All
-	// three operations can be repeated: an upsert of the same id and
-	// vector, a delete, and a read-only search.
+	// forever. All three operations can be repeated: an upsert of the same
+	// id and vector, a delete, and a read-only search.
 	//
 	// started is the reference for -timing. It is taken before the first
 	// view is built, so the reported elapsed covers all that a caller waits
