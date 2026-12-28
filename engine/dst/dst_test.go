@@ -37,11 +37,12 @@ func TestDST_ManySeeds(t *testing.T) {
 		cfg := Config{
 			Seed:       seed,
 			Steps:      steps,
+			Mix:        Mix{Upserts: 2, Deletes: 1}, // so the set tends to grow
 			Dim:        dim,
 			MaxID:      maxID,
 			CheckEvery: checkN,
 		}
-		if err := Run(cfg); err != nil {
+		if _, err := Run(cfg); err != nil {
 			t.Fatalf("seed %d failed: %v", seed, err)
 		}
 	}
@@ -49,19 +50,50 @@ func TestDST_ManySeeds(t *testing.T) {
 		numSeeds, steps, numSeeds*steps)
 }
 
-// TestDST_Reproducible confirms determinism: the same seed produces the same
-// outcome twice. This is the property that makes DST failures debuggable.
-func TestDST_Reproducible(t *testing.T) {
-	cfg := Config{Seed: 12345, Steps: 1000, Dim: 16, MaxID: 50, CheckEvery: 100}
-
-	err1 := Run(cfg)
-	err2 := Run(cfg)
-
-	// Both runs must reach the same conclusion (both nil, or both the same error).
-	if (err1 == nil) != (err2 == nil) {
-		t.Fatalf("non-deterministic: run1=%v, run2=%v", err1, err2)
+// TestDST_QueriesAnswerExactly puts queries for random points among the writes,
+// and each answer has to be the exact one. The collection grows to two thirds
+// of the ids with the first mix, stays near a half with the second, and near a
+// third with the last, where the graph has the most to repair for each vector
+// it holds.
+func TestDST_QueriesAnswerExactly(t *testing.T) {
+	seeds := uint64(100)
+	if testing.Short() {
+		seeds = 10
 	}
-	if err1 != nil && err2 != nil && err1.Error() != err2.Error() {
-		t.Fatalf("non-deterministic errors: run1=%q, run2=%q", err1.Error(), err2.Error())
+	for _, mix := range []Mix{
+		{Upserts: 2, Deletes: 1, Queries: 1},
+		{Upserts: 1, Deletes: 1, Queries: 1},
+		{Upserts: 1, Deletes: 2, Queries: 1},
+	} {
+		var asked int
+		for seed := uint64(1); seed <= seeds; seed++ {
+			out, err := Run(Config{Seed: seed, Steps: 2000, Mix: mix, Dim: 16, MaxID: 100, MaxK: 12, CheckEvery: 500})
+			if err != nil {
+				t.Fatalf("mix %+v, seed %d: %v", mix, seed, err)
+			}
+			asked += out.Queries
+		}
+		t.Logf("mix %+v: %d queries over %d seeds, every answer exact", mix, asked, seeds)
+	}
+}
+
+// TestDST_Reproducible runs one seed twice, and the engine has to answer the same
+// to every query, bit by bit, or a failure could not be made again. Another seed
+// has to give other answers, or the comparison would say nothing.
+func TestDST_Reproducible(t *testing.T) {
+	run := func(seed uint64) Outcome {
+		t.Helper()
+		out, err := Run(Config{Seed: seed, Steps: 1000, Mix: Mix{Upserts: 2, Deletes: 1, Queries: 1}, Dim: 16, MaxID: 50, MaxK: 10, CheckEvery: 100})
+		if err != nil {
+			t.Fatalf("seed %d failed: %v", seed, err)
+		}
+		return out
+	}
+	first := run(12345)
+	if again := run(12345); again != first {
+		t.Errorf("the same seed gave two outcomes:\n%+v\n%+v", first, again)
+	}
+	if other := run(12346); other.Answers == first.Answers {
+		t.Errorf("two seeds gave the same answers, %x", first.Answers)
 	}
 }

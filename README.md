@@ -61,9 +61,11 @@ from the Raft paper (election safety, log matching, leader completeness and
 state machine safety) on groups of three and five. The single-engine sweep,
 `TestDST_ManySeeds`, drives one collection in memory and checks the ids in the
 store, the ids in the index and the reachability of every vector through the
-graph against an oracle (`engine/dst/invariants.go`). In the power-loss test, a write
-the group acknowledged is still there after the cut; the same scenario with
-fsync turned into a no-op brings the write back on none of the three replicas.
+graph against an oracle (`engine/dst/invariants.go`).
+`TestDST_QueriesAnswerExactly` puts queries for random points among the writes,
+and each answer has to be the exact one. In the power-loss test, a write the
+group acknowledged is still there after the cut; the same scenario with fsync
+turned into a no-op brings the write back on none of the three replicas.
 
 ## Build and run
 
