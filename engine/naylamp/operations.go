@@ -17,10 +17,11 @@ import (
 // this call returns the error.
 //
 // The dimension check is outside the lock, because dim is fixed at construction
-// and a vector of the wrong width should not delay the other callers.
+// and a vector of the wrong width should not delay the other callers. It and the
+// store refuse a vector with ErrInvalidArgument, and then nothing has changed.
 func (c *Collection) Upsert(id uint64, data []float32) error {
 	if len(data) != c.dim {
-		return fmt.Errorf("naylamp: vector has dim %d, collection requires %d", len(data), c.dim)
+		return fmt.Errorf("%w: vector has dim %d, collection requires %d", ErrInvalidArgument, len(data), c.dim)
 	}
 
 	c.mu.Lock()
@@ -28,14 +29,14 @@ func (c *Collection) Upsert(id uint64, data []float32) error {
 
 	v := vector.Vector{ID: id, Data: data}
 	if err := c.store.Insert(v); err != nil {
-		return err
+		return fmt.Errorf("%w: %w", ErrInvalidArgument, err)
 	}
 	return c.index.Insert(id)
 }
 
 // Query returns the k nearest neighbors to the given vector, sorted
-// nearest-first. It validates the query dimensionality and delegates the search
-// to the HNSW index.
+// nearest-first. It validates the query, which it refuses with
+// ErrInvalidArgument, and delegates the search to the HNSW index.
 //
 // The search runs under the collection's read lock, so queries proceed
 // concurrently with each other and stay atomic against writers: a running
@@ -44,13 +45,13 @@ func (c *Collection) Upsert(id uint64, data []float32) error {
 // of that atomicity is declared in doc.go.
 func (c *Collection) Query(data []float32, k int) ([]vector.Neighbor, error) {
 	if len(data) != c.dim {
-		return nil, fmt.Errorf("naylamp: query has dim %d, collection requires %d", len(data), c.dim)
+		return nil, fmt.Errorf("%w: query has dim %d, collection requires %d", ErrInvalidArgument, len(data), c.dim)
 	}
 	if err := (vector.Vector{Data: data}).Validate(); err != nil {
-		return nil, fmt.Errorf("naylamp: query: %w", err)
+		return nil, fmt.Errorf("%w: query: %w", ErrInvalidArgument, err)
 	}
 	if k <= 0 {
-		return nil, fmt.Errorf("naylamp: k must be positive, got %d", k)
+		return nil, fmt.Errorf("%w: k must be positive, got %d", ErrInvalidArgument, k)
 	}
 	c.mu.RLock()
 	defer c.mu.RUnlock()

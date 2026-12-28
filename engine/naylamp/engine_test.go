@@ -66,19 +66,33 @@ func TestEngine_Errors(t *testing.T) {
 	e := New()
 	col, _ := e.CreateCollection("docs", 3, vector.CosineDistance, 1)
 
-	// Wrong dimensionality on upsert.
-	if err := col.Upsert(1, []float32{1, 2}); err == nil {
-		t.Error("Upsert with wrong dim should fail, got nil")
+	// What a caller got wrong says so by its type, and changes nothing.
+	nan := []float32{1, 2, float32(math.NaN())}
+	_, wide := col.Query([]float32{1, 2}, 1)
+	_, notANumber := col.Query(nan, 1)
+	_, none := col.Query([]float32{1, 2, 3}, 0)
+	_, noDim := e.CreateCollection("bad", 0, vector.CosineDistance, 1)
+	for _, c := range []struct {
+		what string
+		err  error
+		is   []error
+	}{
+		{"Upsert with another dimension", col.Upsert(1, []float32{1, 2}), []error{ErrInvalidArgument}},
+		{"Upsert with a NaN", col.Upsert(1, nan), []error{ErrInvalidArgument, vector.ErrNonFinite}},
+		{"Query with another dimension", wide, []error{ErrInvalidArgument}},
+		{"Query with a NaN", notANumber, []error{ErrInvalidArgument, vector.ErrNonFinite}},
+		{"Query with k at 0", none, []error{ErrInvalidArgument}},
+		{"CreateCollection with dim at 0", noDim, []error{ErrInvalidArgument}},
+		{"Delete of an id that is not there", col.Delete(7), []error{vector.ErrNotFound}},
+	} {
+		for _, want := range c.is {
+			if !errors.Is(c.err, want) {
+				t.Errorf("%s: got %v, want %v", c.what, c.err, want)
+			}
+		}
 	}
-
-	// Wrong dimensionality on query.
-	if _, err := col.Query([]float32{1, 2}, 1); err == nil {
-		t.Error("Query with wrong dim should fail, got nil")
-	}
-
-	// A component that is not a number.
-	if _, err := col.Query([]float32{1, 2, float32(math.NaN())}, 1); !errors.Is(err, vector.ErrNonFinite) {
-		t.Errorf("Query with a NaN: got %v, want ErrNonFinite", err)
+	if col.Len() != 0 || len(col.IndexIDs()) != 0 {
+		t.Errorf("a vector that was refused is in the collection: %d in the store, %v in the index", col.Len(), col.IndexIDs())
 	}
 
 	// Duplicate collection name.
@@ -89,11 +103,6 @@ func TestEngine_Errors(t *testing.T) {
 	// Unknown collection lookup.
 	if _, err := e.Collection("ghost"); !errors.Is(err, ErrCollectionNotFound) {
 		t.Errorf("unknown lookup: got %v, want ErrCollectionNotFound", err)
-	}
-
-	// Invalid dim at creation.
-	if _, err := e.CreateCollection("bad", 0, vector.CosineDistance, 1); err == nil {
-		t.Error("CreateCollection with dim 0 should fail, got nil")
 	}
 }
 

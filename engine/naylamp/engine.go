@@ -108,7 +108,7 @@ var (
 // is measured; seed makes index construction reproducible.
 func (e *Engine) CreateCollection(name string, dim int, metric vector.MetricFunc, seed uint64) (*Collection, error) {
 	if dim <= 0 {
-		return nil, fmt.Errorf("naylamp: dim must be positive, got %d", dim)
+		return nil, fmt.Errorf("%w: dim must be positive, got %d", ErrInvalidArgument, dim)
 	}
 
 	e.mu.Lock()

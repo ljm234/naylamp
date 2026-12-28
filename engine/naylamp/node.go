@@ -41,10 +41,11 @@ var ErrMalformedImage = errors.New("naylamp: malformed state machine image")
 // stops: distances between vectors of different lengths mean nothing.
 var ErrWrongDimension = errors.New("naylamp: wrong dimension")
 
-// ErrInvalidArgument reports input rejected before any proposal: the state
-// machine was never touched and nothing entered the log. Callers fix their
-// input and retry. A host treats this like the control errors, never as
-// node failure, because a caller mistake must not poison a healthy replica.
+// ErrInvalidArgument reports input that was rejected before it changed
+// anything: a collection is as it was, and in a node nothing was proposed, so
+// nothing entered the log. Callers fix their input and retry. A host treats this
+// like the control errors, never as node failure, because a caller mistake must
+// not poison a healthy replica.
 var ErrInvalidArgument = errors.New("naylamp: invalid argument")
 
 // NodeOptions tunes a node. CompactEvery bounds how far the applied index may
