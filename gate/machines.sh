@@ -113,6 +113,11 @@ make_system() {
 	# Nothing in the machine should wake up by itself and use the disk.
 	systemctl --quiet --root="${root}" mask apt-daily.timer apt-daily-upgrade.timer dpkg-db-backup.timer e2scrub_all.timer fstrim.timer motd-news.timer \
 		systemd-tmpfiles-clean.timer systemd-networkd-wait-online.service
+	# There is no server of names, and sudo looks for the one of its own machine.
+	{
+		printf '127.0.0.1 localhost\n::1 localhost\n'
+		for i in 1 2 3; do echo "${PRIVATE}.1${i} naylamp-${i}"; done
+	} > "${root}/etc/hosts"
 	: > "${root}/etc/machine-id"
 	# The gates print it with what each host is.
 	echo 'LOCATION="the same computer as the other two"' > "${root}/etc/machine-info"
