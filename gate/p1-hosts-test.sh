@@ -125,6 +125,7 @@ row_all() {
 	s="$(seal)"
 	row all "0|yes|19|19|1|0|no" "${rc}|$(says "${L}" 'gate: all checks passed')|$(sed -n 's/^expected: *//p' "${s}" | wc -w | tr -d ' ')|$(sed -n 's/^verdicts: *//p' "${s}" | tr ' ' '\n' | sed -n 's/=pass$//p' | sort -u | grep -c .)|$(grep -c '^closed: ' "${s}")|$(left)|$([ -e "${s%/SEALED}/RUNNING" ] && echo yes || echo no)" \
 		"every check passes, the seal has each verdict and is closed, and nothing is left on the hosts" "${L}"
+	row says-hosts 6 "$(grep -cE '^host [123]:      .*(processors|mounted with)' "${s}")" "the seal says what each host is and what disk it has" "${s}"
 }
 
 row_recall-holds() {

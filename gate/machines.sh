@@ -114,6 +114,8 @@ make_system() {
 	systemctl --quiet --root="${root}" mask apt-daily.timer apt-daily-upgrade.timer dpkg-db-backup.timer e2scrub_all.timer fstrim.timer motd-news.timer \
 		systemd-tmpfiles-clean.timer systemd-networkd-wait-online.service
 	: > "${root}/etc/machine-id"
+	# The gates print it with what each host is.
+	echo 'LOCATION="the same computer as the other two"' > "${root}/etc/machine-info"
 	# What the machines are made of, for the record of a run.
 	chroot "${root}" dpkg-query -W -f '${Package} ${Version} ${Architecture}\n' > "${BASE}/packages.txt"
 }

@@ -232,16 +232,13 @@ banner_iron() {
 NAYLAMP PHASE 2 GATE, IRON. run id ${RUN_NAME}
 THIS IS GATE EVIDENCE. The artifact of this run is sealed when it ends.
 
-WHAT IT TESTS: that an acknowledged write survives a power cut. Three real
-machines over ssh, naylampd built for linux/${HOSTS_ARCH}, a real election, a real file
-system and a real kernel. The cut is echo b > /proc/sysrq-trigger, which reboots
-each host without syncing, so what was only in its page cache is lost.
+WHAT IT TESTS: that an acknowledged write survives a power cut. Three hosts over
+ssh, naylampd built for linux/${HOSTS_ARCH}, a real election, a real file system and
+a real kernel. The cut is echo b > /proc/sysrq-trigger, which reboots each host
+without syncing, so what was only in its page cache is lost.
 
-WHAT IT DOES NOT TEST: a cut that also takes the cache of the disks. The OS disks
-of the three hosts are set to caching: ReadWrite, and what they were given stays
-in the machine under them while they reboot. This cut was tried by itself on one
-of the hosts. Its file system needed recovery when it came back, which a normal
-start does not cause, and the files that had been synced were there.
+WHAT IT DOES NOT TEST
+$(say_limits)
 
 WHAT IT CUTS: the Raft log of naylampd (engine/raft/storage.go). The single-node
 engine of engine/persist has a log of its own, and gate/persist.sh cuts that one.
@@ -2221,6 +2218,7 @@ main() {
 	SUBCOMMAND="${sub}"
 	STARTED_AT="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
 	RUN_STARTED=1
+	[ "${IS_IRON}" -eq 0 ] || say_run "p2.sh ${sub}"
 	case "${sub}" in
 		all)
 			# A run on the hosts has verdicts that a rehearsal cannot give: the

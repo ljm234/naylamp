@@ -359,7 +359,9 @@ trap leave EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 RUN_STARTED=1
-say_run persist.sh
+say_run "persist.sh ${1:-all}"
+echo "gate: what this run does not test:"
+say_limits | sed 's/^/    /'
 pre
 case "${1:-all}" in all|tests) tests ;; esac
 case "${1:-all}" in all|green) green ;; esac

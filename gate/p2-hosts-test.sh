@@ -108,6 +108,8 @@ row_session() {
 	done
 	row session "0|0|yes||0" "${r1}|${r2}|$(says "${L}-all" 'gate: all IRON checks passed')|${repeated}|${leftovers}" \
 		"after p2-preflight.sh hot, p2.sh all passes every check, its seal has each verdict once, and it leaves nothing on the hosts and no mark of a live run" "${L}-all"
+	row says-hosts "6|yes" "$(grep -cE '^host [123]:      .*(processors|mounted with)' "${seal}")|$(says "${L}-all" 'A cut that also takes the cache of the disks.')" \
+		"the seal says what each host is and what disk it has, and the output says what the cut does not show" "${seal}"
 }
 
 row_again() {

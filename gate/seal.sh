@@ -21,7 +21,8 @@
 #
 # The gate loads verdicts.sh first. It sets GATE to its name, RUN_ID, OUT_DIR, and
 # OUT_LOCAL, which is the folder; and then, as it learns them, SUBCOMMAND,
-# STARTED_AT, PROV_HEAD and PROV_DIRTY, for the seal. It defines seal_facts, which
+# STARTED_AT, PROV_HEAD and PROV_DIRTY, for the seal. HOSTS_ARE comes from say_run
+# of common.sh, and says what each host is. The gate defines seal_facts, which
 # prints the lines that only its seal has.
 
 SEAL_WRITTEN_HERE=0   # 1 when this run wrote the seal
@@ -94,6 +95,7 @@ seal_artifact() {
 		echo "HEAD:        ${PROV_HEAD:-not recorded}"
 		echo "uncommitted: ${PROV_DIRTY:-not recorded}"
 		echo "hosts:       ${NAYLAMP_GATE_HOSTS:-not recorded}"
+		printf '%s' "${HOSTS_ARE:-}"
 		seal_facts
 		echo "console:     ${NAYLAMP_GATE_CONSOLE:-not named}"
 		echo "expected:    ${EXPECTED:-not recorded}"

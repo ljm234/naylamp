@@ -174,25 +174,74 @@ alive_on() {
 	ask_on "$1" 'pid=$(cat naylamp/naylampd.pid 2>/dev/null); [ -n "${pid}" ] && kill -0 "${pid}"'
 }
 
+# What say_run asks a host, which answers with four lines: its boot id, its system,
+# its disk, and what runs there. A host that lacks one of the commands says that
+# the answer is unknown.
+#
+# The sum of the packages names the version of a system better than its number,
+# which stays the same for months. It is the sha256 of the list that dpkg-query
+# prints with that format.
+read -r -d '' ASK_WHAT_IT_IS <<'ASK' || true
+cat /proc/sys/kernel/random/boot_id 2>/dev/null || echo unknown
+
+system="$(. /etc/os-release 2>/dev/null && echo "${PRETTY_NAME}")"
+packages="$(dpkg-query -W -f '${Package} ${Version} ${Architecture}\n' 2>/dev/null)"
+[ -z "${packages}" ] || system="${system} with $(printf '%s\n' "${packages}" | grep -c .) packages (sha256 $(printf '%s\n' "${packages}" | sha256sum | cut -c1-16))"
+box="$(systemd-detect-virt --container 2>/dev/null)"
+vm="$(systemd-detect-virt --vm 2>/dev/null)"
+case "${box:-unknown}/${vm}" in
+	unknown/*) kind="a machine of unknown kind" ;;
+	none/none) kind="a machine that is not virtual" ;;
+	none/*) kind="a virtual machine (${vm})" ;;
+	*) kind="a container (${box})" ;;
+esac
+where="$(. /etc/machine-info 2>/dev/null && echo "${LOCATION}")"
+memory="$(awk '/^MemTotal/ { print int($2 / 1024) }' /proc/meminfo 2>/dev/null)"
+echo "${system:-unknown system}, $(uname -srm), ${kind}${where:+ in ${where}}, $(getconf _NPROCESSORS_ONLN) processors, ${memory:-unknown} MB of memory"
+
+set -- $(df -PT . 2>/dev/null | awk 'NR == 2')
+number="$(awk -v at="${7:-}" '$5 == at { n = $3 } END { print n }' /proc/self/mountinfo 2>/dev/null)"
+device="$(readlink -f "/sys/dev/block/${number:-none}" 2>/dev/null)"
+[ -d "${device}" ] || device="$(readlink -f "/sys/class/block/${1##*/}" 2>/dev/null)"
+[ ! -e "${device}/partition" ] || device="${device%/*}"
+cache="$(cat "${device}/queue/write_cache" 2>/dev/null)"
+options="$(awk -v at="${7:-}" '$2 == at { o = $4 } END { print o }' /proc/mounts 2>/dev/null)"
+echo "its home is ${2:-unknown} on ${1:-an unknown device}, whose cache is ${cache:-unknown}, mounted with ${options:-unknown options}"
+
+if [ -x naylamp/bin/naylampd ]; then
+	runs="$(./naylamp/bin/naylampd version 2>/dev/null || echo "its naylampd does not say its commit")"
+else
+	runs="with no naylampd yet"
+fi
+echo "up $(cut -d. -f1 /proc/uptime 2>/dev/null) s, ${runs}"
+ASK
+
 # say_run <gate> [no-hosts]: prints what the record of a run has to name: the
-# gate, the time, the commit of these scripts, and for each host its system, how
-# long it has been up, its boot id and what the naylampd that is there was built
-# from. It decides nothing, and what cannot be read is said to be unknown. With
-# no-hosts it asks them nothing.
+# gate, the time, the commit of these scripts, and what each host is and runs. It
+# decides nothing, and what cannot be read is said to be unknown. With no-hosts it
+# asks them nothing. HOSTS_ARE keeps what the seal says of them.
 #
 # Two hosts with one boot id are one machine. The run says so, because then
 # nothing that went between them crossed a network.
+HOSTS_ARE=""
 say_run() {
-	local n out boot boots=" " one=""
+	local n out boot boots=" " one="" line
 	echo "gate: $1 begins at $(date -u '+%Y-%m-%d %H:%M:%S') UTC"
 	echo "gate: the scripts are of commit $(tree_commit)"
+	HOSTS_ARE=""
 	[ "${2:-}" != no-hosts ] || return 0
 	for n in "${NODE_IDS[@]}"; do
-		# shellcheck disable=SC2016
-		out="$(read_on "$n" 0 'cat /proc/sys/kernel/random/boot_id 2>/dev/null || echo unknown; echo "$(uname -srm), up $(cut -d. -f1 /proc/uptime 2>/dev/null) s"; ./naylamp/bin/naylampd version 2>/dev/null || echo "its naylampd does not say its commit"')" \
-			|| { echo "gate: host ${n}: unknown, it could not be read"; continue; }
-		boot="$(printf '%s\n' "${out}" | sed -n 1p)"
-		echo "gate: host ${n}: $(printf '%s\n' "${out}" | sed -n 2p), boot ${boot}, $(printf '%s\n' "${out}" | sed -n 3p)"
+		if ! out="$(read_on "$n" 0 "${ASK_WHAT_IT_IS}")"; then
+			echo "gate: host ${n}: unknown, it could not be read"
+			HOSTS_ARE="${HOSTS_ARE}host ${n}:      unknown, it could not be read"$'\n'
+			continue
+		fi
+		boot="$(sed -n 1p <<< "${out}")"
+		for line in 2 3; do
+			echo "gate: host ${n}: $(sed -n "${line}p" <<< "${out}")"
+			HOSTS_ARE="${HOSTS_ARE}host ${n}:      $(sed -n "${line}p" <<< "${out}")"$'\n'
+		done
+		echo "gate: host ${n}: boot ${boot}, $(sed -n 4p <<< "${out}")"
 		case "${boots}" in *" ${boot} "*) [ "${boot}" = unknown ] || one=1 ;; esac
 		boots="${boots}${boot} "
 	done

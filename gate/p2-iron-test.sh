@@ -645,7 +645,7 @@ BANNER_REHEARSAL="$(banner_rehearsal 2>/dev/null)"
 row 17ba "0|0|0|1" "$(printf '%s' "${BANNER_IRON}" | grep -c 'NOT gate evidence')|$(printf '%s' "${BANNER_IRON}" | grep -c '127\.0\.0\.1')|$(printf '%s' "${BANNER_IRON}" | grep -c 'kill -9')|$(printf '%s' "${BANNER_IRON}" | grep -c 'THIS IS GATE EVIDENCE')" "the text for the hosts says that the run is evidence, and names neither loopback nor kill -9"
 red_row 17bb "1|1|1|0" "$(printf '%s' "${BANNER_REHEARSAL}" | grep -c 'NOT gate evidence')|$(printf '%s' "${BANNER_REHEARSAL}" | grep -c '127\.0\.0\.1')|$(printf '%s' "${BANNER_REHEARSAL}" | grep -c 'kill -9')|$(printf '%s' "${BANNER_REHEARSAL}" | grep -c 'THIS IS GATE EVIDENCE')" "the one for the rehearsal says that it is not, and names both"
 # Whether the text is there, and not how many times.
-row 17bc "yes|yes" "$([[ ${BANNER_IRON} == *'sysrq-trigger'* ]] && echo yes || echo no)|$([[ ${BANNER_IRON} == *'caching: ReadWrite'* ]] && echo yes || echo no)" "the text for the hosts names sysrq-trigger and the cache of the disks"
+row 17bc "yes|yes" "$([[ ${BANNER_IRON} == *'sysrq-trigger'* ]] && echo yes || echo no)|$([[ ${BANNER_IRON} == *'the cache of the disks'* ]] && echo yes || echo no)" "the text for the hosts names sysrq-trigger and the cache of the disks"
 
 # The verdicts that only a run on the hosts gives are the ones of its list that
 # the list of the rehearsal does not have. The text of the rehearsal has to name

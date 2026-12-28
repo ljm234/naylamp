@@ -45,6 +45,8 @@ row_whole() {
 	row sealed "9|yes|no|hold" \
 		"$(sed -n 's/^verdicts: *//p' "${folder}/SEALED" | tr ' ' '\n' | grep -c '=pass$')|$(grep -q '^closed:' "${folder}/SEALED" && echo yes || echo no)|$([ -e "${folder}/RUNNING" ] && echo yes || echo no)|$(cd "${folder}" && grep -E '^[0-9a-f]{64}  ' SEALED | shasum -a 256 -c >/dev/null 2>&1 && echo hold)" \
 		"what the hosts said is sealed, with each verdict once and the sum of every file" "${folder}/SEALED"
+	row says-hosts "6|yes" "$(grep -cE '^host [123]:      .*(processors|mounted with)' "${folder}/SEALED")|$(says "${L}-whole" '    A cut that also takes the cache of the disks.')" \
+		"the seal says what each host is and what disk it has, and the output says what the cut does not show" "${folder}/SEALED"
 }
 
 # mistake <file> <text> <new text>: as change, in a commit of its own, because the

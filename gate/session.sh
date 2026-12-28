@@ -88,9 +88,6 @@ run_gate() {
 }
 
 say_run session.sh
-for n in "${NODE_IDS[@]}"; do
-	echo "session: host ${n} has $(read_on "$n" "0" 'echo "$(nproc) processors and $(awk "/^MemTotal/ { print int(\$2 / 1024) }" /proc/meminfo) MB of memory"' || echo 'not answered')"
-done
 
 for gate in ${WANTED}; do
 	case "${gate}" in

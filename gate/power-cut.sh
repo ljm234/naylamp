@@ -8,6 +8,18 @@
 # cut in T_CUT.
 # shellcheck disable=SC2034
 
+# say_limits: what a run with this cut does not show. It goes to the output of the
+# run, for whoever reads there what the run found.
+say_limits() {
+	cat <<'LIMITS'
+A cut that also takes the cache of the disks. A restart empties the memory of a
+host, and what its kernel had given to the disk is there afterwards, synced or
+not. The lines that begin with "gate: host" say what cache each disk has, and
+where the hosts are: when they are in one computer, nothing here says how a
+network between two places behaves.
+LIMITS
+}
+
 # ---- times ----
 
 now() { /usr/bin/python3 -c 'import time; print("%.3f" % time.time())'; }

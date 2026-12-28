@@ -1326,6 +1326,8 @@ write_running
 
 if [ "${cmd}" != pre ]; then
 	require_hosts_reachable
+	# A rehearsal has no hosts.
+	[ "${NAYLAMP_P1_LOCAL:-}" = 1 ] || say_run "p1.sh ${cmd}"
 fi
 
 case "${cmd}" in
