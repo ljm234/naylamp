@@ -30,6 +30,8 @@ func L2Distance(a, b []float32) float32 {
 // It measures direction, not magnitude, which is why it is the default for
 // comparing text embeddings. If either vector has zero magnitude the result
 // is 1, the distance between orthogonal vectors, avoiding a division by zero.
+// Rounding can take the similarity of a vector with itself a little over 1, so
+// the result is kept from 0 to 2.
 func CosineDistance(a, b []float32) float32 {
 	var dot, normA, normB float64
 	for i := range a {
@@ -42,5 +44,5 @@ func CosineDistance(a, b []float32) float32 {
 		return 1
 	}
 	similarity := dot / (math.Sqrt(normA) * math.Sqrt(normB))
-	return float32(1 - similarity)
+	return float32(min(max(1-similarity, 0), 2))
 }

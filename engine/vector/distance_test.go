@@ -2,6 +2,7 @@ package vector
 
 import (
 	"math"
+	"math/rand/v2"
 	"testing"
 )
 
@@ -50,5 +51,48 @@ func TestCosineDistance(t *testing.T) {
 	zero := []float32{0, 0}
 	if got := CosineDistance(zero, y); !floatEqual(got, 1) {
 		t.Errorf("CosineDistance(zero) = %v, want 1", got)
+	}
+}
+
+// TestDistances_OverRandomVectors checks what the distances have to be for any two
+// vectors: the same in both directions, never below zero, and zero from a vector
+// to itself.
+func TestDistances_OverRandomVectors(t *testing.T) {
+	rng := rand.New(rand.NewPCG(1, 0)) //nolint:gosec // a fixed seed gives the same vectors in every run
+	random := func(dim int) []float32 {
+		v := make([]float32, dim)
+		for i := range v {
+			v[i] = float32(rng.NormFloat64())
+		}
+		return v
+	}
+	for _, m := range []struct {
+		name     string
+		distance MetricFunc
+		most     float32
+	}{
+		{"L2", L2Distance, math.MaxFloat32},
+		{"cosine", CosineDistance, 2},
+	} {
+		for _, dim := range []int{1, 2, 16, 128, 768} {
+			for i := range 200 {
+				a, b := random(dim), random(dim)
+				if i%2 == 1 { // the two that are farthest apart by their direction
+					for j := range b {
+						b[j] = -a[j]
+					}
+				}
+				there, back, self := m.distance(a, b), m.distance(b, a), m.distance(a, a)
+				if there != back {
+					t.Fatalf("%s, dim %d: %v in one direction and %v in the other", m.name, dim, there, back)
+				}
+				if there < 0 || there > m.most {
+					t.Fatalf("%s, dim %d: the distance is %v, want one from 0 to %v", m.name, dim, there, m.most)
+				}
+				if self < 0 || !floatEqual(self, 0) {
+					t.Fatalf("%s, dim %d: from a vector to itself it is %v, want 0", m.name, dim, self)
+				}
+			}
+		}
 	}
 }

@@ -177,3 +177,24 @@ func TestHNSW_TheNeighborsComeInOrder(t *testing.T) {
 		}
 	}
 }
+
+// TestCosineDistanceWithNorms compares the distance that the index takes from the
+// norms it keeps with the one of vector.CosineDistance, from each random vector to
+// another one, to itself and to its opposite. The norms are kept in 32 bits, so the
+// two differ a little, and neither may leave the range from 0 to 2.
+func TestCosineDistanceWithNorms(t *testing.T) {
+	vecs := makeRandomVectors(500, 64, 1)
+	for i := range vecs {
+		a := vecs[i].Data
+		opposite := make([]float32, len(a))
+		for j := range a {
+			opposite[j] = -a[j]
+		}
+		for _, b := range [][]float32{vecs[(i+1)%len(vecs)].Data, a, opposite} {
+			got, want := cosineDistanceWithNorms(a, b, computeNorm(a), computeNorm(b)), vector.CosineDistance(a, b)
+			if math.Abs(float64(got-want)) > 1e-6 || got < 0 || got > 2 {
+				t.Fatalf("vector %d: the distance is %v, and vector.CosineDistance gives %v", i, got, want)
+			}
+		}
+	}
+}
