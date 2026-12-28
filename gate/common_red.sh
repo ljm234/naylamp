@@ -82,8 +82,9 @@ export PATH="${RED}/bin:${PATH}"
 #
 # It maps user@host to a node and runs the command with bash inside the home
 # folder of that node, with the folder of the stubs first in PATH so that sudo is
-# the one below. It skips the options but one: without -n it reads its input to
-# the end, as ssh does. state/<n>.mode puts a node in one of three states:
+# the one below. The /proc of a node is a folder of its home. It skips the
+# options but one: without -n it reads its input to the end, as ssh does.
+# state/<n>.mode puts a node in one of three states:
 #
 #   down   everything fails with 255 except a bare `true`, which is what
 #          require_hosts_reachable sends. It is a connection that dies in the
@@ -109,6 +110,7 @@ while [ $# -gt 0 ]; do
 	esac
 done
 cmd="$*"
+cmd="${cmd//\/proc\//proc/}"
 [ "${reads}" = no ] || cat > /dev/null
 if [ "${NAYLAMP_RED_ARM:-}" != 1 ]; then
 	echo "common_red ssh stub: this is not the real ssh, and it does not answer without NAYLAMP_RED_ARM=1" >&2
@@ -328,11 +330,19 @@ row "B7" "0/$(printf '%s' "${want}" | shasum -a 256 | cut -c1-16)" "${rc}/$(prin
 out="$(read_on 3 "0" "cd naylamp && cat logs/absent.log")" && rc=0 || rc=$?
 row "B8" "2" "${rc}" "read_on: a log that is missing cannot be read, and is not an empty one"
 
-# ---- C: alive_on --------------------------------------------------------------
+# ---- C: alive_on and stop_on --------------------------------------------------
 
-printf '%s' "$$" > "${RED}/home/1/naylamp/naylampd.pid"
+# runs_on <node> <program> <pid>: that process runs there, it is that program, and
+# the pid file of the node has its number.
+runs_on() {
+	mkdir -p "${RED}/home/$1/proc/$3"
+	ln -sfn "/home/ubuntu/naylamp/bin/$2" "${RED}/home/$1/proc/$3/exe"
+	printf '%s' "$3" > "${RED}/home/$1/naylamp/naylampd.pid"
+}
+
+runs_on 1 naylampd "$$"
 alive_on 1 && rc=0 || rc=$?
-row "C1" "0" "${rc}" "alive_on: a live pid is alive"
+row "C1" "0" "${rc}" "alive_on: a naylampd that runs is alive"
 sleep 0 & deadpid=$!
 wait "${deadpid}" 2>/dev/null || true
 printf '%s' "${deadpid}" > "${RED}/home/1/naylamp/naylampd.pid"
@@ -344,6 +354,21 @@ printf 'down' > "${RED}/state/2.mode"
 alive_on 2 && rc=0 || rc=$?
 row "C4" "2" "${rc}" "alive_on: a host that is down cannot be read"
 printf '' > "${RED}/state/2.mode"
+# After a restart of the host its number can go to a program that is not a node.
+sleep 60 & other=$!
+runs_on 1 bash "${other}"
+alive_on 1 && rc=0 || rc=$?
+stop_on 1 naylamp/naylampd.pid
+case "$(ps -p "${other}" -o stat= || true)" in ''|Z*) left=ended ;; *) left=runs ;; esac
+row "C5" "1/runs" "${rc}/${left}" "alive_on and stop_on: a process that is not a naylampd is not the node, and it is left alone"
+kill "${other}" 2>/dev/null || true
+wait "${other}" 2>/dev/null || true
+printf '%s' "$$" > "${RED}/home/3/naylamp/naylampd-mutant.pid"
+runs_on 3 naylampd-mutant "$$"
+rm "${RED}/home/3/naylamp/naylampd.pid"
+alive_on 3 naylamp/naylampd-mutant.pid && rc=0 || rc=$?
+row "C6" "0" "${rc}" "alive_on: it goes by the pid file that it is given"
+rm "${RED}/home/3/naylamp/naylampd-mutant.pid"
 
 # ---- D: omnibus.sh hygiene, from end to end ----
 
@@ -439,7 +464,7 @@ cp "${RED}/home/1/naylamp/logs/node.log" "${RED}/state/node1.log.f"
 cp "${RED}/home/2/naylamp/logs/node.log" "${RED}/state/node2.log.f"
 cp "${RED}/home/3/naylamp/logs/node.log" "${RED}/state/node3.log.f"
 cp "${RED}/home/1/naylamp/naylampd.pid" "${RED}/state/node1.pid.f"
-for n in 1 2 3; do printf '%s' "$$" > "${RED}/home/${n}/naylamp/naylampd.pid"; done
+for n in 1 2 3; do runs_on "$n" naylampd "$$"; done
 FOLLOWER_LINES='2026-08-25T00:00:01Z role=follower leader=0 term=0\n2026-08-25T00:00:13Z role=follower leader=2 term=2\n'
 LEADER_LINES='2026-08-25T00:00:01Z role=follower leader=0 term=0\n2026-08-25T00:00:12Z role=leader leader=%s term=2\n'
 
@@ -470,7 +495,7 @@ printf '%s' "${dead}" > "${RED}/home/3/naylamp/naylampd.pid"
 printf "${FOLLOWER_LINES}" > "${RED}/home/2/naylamp/logs/node.log"
 rc=0; out="$(find_leader 2>/dev/null)" || rc=$?
 row "F4" "1/" "${rc}/${out}" "find_leader: none leads and one is dead: 1"
-printf '%s' "$$" > "${RED}/home/3/naylamp/naylampd.pid"
+runs_on 3 naylampd "$$"
 
 # 2 does not take the place of 1: with every host readable and no leader,
 # the answer is a plain no.
@@ -772,6 +797,13 @@ row "T2" "2" "${hits}" "both forms are found in a file made for it"
 printf '# if run_on 1 "test -e x"; then :; fi\n' > "${staged}"
 hits="$(grep -cE "${BANNED_RE}" "${staged}" || true)"
 row "T3" "1" "${hits}" "and in a comment too"
+
+# A gate loads several files, and of two functions with one name it has the last
+# one, whatever the other did. The tests load other files, and are left out.
+loaded="$(cd "${GATE_DIR}" && printf '%s\n' *.sh | grep -v -e '-test\.sh$' -e '^common_red\.sh$' \
+	| xargs grep -hoE '^[[:space:]]*(\.|source) "[^"]*/[a-z0-9-]+\.sh"' | sed -e 's|.*/||' -e 's|"$||' | sort -u)"
+twice="$(cd "${GATE_DIR}" && printf '%s\n' "${loaded}" | xargs grep -hoE '^[a-z_][a-z0-9_]*\(\)' | sort | uniq -d | tr '\n' ' ')"
+row "T4" "common.sh p2-common.sh/" "$(printf '%s\n' "${loaded}" | grep -E '^(p2-)?common\.sh$' | tr '\n' ' ' | sed 's/ $//')/${twice}" "no function is defined in two of the files that the gates load"
 
 # ---- verdict ------------------------------------------------------------------
 

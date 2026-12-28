@@ -61,6 +61,9 @@ p2_hosts() {
 # hot <log>: the hot half of the preflight, which leaves the nodes running.
 hot() { with_limit 180 "$1" ./gate/p2-preflight.sh hot; }
 
+# mutants: how many nodes of the mutant are running.
+mutants() { ps -ww -Ao args= | grep -c "^${WORK}/native/naylampd-mutant " || true; }
+
 # manifest: the path of the manifest of the run.
 manifest() { ls -d "${TREE}"/gate/out/p2-[0-9]*/manifest.txt | tail -1; }
 
@@ -261,6 +264,18 @@ row_not-the-mutant() {
 	phases 240 "${L}-not-mut" phase_build phase_pre phase_red_mutation /2.runs-the-real phase_red_hosts
 	row not-the-mutant "fail|none|none" "$(verdict "${L}-not-mut" P2.red.daemon P2.red.barrier P2.red.fires)" \
 		"a host that runs the real build in place of the mutant is seen, and nothing is cut" "${L}-not-mut"
+	local left; left="$(mutants)"
+	hot "${L}-hot2"
+	row mutant-found "3|0|0" "${left}|$?|$(mutants)" \
+		"p2-preflight.sh hot stops the mutants that such a run leaves" "${L}-hot2"
+}
+
+row_mutant-left() {
+	p2_hosts
+	hot "${L}-hot"
+	phases 240 "${L}-left" phase_build phase_pre phase_red_mutation /2.runs-the-real phase_red_hosts phase_hygiene
+	row mutant-left "fail|pass|0" "$(verdict "${L}-left" P2.red.daemon P2.hygiene)|$(mutants)" \
+		"and P2.hygiene stops them when the run gets that far" "${L}-left"
 }
 
 row_unreadable() {
@@ -271,4 +286,4 @@ row_unreadable() {
 		"a host that does not answer is not a clean host" "${L}-unread"
 }
 
-run_rows "session again twice bad-hosts clock width no-answer never input no-end clean-restart not-cut not-armed none-armed not-back mutant-keeps not-the-mutant unreadable" "$@"
+run_rows "session again twice bad-hosts clock width no-answer never input no-end clean-restart not-cut not-armed none-armed not-back mutant-keeps not-the-mutant mutant-left unreadable" "$@"

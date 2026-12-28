@@ -2,8 +2,7 @@
 # p2-common.sh: what gate/p2.sh and gate/p2-preflight.sh have to agree on. It is
 # not in common.sh, because that file exits with 2 when the addresses of the
 # hosts are not set, and both scripts have a part that runs without hosts. This
-# one sets variables and defines functions, and runs nothing. The last two
-# functions ask a host, so they need common.sh as well.
+# one sets variables and defines functions, and runs nothing.
 #
 # shellcheck disable=SC2034  # the scripts that load this file use what it sets
 
@@ -69,19 +68,4 @@ PY
 # cut to the width of the terminal.
 live_replicas() {
 	ps -ww -A -o pid= -o args= | awk '$2 ~ /\/(p2-naylampd|naylampd-mutant)$/ && $3 == "node" { printf "%s ", $1 }'
-}
-
-# alive_on <n> <pid file>: whether the naylampd of that pid file is running on
-# that host. It answers as ask_on: 0 yes, 1 no, 2 the host could not be read. It
-# asks for the file that the process runs, because after a restart of the host
-# the number may belong to another process.
-alive_on() {
-	ask_on "$1" "pid=\$(cat $2 2>/dev/null); [ -n \"\${pid}\" ] && readlink \"/proc/\${pid}/exe\" | grep -q '/naylampd'"
-}
-
-# stop_on <n> <pid file>: stops it, and kills it if it is still there ten
-# seconds later. Whether it is gone is asked with alive_on afterwards.
-stop_on() {
-	alive_on "$1" "$2" || return 0
-	ask_on "$1" "pid=\$(cat $2); kill \"\${pid}\"; for i in \$(seq 20); do kill -0 \"\${pid}\" || break; sleep 0.5; done; kill -9 \"\${pid}\"; true" || true
 }

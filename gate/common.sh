@@ -168,10 +168,19 @@ read_on() {
 	return 0
 }
 
-# alive_on <node id>: whether the naylampd process of that host is alive, read
-# from the pid file the launcher writes. Returns 0 alive, 1 dead, 2 unreadable.
+# alive_on <node id> [pid file]: whether the naylampd of that pid file, which is
+# the one of cluster.sh unless another is given, is running on that host. Returns
+# 0 alive, 1 dead, 2 unreadable. It asks for the file that the process runs,
+# because after a restart of the host the number may belong to another process.
 alive_on() {
-	ask_on "$1" 'pid=$(cat naylamp/naylampd.pid 2>/dev/null); [ -n "${pid}" ] && kill -0 "${pid}"'
+	ask_on "$1" "pid=\$(cat ${2:-naylamp/naylampd.pid} 2>/dev/null); [ -n \"\${pid}\" ] && readlink \"/proc/\${pid}/exe\" | grep -q '/naylampd'"
+}
+
+# stop_on <node id> <pid file>: stops it, and kills it if it is still there ten
+# seconds later. Whether it is gone is asked with alive_on afterwards.
+stop_on() {
+	alive_on "$1" "$2" || return 0
+	ask_on "$1" "pid=\$(cat $2); kill \"\${pid}\"; for i in \$(seq 20); do kill -0 \"\${pid}\" || break; sleep 0.5; done; kill -9 \"\${pid}\"; true" || true
 }
 
 # What say_run asks a host, which answers with four lines: its boot id, its system,
