@@ -96,10 +96,18 @@ func TestLinks_OneLineForEachReason(t *testing.T) {
 	}
 	events.quiet(t)
 
-	// Then nothing listens there.
+	// Then nothing listens there. If a dial was waiting to be accepted when the
+	// listener closed, it is reset, and that is a reason of its own.
 	_ = ln.Close()
-	sendUntil("second reason", func() bool { return len(events) > 0 })
-	if got := events.next(t); !strings.HasPrefix(got, "down 2 "+addr+": ") || !strings.Contains(got, "refused") {
+	second := func() string {
+		sendUntil("second reason", func() bool { return len(events) > 0 })
+		return events.next(t)
+	}
+	got := second()
+	if strings.Contains(got, "reset by peer") || strings.Contains(got, "broken pipe") {
+		got = second()
+	}
+	if !strings.HasPrefix(got, "down 2 "+addr+": ") || !strings.Contains(got, "refused") {
 		t.Fatalf("second reason: %s", got)
 	}
 
