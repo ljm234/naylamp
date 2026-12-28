@@ -1,6 +1,7 @@
 package naylamp
 
 import (
+	"maps"
 	"math"
 	"os"
 	"slices"
@@ -47,6 +48,7 @@ type clusterSeedOutcome struct {
 	together     int // writes that were acknowledged while another one was in flight
 	restarted    int // clients that were started again with writes in flight
 	installs     int // snapshots that a leader sent and a follower took
+	skew         int // ticks between the fastest clock and the slowest one
 	stats        cluster.SimStats
 }
 
@@ -214,11 +216,24 @@ func runClusterSeed(t *testing.T, seed uint64) clusterSeedOutcome {
 	// a process that applies in another goroutine, so a read that did not wait
 	// for the applied state would miss a write.
 	lag := testRNG(seed ^ 0x0FF5E70FF5E70FF5)
+	// The clocks of the nodes do not run at the same speed. pace is how many ticks
+	// each one gives in a hundred rounds, from a stream of its own, and owed is what
+	// is left of that. ticks counts them.
+	paces := testRNG(seed ^ 0xC10C4C10C4C10C4C)
+	pace, owed, ticks := map[cluster.NodeID]int{}, map[cluster.NodeID]int{}, map[cluster.NodeID]int{}
+	for _, id := range allIDs {
+		pace[id] = 80 + paces.IntN(46)
+	}
 	// advance is one deterministic round: tick every present host in id order,
-	// let each apply a little, then tick the fabric, then note any leadership
-	// change. No wall clock.
+	// as many times as its clock says, let each apply a little, then tick the
+	// fabric, then note any leadership change. No wall clock.
 	advance := func() {
-		tickHosts(t, hosts, allIDs)
+		for _, id := range allIDs {
+			for owed[id] += pace[id]; owed[id] >= 100; owed[id] -= 100 {
+				tickHosts(t, hosts, []cluster.NodeID{id})
+				ticks[id]++
+			}
+		}
 		for _, id := range allIDs {
 			apply(id, lag.IntN(3))
 		}
@@ -729,6 +744,7 @@ func runClusterSeed(t *testing.T, seed uint64) clusterSeedOutcome {
 		reelections:  reelections,
 		partitions:   partitions,
 		crashes:      crashes,
+		skew:         slices.Max(slices.Collect(maps.Values(ticks))) - slices.Min(slices.Collect(maps.Values(ticks))),
 		acked:        acked,
 		readsChecked: readsChecked,
 		together:     together,
@@ -772,7 +788,7 @@ func TestClusterDST_Seeded(t *testing.T) {
 	}
 	start, end := 1, seeds
 
-	var elections, reelections, partitions, crashes, acked, readsChecked, together, installs, restarted int
+	var elections, reelections, partitions, crashes, acked, readsChecked, together, installs, restarted, skew int
 	var stats cluster.SimStats
 	for s := start; s <= end; s++ {
 		oc := runClusterSeed(t, uint64(s))
@@ -785,6 +801,7 @@ func TestClusterDST_Seeded(t *testing.T) {
 		together += oc.together
 		installs += oc.installs
 		restarted += oc.restarted
+		skew += oc.skew
 		stats.Sent += oc.stats.Sent
 		stats.DroppedByFault += oc.stats.DroppedByFault
 		stats.Duplicated += oc.stats.Duplicated
@@ -795,8 +812,8 @@ func TestClusterDST_Seeded(t *testing.T) {
 
 	// The summary prints before the check, so that a run that falls below a
 	// floor still shows every counter.
-	t.Logf("cluster DST: seeds=%d elections=%d reelections=%d partitions=%d crashes=%d acked=%d together=%d readsChecked=%d installs=%d clientRestarts=%d sent=%d dropped=%d dup=%d partitionDrops=%d noReceiver=%d",
-		nseeds, elections, reelections, partitions, crashes, acked, together, readsChecked, installs, restarted,
+	t.Logf("cluster DST: seeds=%d elections=%d reelections=%d partitions=%d crashes=%d acked=%d together=%d readsChecked=%d installs=%d clientRestarts=%d skew=%d sent=%d dropped=%d dup=%d partitionDrops=%d noReceiver=%d",
+		nseeds, elections, reelections, partitions, crashes, acked, together, readsChecked, installs, restarted, skew,
 		stats.Sent, stats.DroppedByFault, stats.Duplicated, stats.DroppedByPartition, stats.DroppedNoReceiver)
 
 	// The coverage check. A sweep in which the faults did not happen proves
@@ -825,6 +842,7 @@ func TestClusterDST_Seeded(t *testing.T) {
 		{"linearizable reads verified", readsChecked, 1, 2},
 		{"snapshots installed", installs, 1, 10},
 		{"clients started again", restarted, 1, 4},
+		{"ticks between the clocks", skew, 10, 1},
 		{"frames dropped by fault", int(stats.DroppedByFault), 10, 1},        //nolint:gosec // bounded by the frames a bounded seed budget emits
 		{"frames duplicated", int(stats.Duplicated), 10, 1},                  //nolint:gosec // bounded the same way
 		{"frames dropped by partition", int(stats.DroppedByPartition), 2, 1}, //nolint:gosec // bounded the same way
@@ -858,8 +876,8 @@ func TestClusterDST_SeededReplay(t *testing.T) {
 		t.Fatalf("NAYLAMP_CLUSTER_SEED=%q invalid", env)
 	}
 	oc := runClusterSeed(t, uint64(v)) //nolint:gosec // v is a positive seed number, checked above
-	t.Logf("cluster DST replay: seed=%d elections=%d reelections=%d partitions=%d crashes=%d acked=%d together=%d readsChecked=%d installs=%d clientRestarts=%d sent=%d dropped=%d dup=%d partitionDrops=%d noReceiver=%d",
-		v, oc.elections, oc.reelections, oc.partitions, oc.crashes, oc.acked, oc.together, oc.readsChecked, oc.installs, oc.restarted,
+	t.Logf("cluster DST replay: seed=%d elections=%d reelections=%d partitions=%d crashes=%d acked=%d together=%d readsChecked=%d installs=%d clientRestarts=%d skew=%d sent=%d dropped=%d dup=%d partitionDrops=%d noReceiver=%d",
+		v, oc.elections, oc.reelections, oc.partitions, oc.crashes, oc.acked, oc.together, oc.readsChecked, oc.installs, oc.restarted, oc.skew,
 		oc.stats.Sent, oc.stats.DroppedByFault, oc.stats.Duplicated, oc.stats.DroppedByPartition, oc.stats.DroppedNoReceiver)
 }
 
