@@ -38,6 +38,10 @@ PARENT="$2"
 	echo "p2-parts-sweep: ${REPO} does not look like the root of this repository" >&2; exit 2; }
 [ -d "${PARENT}" ] || {
 	echo "p2-parts-sweep: ${PARENT} does not exist, and this script does not create the parent directory" >&2; exit 2; }
+# Two rows of the bench need a folder that cannot be written, and root writes in
+# every one. As root they do not run, and what only they see would be missed.
+[ "$(id -u)" -ne 0 ] || {
+	echo "p2-parts-sweep: run it as a user that is not root, because two rows of the bench do not apply to root" >&2; exit 2; }
 # Each mistake has a name of its own. This is checked before anything is made,
 # because two with the same name could not be told apart in the report.
 REPEATED_IDS="$(grep -oE '^(mistake|half) M[0-9a-z]+' "$0" | awk '{print $2}' | sort | uniq -d | tr '\n' ' ')"
