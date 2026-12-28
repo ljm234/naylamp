@@ -97,6 +97,16 @@ row_damaged() {
 	one_arm damaged green "1|pass|fail|fail|fail" "a snapshot with a byte changed is not taken for a state" ${GREEN}
 }
 
+row_round() {
+	new_hosts
+	with_limit 300 "${L}-round" env NAYLAMP_GATE_ROUND=4 ./gate/persist.sh green; local rc=$?
+	row round "0|pass|pass|pass|pass|10 11 12" "${rc}|$(verdict "${L}-round" ${GREEN})|$(sed -n 's/^seeds: *//p' "${TREE}"/gate/out/persist-[0-9]*/SEALED)" \
+		"in another round the hosts write operations of other seeds, and the seal has them" "${L}-round"
+	with_limit 60 "${L}-no-round" env NAYLAMP_GATE_ROUND=first ./gate/persist.sh green; rc=$?
+	row no-round "2|yes" "${rc}|$(says "${L}-no-round" "NAYLAMP_GATE_ROUND is not a number from 1 on: 'first'")" \
+		"a round that is not a number is refused" "${L}-no-round"
+}
+
 row_red() {
 	new_hosts
 	one_arm red red "0|pass|pass" "the red arm loses acknowledged operations, and passes" PS.cut.red PS.red
@@ -152,4 +162,4 @@ row_cut-line() {
 	row cut-line 9 "${got}" "a line that was cut short is not read" "${WORK}/lines"
 }
 
-run_rows "whole not-cut clean-restart not-back lost damaged red red-keeps test-fails test-missing password uncommitted writer cut-line" "$@"
+run_rows "whole not-cut clean-restart not-back lost damaged round red red-keeps test-fails test-missing password uncommitted writer cut-line" "$@"

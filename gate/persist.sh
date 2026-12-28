@@ -19,7 +19,8 @@
 #
 # The first three begin with PS.pre and end with PS.hygiene too. The hosts write
 # apart from each other, each with operations of its own, so a run has three cuts
-# in each arm.
+# in each arm. The operations of a host come from a seed. NAYLAMP_GATE_ROUND, a
+# number from 1 on, gives other seeds in each round, and the seal has them.
 #
 # The restart takes the memory of a host and not the cache of its disk, as in
 # p2.sh. So nothing here is said of a disk that loses what it had confirmed.
@@ -56,13 +57,25 @@ TESTS_TIMEOUT=60m
 ACKS_MIN=300      # what each host has acknowledged when the power goes
 ACKS_WAIT=180     # how long to wait for that, in seconds
 
+ROUND="${NAYLAMP_GATE_ROUND:-1}"
+case "${ROUND}" in
+	''|0*|*[!0-9]*)
+		echo "persist.sh: NAYLAMP_GATE_ROUND is not a number from 1 on: '${ROUND}'" >&2
+		exit 2
+		;;
+esac
+seed_of() { echo $(((ROUND - 1) * 3 + $1)); }
+
 # What the seal says about the run.
 STARTED_AT="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
 SUBCOMMAND="${1:-all}"
 PROV_HEAD=""
 PROV_DIRTY=""
 PROV_SHA=""
-seal_facts() { echo "binary:      persist.test with sha256 ${PROV_SHA:-not known}"; }
+seal_facts() {
+	echo "binary:      persist.test with sha256 ${PROV_SHA:-not known}"
+	echo "seeds:       $(seed_of 1) $(seed_of 2) $(seed_of 3)"
+}
 
 HOSTS_IN_USE=0
 # The ssh that run something on the hosts in the background.
@@ -204,14 +217,14 @@ arm() {
 	local name="$1" how="$2" n secs size kept began
 	declare -a before=() writer=()
 	ACKED=()
-	note "PS.cut.${name}: the three write with fsync ${how}, and lose power at the same time"
+	note "PS.cut.${name}: the three write with fsync ${how}, from the seeds $(seed_of 1), $(seed_of 2) and $(seed_of 3), and lose power at the same time"
 	begin_check
 	for n in "${NODE_IDS[@]}"; do
 		before[$n]="$(boot_id_of "$n")" || stop "PS.cut.${name}: the boot id of host ${n} could not be read"
 		canary_plant "$n" || stop "PS.cut.${name}: the file that shows the cut could not be made on host ${n}"
 	done
 	for n in "${NODE_IDS[@]}"; do
-		start_on "$n" "cd ${REMOTE_DIR} && NAYLAMP_POWER_DIR=${how} NAYLAMP_POWER_SEED=${n} NAYLAMP_POWER_FSYNC=${how} exec ./persist.test -test.run '^TestPower_Write\$' -test.v -test.timeout 15m" \
+		start_on "$n" "cd ${REMOTE_DIR} && NAYLAMP_POWER_DIR=${how} NAYLAMP_POWER_SEED=$(seed_of "$n") NAYLAMP_POWER_FSYNC=${how} exec ./persist.test -test.run '^TestPower_Write\$' -test.v -test.timeout 15m" \
 			> "${OUT_LOCAL}/${name}-write-${n}.txt" 2>&1
 		writer[$n]="${STARTED}"
 		SESSIONS="${writer[*]}"
@@ -249,7 +262,7 @@ arm() {
 
 	for n in "${NODE_IDS[@]}"; do
 		[ -n "${ACKED[$n]:-}" ] || continue
-		run_on "$n" "cd ${REMOTE_DIR} && { NAYLAMP_POWER_DIR=${how} NAYLAMP_POWER_SEED=${n} NAYLAMP_POWER_ACKED=${ACKED[$n]} ./persist.test -test.run '^TestPower_Check\$' -test.v -test.timeout 15m; echo exit=\$?; }" \
+		run_on "$n" "cd ${REMOTE_DIR} && { NAYLAMP_POWER_DIR=${how} NAYLAMP_POWER_SEED=$(seed_of "$n") NAYLAMP_POWER_ACKED=${ACKED[$n]} ./persist.test -test.run '^TestPower_Check\$' -test.v -test.timeout 15m; echo exit=\$?; }" \
 			> "${OUT_LOCAL}/${name}-check-${n}.txt" 2>&1 || true
 	done
 }
