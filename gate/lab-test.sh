@@ -81,15 +81,21 @@ row() {
 
 on_host() { ssh -n -o StrictHostKeyChecking=accept-new -o BatchMode=yes -i "${NAYLAMP_GATE_KEY}" "root@$(cut -d, -f"$1" <<< "${NAYLAMP_GATE_HOSTS}")" "$2"; }
 
-# changed_tree <name> <file> <text> <new text>: a copy of the tree with one line
-# changed, committed, and built and started on the three hosts.
+# changed_tree <name> <file> <text> <new text> [<text> <new text>]...: a copy of the
+# tree with those lines of the file changed, committed, and built and started on
+# the three hosts.
 changed_tree() {
 	local tree="${WORK}/$1" file="$2"
+	shift 2
 	mkdir -p "${tree}"
 	( cd "${REPO}" && git ls-files -z | xargs -0 tar cf - ) | ( cd "${tree}" && tar xf - ) || return 1
-	OLD="$3" NEW="$4" awk 'BEGIN { old = ENVIRON["OLD"] }
-		{ at = index($0, old); if (at) { n++; $0 = substr($0, 1, at - 1) ENVIRON["NEW"] substr($0, at + length(old)) } print }
-		END { exit n == 1 ? 0 : 1 }' "${REPO}/${file}" > "${tree}/${file}" || { echo "lab-test: ${file} does not have this text in one line and no other: $3" >&2; return 1; }
+	while [ $# -gt 0 ]; do
+		OLD="$1" NEW="$2" awk 'BEGIN { old = ENVIRON["OLD"] }
+			{ at = index($0, old); if (at) { n++; $0 = substr($0, 1, at - 1) ENVIRON["NEW"] substr($0, at + length(old)) } print }
+			END { exit n == 1 ? 0 : 1 }' "${tree}/${file}" > "${WORK}/changed" || { echo "lab-test: ${file} does not have this text in one line and no other: $1" >&2; return 1; }
+		cat "${WORK}/changed" > "${tree}/${file}"
+		shift 2
+	done
 	( cd "${tree}" && export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
 		&& git init -q && git add -A && git -c user.name=test -c user.email=test@localhost commit -q -m 'the tree under test' ) || return 1
 	start_with "${tree}"
@@ -145,7 +151,20 @@ row_any-peer() {
 	start_with "${REPO}" || exit 2
 }
 
-ALL="omnibus readindex tls servicehealth checkquorum faithlog left-rule no-quorum no-round any-peer"
+row_old-link() {
+	changed_tree old-link engine/cluster/tcp.go 'go t.watch(ob, c)' 't.wg.Done()' || exit 2
+	row old-link OM.bench "a node that writes to the client that ended" "${WORK}/old-link" ./gate/omnibus.sh bench
+	start_with "${REPO}" || exit 2
+}
+
+row_slow-link() {
+	changed_tree slow-link engine/cluster/tcp.go 'const defaultAckTimeout = 5 * time.Second' 'const defaultAckTimeout = time.Hour' \
+		'const defaultSocketTimeout = 30 * time.Second' 'const defaultSocketTimeout = time.Hour' || exit 2
+	row slow-link OM.partition "a node that after a long cut waits for TCP" "${WORK}/slow-link" ./gate/omnibus.sh operability
+	start_with "${REPO}" || exit 2
+}
+
+ALL="omnibus readindex tls servicehealth checkquorum faithlog left-rule no-quorum no-round any-peer old-link slow-link"
 # shellcheck disable=SC2086
 [ $# -gt 0 ] || set -- ${ALL}
 for r in "$@"; do

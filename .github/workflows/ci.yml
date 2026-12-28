@@ -192,8 +192,8 @@ jobs:
   # of the runner, with the real ssh and the real iptables. The runner is arm64.
   # The workflow Power runs every gate on x86-64.
   #
-  # The last group runs some of them over something broken, and the verdict that
-  # has to see it must fail.
+  # The last two groups run some of them over something broken, and the verdict
+  # that has to see it must fail.
   three-hosts:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
@@ -204,6 +204,7 @@ jobs:
           - omnibus readindex tls
           - servicehealth checkquorum faithlog
           - left-rule no-quorum no-round any-peer
+          - old-link slow-link
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:

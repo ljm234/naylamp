@@ -38,7 +38,7 @@ is bash over `ssh` and `scp`, with a little Python.
 | `servicehealth.sh` | a leader that keeps its majority and whose answers do not reach the client gives up its place | the feature is off, and the client is never answered |
 | `tls.sh` | a certificate from another CA is refused and its write is not in the cluster, a marked write cannot be read in the traffic between hosts, and nothing below TLS 1.3 is taken | the search for the mark has to find it in a channel that is not encrypted |
 | `faithlog.sh` | the log of each replica has every acknowledged write and none that nobody made | copies of the log with a write added, removed or damaged |
-| `omnibus.sh` | the cluster goes on serving after its leader is killed and after it is cut off, and then the state that is left is audited | the one of `readindex.sh`, which it runs |
+| `omnibus.sh` | the cluster goes on serving after its leader is killed and after it is cut off, a node that was cut off for a minute counts again as soon as it is back, and then the state that is left is audited | the one of `readindex.sh`, which it runs |
 | `p1.sh` | after thousands of upserts and deletes the index has exactly the live ids, finds each one, and keeps its recall | five changes to the source, each of which has to fail its own check |
 | `p2.sh` | every acknowledged write is there after the three hosts lose power at once | a build that does not call fsync, which has to lose writes |
 | `persist.sh` | the same of the single-node engine of `engine/persist`, with checkpoints under way: what it opens is the state of the operations it had acknowledged and no other | the engine without its barrier, which has to lose operations |

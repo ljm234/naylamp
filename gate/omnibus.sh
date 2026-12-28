@@ -10,9 +10,9 @@
 #   F1  build, deploy, the same sha256 on the three hosts, and the commit,
 #       which is written in the output. A run that cannot say which tree it ran
 #       is refused
-#   F2  wipe, and then three arms: serve, kill the leader, cut the leader off.
-#       There is no wipe between them, because what is checked is that the same
-#       data survives each failure
+#   F2  wipe, and then three arms: serve, kill the leader, cut the leader off
+#       for a minute and have it back. There is no wipe between them, because
+#       what is checked is that the same data survives each failure
 #   F3  the audit of the state that F2 left, with no wipe. The linearizable read
 #       goes first, because it needs a cluster that answers. It needs the leader
 #       on node 1, so it may restart the cluster several times; the data
@@ -75,7 +75,9 @@ WINDOW_MS=$(( ELECTION_TICKS * TICK_MS ))
 POLL_S=1
 OP_DEADLINE=8s              # above the 4.5s the client spends on its own retries
 FAILOVER_S=25               # an election and five operations of the client
-HEAL_SETTLE_S=15            # time for the healed node to rejoin as a follower
+HEAL_SETTLE_S=15            # time for a node that was away to rejoin as a follower
+PARTITION_S=60              # how long the leader stays cut off
+BACK_DEADLINE=5s            # for the first write after it; a dial gives up after 2s
 QUIESCE_SETTLE_S=5          # let the last commits land before stopping
 REACH_TIMEOUT_S=5           # per-host liveness probe, short on purpose: see below
 BENCH_SAMPLES=20            # write-ack samples for the latency table
@@ -96,6 +98,7 @@ READINDEX_TRIES=12
 BASE_IDS=(7 8 9)
 KILL_IDS=(21 22)
 PART_IDS=(31 32)
+BACK_ID=33                  # written as soon as the cut heals
 READINDEX_ID=41             # the seed of the linearizable-read arm, on an id of its own
 SURVIVOR_ID=7               # the datum every arm must keep serving
 
@@ -118,6 +121,7 @@ vec_for() {
 		22) printf '1,0,1' ;;
 		31) printf '0,1,1' ;;
 		32) printf '1,1,1' ;;
+		33) printf '3,2,1' ;;
 		41) printf '1,2,3' ;;
 		*)  printf '0.5,0.5,0.5' ;;
 	esac
@@ -281,13 +285,14 @@ count_leaders() {
 
 # ---- client wrappers ---------------------------------------------------------
 
-# manifest_put writes an id and records it (rule R1): confirmed if the write was
-# answered, uncertain if it was not. The line is always added.
+# manifest_put <id> <vector> [deadline] writes an id and records it (rule R1):
+# confirmed if the write was answered, uncertain if it was not. The line is always
+# added.
 manifest_put() {
 	local id="$1" vec="$2" out
 	# The outcome of the operation is in its text, and a non-zero status here
 	# means that ssh failed. The line below has to be reached in that case too.
-	out="$(client_op -op put -id "${id}" -vec "${vec}" -deadline "${OP_DEADLINE}" || true)"
+	out="$(client_op -op put -id "${id}" -vec "${vec}" -deadline "${3:-${OP_DEADLINE}}" || true)"
 	printf '%s\n' "${out}"
 	if served "${out}"; then
 		echo "put ${id} ${vec} confirmed" >> "${MANIFEST_LOCAL}"
@@ -529,6 +534,7 @@ phase_partition() {
 	L="$(find_leader || true)"
 	note "OM.partition: partitioning the leader, node ${L}"
 
+	local cut="${SECONDS}"
 	"${GATE_DIR}/partition.sh" apply "${L}" || { fail "OM.partition: the partition rules did not apply"; end_check OM.partition; return; }
 
 	waited=0
@@ -561,7 +567,12 @@ phase_partition() {
 		fail "OM.partition: the majority did not serve id=${SURVIVOR_ID} while node ${L} was isolated"
 	fi
 
+	# TCP waits twice as long each time before it sends again. So after a cut of
+	# some seconds every link is soon of use, and only a long one shows a link
+	# that is still waiting when the network is back.
+	while [ $((SECONDS - cut)) -lt "${PARTITION_S}" ]; do sleep "${POLL_S}"; done
 	"${GATE_DIR}/partition.sh" heal "${L}" || fail "OM.partition: the partition rules did not clear"
+	[ -z "${newl}" ] || check_back "${L}" "${newl}"
 	sleep "${HEAL_SETTLE_S}"
 
 	# The cluster has settled when exactly one node says it is the leader. None
@@ -577,7 +588,7 @@ phase_partition() {
 		return
 	fi
 	if [ "${n_leaders}" -eq 1 ] && [ -n "${lead_after}" ]; then
-		pass "OM.partition: another node took office while the rules were in place, and after the heal only node ${lead_after} reports the leader role"
+		pass "OM.partition: another node took office while the rules were in place, the one that was cut off counts for the majority again, and only node ${lead_after} reports the leader role"
 	elif [ "${n_leaders}" -eq 0 ]; then
 		fail "OM.partition: no node reports the leader role after the heal; the cluster did not reconverge"
 	else
@@ -585,6 +596,27 @@ phase_partition() {
 	fi
 
 	end_check OM.partition
+}
+
+# check_back <node that was cut off> <leader>: whether that node counts for the
+# majority again as soon as the cut heals. The third one is killed, so no write
+# is acknowledged without it. To be a follower in its own log is not enough,
+# because it can hear the leader while its answers do not arrive.
+check_back() {
+	local back="$1" leader="$2" third="" n rc=0 began="${SECONDS}"
+	for n in "${NODE_IDS[@]}"; do
+		[ "$n" = "${back}" ] || [ "$n" = "${leader}" ] || third="$n"
+	done
+	run_on "${third}" 'kill -9 "$(cat naylamp/naylampd.pid)" 2>/dev/null; echo killed' || true
+	alive_on "${third}" || rc=$?
+	if [ "${rc}" -ne 1 ]; then
+		fail "OM.partition: node ${third} did not end, or could not be read, so a write does not say whether node ${back} counts again"
+	elif manifest_put "${BACK_ID}" "$(vec_for "${BACK_ID}")" "${BACK_DEADLINE}"; then
+		note "OM.partition: with node ${third} killed, node ${leader} and node ${back} acknowledged a write $((SECONDS - began))s after the cut healed"
+	else
+		fail "OM.partition: with node ${third} killed, no write was acknowledged in the $((SECONDS - began))s after the cut healed, so node ${back} does not count for the majority yet"
+	fi
+	"${GATE_DIR}/cluster.sh" start-node "${third}" >/dev/null 2>&1 || true
 }
 
 # ---- F3: the audit of the state that F2 left ----
@@ -950,10 +982,13 @@ phase_bench() {
 	note "  scatter-gather vs K       K1 about 62us          not measured                                                  NO, this gate runs three nodes and one shard"
 	note ""
 
-	if [ "${n_first}" -gt 0 ]; then
-		pass "OM.bench: the table has ${n_first} writes acknowledged at the first attempt, and says which rows can be compared with the simulation"
+	# Each write is of a client that has just started, at the address of the one
+	# before it. A node that still has its link to that one loses the first
+	# answer, and then nearly every write is sent twice or more.
+	if [ $((n_first * 2)) -ge "${n_ok}" ]; then
+		pass "OM.bench: ${n_first} of the ${n_ok} writes were acknowledged at the first attempt, and the table says which rows can be compared with the simulation"
 	else
-		fail "OM.bench: no write was acknowledged at the first attempt, so the one row that can be compared is empty"
+		fail "OM.bench: only ${n_first} of the ${n_ok} writes were acknowledged at the first attempt, so the nodes lose the first answer to a client"
 	fi
 
 	end_check OM.bench
@@ -1067,7 +1102,7 @@ else
 fi
 echo "hosts (pub): ${NAYLAMP_GATE_HOSTS}"
 echo "hosts (priv): ${NAYLAMP_GATE_PRIVATE}"
-echo "budgets: tick=${TICK_MS}ms window=${ELECTION_TICKS}t/${WINDOW_MS}ms elect=${ELECT_TIMEOUT_S}s failover=${FAILOVER_S}s heal=${HEAL_SETTLE_S}s client-deadline=${OP_DEADLINE} bench-samples=${BENCH_SAMPLES} reach=${REACH_TIMEOUT_S}s"
+echo "budgets: tick=${TICK_MS}ms window=${ELECTION_TICKS}t/${WINDOW_MS}ms elect=${ELECT_TIMEOUT_S}s failover=${FAILOVER_S}s partition=${PARTITION_S}s heal=${HEAL_SETTLE_S}s client-deadline=${OP_DEADLINE} bench-samples=${BENCH_SAMPLES} reach=${REACH_TIMEOUT_S}s"
 echo "checked: that the cluster can be operated, and what its final state shows of the invariants of Raft"
 echo "not checked: leader completeness and state machine safety, which the state after a run cannot show. The simulation tests them"
 
