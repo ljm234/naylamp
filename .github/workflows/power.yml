@@ -50,23 +50,26 @@ jobs:
         run: |
           eval "$(./gate/machines.sh env)"
           ./gate/session.sh ${{ matrix.gates }}
-      # The name of an artifact takes no spaces, so it has the first of the gates.
-      # The keys of the certificates stay out of it, and so do the programs, which
-      # the commit gives again. runner.txt says which image the runner has.
+      # The folder of each run, what the preflight said, and what the machines and
+      # the runner are. The gates leave certificates with their keys in gate/out,
+      # and programs, which the commit gives again. Nothing that is not named here
+      # is kept. The name of an artifact takes no spaces, so it has the first of the
+      # gates.
       - name: What is kept
         id: kept
         if: ${{ !cancelled() }}
         run: |
           gates="${{ matrix.gates }}"
           echo "name=power-${gates%% *}-${{ matrix.round }}" >> "${GITHUB_OUTPUT}"
-          mkdir -p gate/out/machines
-          echo "${ImageOS} ${ImageVersion}, $(uname -srm), $(nproc) processors" > gate/out/machines/runner.txt
-          sudo sh -c 'cp /var/lib/naylamp-machines/*.console /var/lib/naylamp-machines/packages.txt gate/out/machines/ && chmod a+r gate/out/machines/*'
-          rm -rf gate/out/certs gate/out/naylamp* gate/out/p2-naylampd gate/out/*.test
+          mkdir -p kept/machines
+          echo "${ImageOS} ${ImageVersion}, $(uname -srm), $(nproc) processors" > kept/machines/runner.txt
+          sudo sh -c 'cp /var/lib/naylamp-machines/*.console /var/lib/naylamp-machines/packages.txt kept/machines/ && chmod a+r kept/machines/*'
+          find gate/out -maxdepth 1 \( -name '*-[0-9]*Z-[0-9]*' -o -name 'preflight-*.txt' \) -exec mv {} kept/ \;
+          if grep -rl 'PRIVATE KEY' kept; then echo "these have a private key, so nothing is kept" >&2; exit 1; fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.kept.outcome == 'success' }}
         with:
           name: ${{ steps.kept.outputs.name }}
-          path: gate/out/
+          path: kept/
           retention-days: 90
           if-no-files-found: error
