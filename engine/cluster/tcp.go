@@ -66,8 +66,12 @@ type TCPTransport struct {
 	// because a dial is where a dead or partitioned peer is discovered, and that
 	// discovery must not monopolize the peer's writer for the whole socket
 	// timeout per attempt: see defaultDialTimeout.
+	//
+	// ackTimeout, guarded by the same mu, bounds how long what was sent on an
+	// outbound link may wait for its acknowledgement: see defaultAckTimeout.
 	timeout     time.Duration
 	dialTimeout time.Duration
+	ackTimeout  time.Duration
 }
 
 // peerOutbox is one peer's outbound lane: a bounded frame queue drained by a
@@ -197,6 +201,15 @@ const defaultSocketTimeout = 30 * time.Second
 // in milliseconds on a healthy peer.
 const defaultDialTimeout = 2 * time.Second
 
+// defaultAckTimeout is how long the other machine may take to acknowledge what
+// was sent to it before the link is let go of. TCP sends it again by itself,
+// and waits twice as long each time. So when the network goes away for a minute
+// and comes back, a link that was open can take most of another minute to be of
+// use, and one that is dialed anew takes a second or two. It has to be longer
+// than a network or a machine can pause for without being gone, because what is
+// on its way is lost with the link.
+const defaultAckTimeout = 5 * time.Second
+
 // NewTCPTransport listens on listenAddr over mutual TLS and starts accepting.
 // Use ":0" for an ephemeral port and Addr() to discover it. The material is
 // required: a nil CA or an empty certificate is an error, because a transport
@@ -260,6 +273,7 @@ func NewTCPTransport(self NodeID, listenAddr string, h Handler, mat TLSMaterial)
 		refusals:    make(map[string]*refusal),
 		timeout:     defaultSocketTimeout,
 		dialTimeout: defaultDialTimeout,
+		ackTimeout:  defaultAckTimeout,
 	}
 	t.wg.Add(1)
 	go t.acceptLoop()
@@ -415,14 +429,14 @@ func (t *TCPTransport) watch(ob *peerOutbox, c *tls.Conn) {
 func (t *TCPTransport) dialPeer(ctx context.Context, to NodeID) (*tls.Conn, error) {
 	t.mu.Lock()
 	addr, ok := t.peers[to]
-	dt := t.dialTimeout
+	dt, at := t.dialTimeout, t.ackTimeout
 	t.mu.Unlock()
 	if !ok {
 		return nil, fmt.Errorf("cluster: tcp has no address for node %d", to)
 	}
 	dctx, cancel := context.WithTimeout(ctx, dt)
 	defer cancel()
-	d := &tls.Dialer{NetDialer: &net.Dialer{}, Config: t.clientConfig(to)}
+	d := &tls.Dialer{NetDialer: &net.Dialer{Control: limitUnacked(at)}, Config: t.clientConfig(to)}
 	nc, err := d.DialContext(dctx, "tcp", addr)
 	if err != nil {
 		return nil, err // Links names the peer
