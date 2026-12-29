@@ -155,8 +155,54 @@ func TestReady_RestoreSeedsDurableState(t *testing.T) {
 	if err := r4.Restore(HardState{Term: 1}, nil, []Entry{dataEnt(1, 2, "future")}); err == nil {
 		t.Fatalf("log term above hard state term accepted")
 	}
+	r6, _ := New(1, cfg, testRNG(12), DefaultOptions())
+	if err := r6.Restore(HardState{Term: 1}, &Snapshot{Index: 4, Term: 2}, nil); err == nil {
+		t.Fatalf("snapshot term above hard state term accepted")
+	}
 	r5, _ := New(1, cfg, testRNG(11), DefaultOptions())
 	if err := r5.Restore(HardState{Term: 2}, &Snapshot{Index: 4, Term: 2}, []Entry{dataEnt(6, 2, "gap")}); err == nil {
 		t.Fatalf("entries gapped from snapshot accepted")
+	}
+}
+
+// TestReady_ANewTermGoesBeforeItsEntries looks at what a follower and a group of
+// one node are told to save, and in which order.
+func TestReady_ANewTermGoesBeforeItsEntries(t *testing.T) {
+	three := cluster.Config{Nodes: []cluster.NodeAddr{{ID: 1}, {ID: 2}, {ID: 3}}}
+	r, err := New(1, three, testRNG(7), DefaultOptions())
+	if err != nil {
+		t.Fatalf("new: %v", err)
+	}
+	app := func(term, prev, prevTerm, commit uint64, entries ...Entry) Ready {
+		return r.Step(Message{Kind: MsgApp, From: 2, To: 1, Term: term, LogIndex: prev, LogTerm: prevTerm, Commit: commit, Entries: entries})
+	}
+
+	rd := app(3, 0, 0, 0, dataEnt(1, 3, "a"))
+	if rd.First == nil || *rd.First != (HardState{Term: 3}) || rd.Dirty || len(rd.Entries) != 1 {
+		t.Fatalf("a new term with an entry: %+v, first %+v", rd, rd.First)
+	}
+	rd = app(3, 1, 3, 1, dataEnt(2, 3, "b"))
+	if rd.First != nil || !rd.Dirty || rd.HardState != (HardState{Term: 3, Commit: 1}) {
+		t.Fatalf("an entry and a commit of the same term: %+v, first %+v", rd, rd.First)
+	}
+	// The commit that comes along is for after the entries.
+	rd = app(5, 2, 3, 3, dataEnt(3, 5, "c"))
+	if rd.First == nil || *rd.First != (HardState{Term: 5, Commit: 1}) || !rd.Dirty || rd.HardState != (HardState{Term: 5, Commit: 3}) {
+		t.Fatalf("a new term with an entry that is committed: %+v, first %+v", rd, rd.First)
+	}
+	rd = r.Step(Message{Kind: MsgApp, From: 3, To: 1, Term: 6, LogIndex: 3, LogTerm: 5, Commit: 3})
+	if rd.First != nil || !rd.Dirty || rd.HardState.Term != 6 {
+		t.Fatalf("a new term alone: %+v, first %+v", rd, rd.First)
+	}
+
+	one, err := New(1, cluster.Config{Nodes: []cluster.NodeAddr{{ID: 1}}}, testRNG(7), DefaultOptions())
+	if err != nil {
+		t.Fatalf("new: %v", err)
+	}
+	for one.Role() != RoleLeader {
+		rd = one.Tick()
+	}
+	if rd.First == nil || *rd.First != (HardState{Term: 1, Vote: 1}) || !rd.Dirty || rd.HardState != (HardState{Term: 1, Vote: 1, Commit: 1}) || len(rd.Entries) != 1 {
+		t.Fatalf("a node that elects itself: %+v, first %+v", rd, rd.First)
 	}
 }

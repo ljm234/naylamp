@@ -5,6 +5,7 @@ import (
 
 	"naylamp/engine/cluster"
 	"naylamp/engine/faultio"
+	"naylamp/engine/raft"
 )
 
 // This file moves the point at which the power goes out over the whole write
@@ -31,14 +32,18 @@ import (
 // carries the commit of the one before it.
 //
 // A group of one node is its own majority and is in the same case on every
-// write. This file does not sweep it, because its harness has three nodes.
+// write. It also takes office in one call, with a new term and the first entry of
+// that term, and the term has to be on the disk before the entry: Raft.Restore
+// refuses a log that is ahead of the hard state with "restored log term exceeds
+// hard state term". TestPowerCutSweep_AGroupOfOneStillBoots cuts its power at
+// every sync.
 //
 // The mutations are edits of production code, so they are not in the
 // tree. gate/order-guard-test.sh applies them with an overlay and checks
 // that these tests turn red.
 //
-// This file checks that a replica comes back, and not that its data does. That
-// is what TestDropUnsynced and TestQuorumPowerLoss check.
+// The sweep of three replicas checks that each one comes back, and not that its
+// data does. That is what TestDropUnsynced and TestQuorumPowerLoss check.
 
 // powerCutSweepSeed is fixed. What is worth sweeping is where the power goes
 // out, and that is the loop; a seed loop would repeat the same interleaving.
@@ -255,4 +260,46 @@ func tickAllDying(nodes map[cluster.NodeID]*Node, ids []cluster.NodeID) [][]byte
 		msgs = append(msgs, out...)
 	}
 	return msgs
+}
+
+// TestPowerCutSweep_AGroupOfOneStillBoots cuts the power of a group of one node at
+// each of its syncs, before the sync does anything, from its first start on. It
+// has to open again every time, with the writes that it acknowledged.
+func TestPowerCutSweep_AGroupOfOneStillBoots(t *testing.T) {
+	cfg := cluster.Config{Nodes: []cluster.NodeAddr{{ID: 1}}}
+	for syncs, alive := 0, false; !alive; syncs++ {
+		dir := t.TempDir()
+		disk := faultio.NewDisk()
+		disk.LoseNames()
+		left, acked := syncs, uint64(0)
+		killed := func() bool { left--; return left < 0 }
+		n, err := OpenNode(dir, 1, cfg, 3, testRNG(1), NodeOptions{Opener: faultio.KilledAtSync(disk.Opener(), killed)})
+		for i := 0; err == nil && n.Role() != raft.RoleLeader; i++ {
+			if i == 100 {
+				t.Fatalf("%d syncs: it does not take office", syncs)
+			}
+			_, err = n.Tick()
+		}
+		for id := uint64(1); err == nil && id <= 3; id++ {
+			// It returns once the write is committed and applied.
+			if _, _, err = n.Upsert(id, vecFor(id)); err == nil {
+				acked = id
+			}
+		}
+		alive = err == nil
+
+		if err := disk.Crash(faultio.LoseAllUnsynced()); err != nil {
+			t.Fatalf("%d syncs: crash: %v", syncs, err)
+		}
+		n, err = OpenNode(dir, 1, cfg, 3, testRNG(1), NodeOptions{})
+		if err != nil {
+			t.Fatalf("%d syncs: it does not open after the cut: %v", syncs, err)
+		}
+		for id := uint64(1); id <= acked; id++ {
+			if _, err := n.store.Get(id); err != nil {
+				t.Fatalf("%d syncs: write %d was acknowledged: %v", syncs, id, err)
+			}
+		}
+		_ = n.Close()
+	}
 }

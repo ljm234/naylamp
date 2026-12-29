@@ -640,11 +640,18 @@ func (n *Node) PersistedCommands() ([]CommittedCommand, error) {
 func (n *Node) Close() error { return n.storage.Close() }
 
 // processReady acts on one Ready in the exact order the persist-before-send
-// contract requires, failing early on any storage error: unstable entries are
-// made durable first, then a received snapshot, then a dirty hard state, and
-// only then are the outbound messages framed. The committed entries and the
-// confirmed reads come last, here or in Apply (see NodeOptions.ApplyLater).
+// contract requires, failing early on any storage error: a new term is made
+// durable first, then unstable entries, then a received snapshot, then a dirty
+// hard state, and only then are the outbound messages framed. The committed
+// entries and the confirmed reads come last, here or in Apply (see
+// NodeOptions.ApplyLater).
 func (n *Node) processReady(rd raft.Ready) ([][]byte, error) {
+	if rd.First != nil {
+		if err := n.storage.SaveHardState(*rd.First); err != nil {
+			return nil, err
+		}
+	}
+
 	if len(rd.Entries) > 0 {
 		if err := n.storage.AppendEntries(rd.Entries); err != nil {
 			return nil, err

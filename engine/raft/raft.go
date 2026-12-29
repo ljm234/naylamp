@@ -93,15 +93,24 @@ const defaultServiceHealthWindows = 2
 const snapChunkSize = 64 << 10
 
 // Ready bundles everything the runtime must act on after one call into the
-// core, in the order it must act: Entries are the log records not yet
-// durable and must be persisted first; Snapshot, when present, is a fully
-// received image that must be saved durably next; then a dirty HardState;
-// only then may Msgs be handed to the transport, and Committed applied to
-// the state machine. A vote or an ack that leaves the node before its state
-// is durable is how a crashed node votes twice. Entries and Snapshot are
-// each handed exactly once. ReadStates are reads whose leadership round
-// completed; each is servable once applied reaches its index.
+// core, in the order it must act: First, when present, is a hard state to save
+// before anything else; Entries are the log records not yet durable and must be
+// persisted next; Snapshot, when present, is a fully received image that must be
+// saved durably after them; then a dirty HardState; only then may Msgs be handed
+// to the transport, and Committed applied to the state machine. A vote or an ack
+// that leaves the node before its state is durable is how a crashed node votes
+// twice. Entries and Snapshot are each handed exactly once. ReadStates are reads
+// whose leadership round completed; each is servable once applied reaches its
+// index.
+//
+// A node can end between any two of these steps, and what is on the disk then has
+// to be a state that it can start from. A commit index goes after the entries
+// that it covers. A term goes before its entries: a log that is ahead of the hard
+// state is refused, because it can also mean that a vote was lost. First is there
+// when one call brings a new term and entries or a snapshot. It has that term,
+// and the commit index that was saved before.
 type Ready struct {
+	First      *HardState
 	Msgs       []Message
 	Entries    []Entry
 	Snapshot   *Snapshot
@@ -222,7 +231,10 @@ type Raft struct {
 	// any other role.
 	followers map[cluster.NodeID]*progress
 
+	// dirty says that hs is not the one that was handed out to be saved, which is
+	// saved.
 	dirty bool
+	saved HardState
 
 	// rejected counts the inbound messages Step refused before looking at what
 	// they carried: misrouted, self-addressed, or sent by an id the config does
@@ -294,14 +306,14 @@ func (r *Raft) Restore(hs HardState, snap *Snapshot, entries []Entry) error {
 		if err := r.log.Append(entries...); err != nil {
 			return fmt.Errorf("raft: restore append: %w", err)
 		}
-		if r.log.LastTerm() > hs.Term {
-			return errors.New("raft: restored log term exceeds hard state term")
-		}
+	}
+	if r.log.LastTerm() > hs.Term {
+		return errors.New("raft: restored log term exceeds hard state term")
 	}
 	if hs.Commit > r.log.LastIndex() {
 		return errors.New("raft: restored commit exceeds restored log")
 	}
-	r.hs = hs
+	r.hs, r.saved = hs, hs
 	if snap != nil && r.hs.Commit < snap.Index {
 		r.hs.Commit = snap.Index
 		r.dirty = true // persist the corrected floor on the next flush
@@ -1126,8 +1138,8 @@ func (r *Raft) takeSnapshot() *Snapshot {
 }
 
 // ready packages one call's outcome. Order matters and mirrors the runtime
-// contract: unstable entries first, then the received snapshot, then hard
-// state, then messages.
+// contract: a new term first, then unstable entries, then the received snapshot,
+// then hard state, then messages.
 func (r *Raft) ready(msgs []Message) Ready {
 	rd := Ready{
 		Msgs:       msgs,
@@ -1138,7 +1150,11 @@ func (r *Raft) ready(msgs []Message) Ready {
 		HardState:  r.hs,
 		Dirty:      r.dirty,
 	}
-	r.dirty = false
+	if r.hs.Term != r.saved.Term && (len(rd.Entries) > 0 || rd.Snapshot != nil) {
+		rd.First = &HardState{Term: r.hs.Term, Vote: r.hs.Vote, Commit: r.saved.Commit}
+		rd.Dirty = r.hs != *rd.First
+	}
+	r.dirty, r.saved = false, r.hs
 	r.readStates = nil
 	return rd
 }

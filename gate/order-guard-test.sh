@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# order-guard-test.sh: the red arms of the two tests that defend an order of
-# steps, TestPowerCutSweep_EveryReplicaStillBoots in engine/naylamp and
+# order-guard-test.sh: the red arms of the tests that defend an order of steps:
+# TestPowerCutSweep_EveryReplicaStillBoots and
+# TestPowerCutSweep_AGroupOfOneStillBoots in engine/naylamp, and
 # TestCrashInsideCheckpoint_AckedWritesSurvive in engine/persist.
 #
 # Each test guards against steps of a write done in the wrong order. This script
@@ -40,10 +41,12 @@
 #      truncation. The test of the checkpoint turns red
 #   8  red D: checkpointWith deletes the segments before it writes the manifest.
 #      The test of the checkpoint turns red
+#   9  red E: processReady saves a new term after the entries of that term. The
+#      test of a group of one is green on the tree as it is, and turns red
 #
-# Rows 3, 4, 7 and 8 also look for the text of the error, because a shell script
-# cannot ask for the identity of an error of Go. If a message is reworded, they
-# fail; they do not pass by mistake.
+# Rows 3, 4, 7, 8 and 9 also look for the text of the error, because a shell
+# script cannot ask for the identity of an error of Go. If a message is reworded,
+# they fail; they do not pass by mistake.
 #
 # Nothing checks that the rows of this script still fail when they should, and
 # the same is true of gate/clean-guard-test.sh. Whoever changes either one has
@@ -52,9 +55,9 @@
 # Usage: ./gate/order-guard-test.sh    (from any folder)
 # Exit:  0 if every row holds
 #
-# It works in a temporary folder that it makes and removes. It runs the
-# first test three times and the second one twice; the canaries run nothing,
-# since they do not compile.
+# It works in a temporary folder that it makes and removes. It runs each test on
+# the tree as it is and under its mutations; the canaries run nothing, since they
+# do not compile.
 
 set -euo pipefail
 export LC_ALL=C
@@ -157,6 +160,19 @@ cat > "${WORK}/a-anchor-with-block.txt" <<'END'
 	for _, rs := range rd.ReadStates {
 END
 
+# Mutation E takes the first step of processReady to the end of the ones that
+# write.
+cat > "${WORK}/e-block.txt" <<'END'
+	if rd.First != nil {
+		if err := n.storage.SaveHardState(*rd.First); err != nil {
+			return nil, err
+		}
+	}
+END
+cat > "${WORK}/e-late.txt" <<'END'
+	rd.Dirty = rd.Dirty || rd.First != nil
+END
+
 # Mutation B changes the order inside SaveHardState. The whole block is
 # written here because the line `if err := f.Sync(); err != nil {`
 # appears twice in that file.
@@ -255,6 +271,9 @@ substitute "${CHECKPOINT_GO}" "${WORK}/c-old.txt" "${WORK}/c-new.txt" "${WORK}/c
 # Mutant D, in one step, from the same text.
 substitute "${CHECKPOINT_GO}" "${WORK}/c-old.txt" "${WORK}/d-new.txt" "${WORK}/checkpoint_d.go"
 
+# Mutant E, in one step.
+substitute "${NODE_GO}" "${WORK}/e-block.txt" "${WORK}/e-late.txt" "${WORK}/node_e.go"
+
 # One canary for each file that is mutated, because an overlay is declared by
 # file.
 printf 'package naylamp\n\nthis is not Go\n' > "${WORK}/node_canary.go"
@@ -266,18 +285,21 @@ cmp -s "${NODE_GO}" "${WORK}/node_a.go" && { echo "test: mutant A came out the s
 cmp -s "${STORAGE_GO}" "${WORK}/storage_b.go" && { echo "test: mutant B came out the same as storage.go" >&2; exit 1; }
 cmp -s "${CHECKPOINT_GO}" "${WORK}/checkpoint_c.go" && { echo "test: mutant C came out the same as checkpoint.go" >&2; exit 1; }
 cmp -s "${CHECKPOINT_GO}" "${WORK}/checkpoint_d.go" && { echo "test: mutant D came out the same as checkpoint.go" >&2; exit 1; }
+cmp -s "${NODE_GO}" "${WORK}/node_e.go" && { echo "test: mutant E came out the same as node.go" >&2; exit 1; }
 
 overlay() { printf '{"Replace":{"%s":"%s"}}\n' "$1" "$2" > "$3"; }
 overlay "${NODE_GO}"       "${WORK}/node_a.go"             "${WORK}/ov_a.json"
 overlay "${STORAGE_GO}"    "${WORK}/storage_b.go"          "${WORK}/ov_b.json"
 overlay "${CHECKPOINT_GO}" "${WORK}/checkpoint_c.go"       "${WORK}/ov_c.json"
 overlay "${CHECKPOINT_GO}" "${WORK}/checkpoint_d.go"       "${WORK}/ov_d.json"
+overlay "${NODE_GO}"       "${WORK}/node_e.go"             "${WORK}/ov_e.json"
 overlay "${NODE_GO}"       "${WORK}/node_canary.go"       "${WORK}/ov_canary_a.json"
 overlay "${STORAGE_GO}"    "${WORK}/storage_canary.go"    "${WORK}/ov_canary_b.json"
 overlay "${CHECKPOINT_GO}" "${WORK}/checkpoint_canary.go" "${WORK}/ov_canary_c.json"
 
 PACKAGE=./engine/naylamp/
 SELECTOR=TestPowerCutSweep_EveryReplicaStillBoots
+SELECTOR_ONE=TestPowerCutSweep_AGroupOfOneStillBoots
 PACKAGE_CP=./engine/persist/
 SELECTOR_CP=TestCrashInsideCheckpoint_AckedWritesSurvive
 LIMIT=900s
@@ -387,6 +409,20 @@ else
 	log_row FAILING; row_fails "8 red(D): FAILING, with the segments deleted before the manifest is written, the test of the checkpoint has to fail"
 fi
 
+# ---- 9. red E: a new term is saved after its entries ----
+#
+# A crash between the two leaves a log that is ahead of the hard state, and the
+# node does not open.
+rc=$(run_in "" "${WORK}/control_one.txt" "${PACKAGE}" "${SELECTOR_ONE}")
+rc_e=$(run_in "${WORK}/ov_e.json" "${WORK}/red_e.txt" "${PACKAGE}" "${SELECTOR_ONE}")
+if [ "${rc}" -eq 0 ] && grep -q "^--- PASS: ${SELECTOR_ONE} " "${WORK}/control_one.txt" \
+	&& [ "${rc_e}" -ne 0 ] && grep -q "^--- FAIL: ${SELECTOR_ONE} " "${WORK}/red_e.txt" \
+	&& grep -q "restored log term exceeds hard state term" "${WORK}/red_e.txt"; then
+	log_row OK; echo "9 red(E): OK, the test of a group of one is green on the tree as it is, and fails with a new term saved after its entries"
+else
+	log_row FAILING; row_fails "9 red(E): FAILING, the test of a group of one has to be green on the tree as it is, and to fail with a new term saved after its entries"
+fi
+
 n_rows=$(grep -c . "${ROW_LOG}" || true)
 n_failing=$(grep -c '^FAILING$' "${ROW_LOG}" || true)
 echo "RESULT: ${n_rows} rows, ${n_failing} failing"
@@ -402,4 +438,4 @@ if [ "${n_failing}" -ne "${failing}" ]; then
 	exit 1
 fi
 [ "${failing}" -eq 0 ] || { echo "test: ${failing} failed" >&2; exit 1; }
-echo "test: both tests are green on the tree as it is and fail under their mutations"
+echo "test: the tests are green on the tree as it is and fail under their mutations"

@@ -112,15 +112,15 @@ jobs:
       - name: Shell guard
         if: ${{ !cancelled() }}
         run: ./gate/clean-guard-test.sh
-      # Applies to two tests the mutations they are meant to catch, and
+      # Applies to three tests the mutations they are meant to catch, and
       # fails unless each one turns red. The tests are about the order of
-      # the steps of a write: one cuts the power between them, in
+      # the steps of a write: two cut the power between them, in
       # engine/naylamp, and the other crashes inside a checkpoint, in
       # engine/persist. The files are replaced while they compile, with `go
       # test -overlay`, so the tree does not change.
       #
-      # Rows 3, 4, 7 and 8 look for the text of an error. Rewording one of those
-      # messages turns this step red.
+      # Rows 3, 4, 7, 8 and 9 look for the text of an error. Rewording one of
+      # those messages turns this step red.
       - name: Order guard
         if: ${{ !cancelled() }}
         run: ./gate/order-guard-test.sh
