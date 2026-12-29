@@ -35,9 +35,10 @@
 //     Linux, and on macOS, where fsync(2) does not ask for that, with
 //     F_FULLFSYNC. On a volume that has no F_FULLFSYNC, such as a network share,
 //     it is fsync(2) there too. Whether the drive obeys cannot be seen from here.
-//  3. Renames and removes. The model treats them as durable the instant they
-//     happen, which is optimistic. The name of a new file is covered, on a Disk
-//     that was asked for it with LoseNames.
+//  3. Names. The model takes the creation, the rename and the removal of a file
+//     as durable the instant they happen, which is optimistic. On a Disk that is
+//     asked to with LoseNames, a crash undoes the ones that no sync of the folder
+//     came after.
 //  4. Torn sectors, bit rot and partial page writes, which are already the job
 //     of the byte-sabotage tests in engine/persist.
 package faultio

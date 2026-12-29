@@ -3,10 +3,11 @@ package faultio
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"sync"
 )
 
@@ -24,7 +25,8 @@ var ErrPowerLost = errors.New("faultio: the simulated machine lost power")
 // the size at the last Sync that returned, which is the fsync boundary
 // itself. Crash cuts each file back into the region past that number. The
 // number comes from Stat and not from counting the bytes on the way, which
-// could be counted wrong.
+// could be counted wrong. With LoseNames it also keeps the name that each file
+// had when its folder was last synced.
 //
 // Files are followed by identity (os.SameFile) and not by name. The hard state,
 // the snapshots and the manifest are replaced by writing a temporary file,
@@ -57,9 +59,10 @@ type Disk struct {
 	bytesCut int64
 	cutPaths []string
 
-	// loseNames makes a crash also remove the files whose names nobody made
-	// durable. See LoseNames.
+	// loseNames makes a crash also undo the names that nobody made durable. See
+	// LoseNames. seen has the folders whose files are tracked already.
 	loseNames bool
+	seen      map[string]bool
 }
 
 // trackedFile is one file on the simulated disk. It is identified by what
@@ -71,21 +74,29 @@ type trackedFile struct {
 	dir     string      // where to look for it if its name no longer resolves
 	path    string      // the name it was opened under, the first place to look
 	durable int64       // size at its last Sync that returned
-	named   bool        // it was there before, or its folder was synced since
+	home    string      // its name when its folder was last synced, or none
+	kept    *os.File    // reads it, also once it has lost its name
 }
 
 // NewDisk returns a Disk with nothing on it.
 func NewDisk() *Disk { return &Disk{barrier: (*os.File).Sync} }
 
-// LoseNames makes the crash of this Disk remove every file that was created on it
-// and whose folder was not synced since. Creating a file writes its name in the
-// folder, and a name that never reached the medium is lost with the power,
-// whatever was synced inside the file. Real file systems often keep it, and
-// none has to.
+// SkipRealSync leaves the real files out of Sync, which then only moves the mark
+// of the Disk. The mark is all that a crash looks at, so a simulation that syncs
+// thousands of times loses nothing with it and is many times faster.
+func (d *Disk) SkipRealSync() { d.barrier = func(*os.File) error { return nil } }
+
+// LoseNames makes the crash of this Disk undo names too. Creating, renaming or
+// removing a file writes in its folder, and what did not reach the medium before
+// the power went is as if it had not been done: a new file is gone, whatever was
+// synced inside it, and one that was replaced or removed is back. Real file
+// systems often keep it, and none has to. The policy of the crash says for each
+// name which of the two it is. LoseNames goes before the first file is opened.
 func (d *Disk) LoseNames() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.loseNames = true
+	d.seen = map[string]bool{}
 }
 
 // Opener returns the Opener to hand to the code under test. A folder opened with
@@ -158,6 +169,11 @@ func (d *Disk) open(path string, flag int, perm os.FileMode) (File, error) {
 	if d.crashed {
 		return nil, ErrPowerLost
 	}
+	if dir := filepath.Dir(path); d.loseNames && !d.seen[dir] {
+		if err := d.track(dir); err != nil {
+			return nil, err
+		}
+	}
 	_, serr := os.Lstat(path)
 	created := errors.Is(serr, os.ErrNotExist)
 	f, err := os.OpenFile(path, flag, perm) //nolint:gosec // path is built from a caller-provided data dir, not untrusted input
@@ -177,24 +193,60 @@ func (d *Disk) open(path string, flag int, perm os.FileMode) (File, error) {
 
 	tf := d.trackedByIdentity(fi)
 	if tf == nil {
-		tf = &trackedFile{info: fi, dir: filepath.Dir(path), path: path, durable: fi.Size(), named: !created}
-		d.tracked = append(d.tracked, tf)
+		if tf, err = d.follow(path, fi); err != nil {
+			_ = f.Close()
+			return nil, err
+		}
+		if created {
+			tf.home = ""
+		}
 	} else {
 		// A file the Disk already knows. Its durable mark carries over, because
 		// what an earlier handle never synced does not become durable by being
 		// opened again. The mark never stays above the size, though. A file
-		// opened with O_TRUNC is empty, and so is a new one that the file
-		// system gave the inode of a file that was removed, which has the same
-		// identity. With the old mark, a crash would keep bytes of the new
-		// content that nobody synced.
+		// opened with O_TRUNC is empty, and with the old mark a crash would keep
+		// bytes of the new content that nobody synced.
 		tf.durable = min(tf.durable, fi.Size())
-		tf.named = tf.named && !created
 		tf.path, tf.dir = path, filepath.Dir(path)
 	}
 
 	df := &diskFile{disk: d, f: f, tf: tf}
 	d.handles = append(d.handles, df)
 	return df, nil
+}
+
+// follow begins to track a file that has this name, as one that was there before.
+func (d *Disk) follow(path string, fi os.FileInfo) (*trackedFile, error) {
+	kept, err := os.Open(path) //nolint:gosec // path is built from a caller-provided data dir, not untrusted input
+	if err != nil {
+		return nil, fmt.Errorf("faultio: open to keep: %w", err)
+	}
+	tf := &trackedFile{info: fi, dir: filepath.Dir(path), path: path, durable: fi.Size(), home: path, kept: kept}
+	d.tracked = append(d.tracked, tf)
+	return tf, nil
+}
+
+// track follows every file that a folder has before this Disk opens the first one
+// in it, because an engine can replace or remove one that it never opened here.
+func (d *Disk) track(dir string) error {
+	d.seen[dir] = true
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil //nolint:nilerr // the open that comes next says what is wrong with the folder
+	}
+	for _, e := range entries {
+		if !e.Type().IsRegular() {
+			continue
+		}
+		fi, err := e.Info()
+		if err != nil {
+			return fmt.Errorf("faultio: stat what a folder had: %w", err)
+		}
+		if _, err := d.follow(filepath.Join(dir, e.Name()), fi); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // trackedByIdentity finds the record for a file the Disk has already seen, or
@@ -230,6 +282,71 @@ func (tf *trackedFile) resolve() (string, os.FileInfo, bool) {
 	return "", nil, false
 }
 
+// size is how long the file is now, with a name or without one.
+func (tf *trackedFile) size() (int64, error) {
+	fi, err := tf.kept.Stat()
+	if err != nil {
+		return 0, fmt.Errorf("faultio: stat what was kept: %w", err)
+	}
+	return fi.Size(), nil
+}
+
+// writeAgain puts the first size bytes of the file under a name that it lost.
+func (tf *trackedFile) writeAgain(name string, size int64) error {
+	content := make([]byte, size)
+	if _, err := tf.kept.ReadAt(content, 0); err != nil && size > 0 {
+		return err
+	}
+	return os.WriteFile(name, content, tf.info.Mode().Perm())
+}
+
+// binding is what a name stood for when its folder was last synced, and what it
+// stands for now. Either can be nothing.
+type binding struct{ was, now *trackedFile }
+
+// names gives the binding of every name that a tracked file has or had. On a Disk
+// that does not lose names, what a name stood for is what it stands for.
+func (d *Disk) names() map[string]*binding {
+	names := map[string]*binding{}
+	of := func(name string) *binding {
+		if names[name] == nil {
+			names[name] = &binding{}
+		}
+		return names[name]
+	}
+	for _, tf := range d.tracked {
+		// A file that has been unlinked by now has no name: a checkpoint
+		// reclaimed it.
+		now, _, there := tf.resolve()
+		if there {
+			of(now).now = tf
+		}
+		if d.loseNames && tf.home != "" {
+			of(tf.home).was = tf
+		} else if !d.loseNames && there {
+			of(now).was = tf
+		}
+	}
+	return names
+}
+
+// syncNames makes the names of a folder durable. A file that has none left there
+// is gone for good.
+func (d *Disk) syncNames(folder string) {
+	d.tracked = slices.DeleteFunc(d.tracked, func(tf *trackedFile) bool {
+		if tf.dir != folder {
+			return false
+		}
+		now, _, there := tf.resolve()
+		if !there {
+			_ = tf.kept.Close()
+			return true
+		}
+		tf.path, tf.home = now, now
+		return false
+	})
+}
+
 // Crash simulates a power loss: every file the Disk handed out is cut back to
 // an offset the policy chooses inside its unsynced region, and the Disk dies,
 // so nothing can write to it afterward.
@@ -238,9 +355,8 @@ func (tf *trackedFile) resolve() (string, os.FileInfo, bool) {
 // the engine happened to open them, because a policy that draws from a seeded
 // generator has to produce the same cut on every run.
 //
-// A file that has been unlinked by now is skipped: a checkpoint reclaiming a
-// covered segment leaves nothing to cut. A file that was renamed is found under
-// its new name and cut there.
+// A file that was renamed is found under its new name and cut there. On a Disk
+// that loses names, the policy says first which of the two it has.
 //
 // The policy is called with the Disk's lock held, so a policy that calls back
 // into the Disk deadlocks. See CutPolicy.
@@ -265,47 +381,78 @@ func (d *Disk) crashLocked(cut CutPolicy) error {
 	for _, df := range d.handles {
 		_ = df.f.Close()
 	}
-
-	// Resolve where each tracked file lives now, then sort by that name. Order
-	// has to be a function of the scenario and not of anything else, because a
-	// policy drawing from a seeded generator must produce the same cut on every
-	// run, and the tracking order would leak whatever order the engine happened
-	// to open things in.
-	type victim struct {
-		path string
-		size int64
-		tf   *trackedFile
-	}
-	victims := make([]victim, 0, len(d.tracked))
-	for _, tf := range d.tracked {
-		path, fi, ok := tf.resolve()
-		if !ok {
-			continue // unlinked: a checkpoint reclaimed it, and there is nothing to cut
+	defer func() {
+		for _, tf := range d.tracked {
+			_ = tf.kept.Close()
 		}
-		victims = append(victims, victim{path: path, size: fi.Size(), tf: tf})
-	}
-	sort.Slice(victims, func(i, j int) bool { return victims[i].path < victims[j].path })
+	}()
 
-	for _, v := range victims {
-		if d.loseNames && !v.tf.named {
-			if err := os.Remove(v.path); err != nil {
-				return fmt.Errorf("faultio: remove %s at crash: %w", v.path, err)
-			}
-			d.bytesCut += v.size
-			d.cutPaths = append(d.cutPaths, v.path)
+	names := d.names()
+	order := slices.Sorted(maps.Keys(names))
+	ask := func(name string, durable, size int64) (int64, error) {
+		at := cut(name, durable, size)
+		if at < durable || at > size {
+			return 0, fmt.Errorf("faultio: cut policy returned %d outside [%d, %d] for %s", at, durable, size, name)
+		}
+		return at, nil
+	}
+	note := func(name string, bytes int64) {
+		d.bytesCut += bytes
+		d.cutPaths = append(d.cutPaths, name)
+	}
+
+	// First the names. What each one stands for after the crash is in after.
+	after := map[string]*trackedFile{}
+	for _, name := range order {
+		b := names[name]
+		after[name] = b.now
+		if b.was == b.now {
 			continue
 		}
-		durable := min(v.tf.durable, v.size)
-		at := cut(v.path, durable, v.size)
-		if at < durable || at > v.size {
-			return fmt.Errorf("faultio: cut policy returned %d outside [%d, %d] for %s", at, durable, v.size, v.path)
+		stays, err := ask(name, 0, 1)
+		if err != nil {
+			return err
 		}
-		if at < v.size {
-			if err := os.Truncate(v.path, at); err != nil {
-				return fmt.Errorf("faultio: truncate %s at crash: %w", v.path, err)
+		if stays == 1 {
+			continue
+		}
+		after[name] = b.was
+		if b.now != nil {
+			size, err := b.now.size()
+			if err != nil {
+				return err
 			}
-			d.bytesCut += v.size - at
-			d.cutPaths = append(d.cutPaths, v.path)
+			note(name, size)
+			if err := os.Remove(name); err != nil {
+				return fmt.Errorf("faultio: remove %s at crash: %w", name, err)
+			}
+		}
+	}
+
+	// Then what is left in each file.
+	for _, name := range order {
+		tf := after[name]
+		if tf == nil {
+			continue
+		}
+		size, err := tf.size()
+		if err != nil {
+			return err
+		}
+		at, err := ask(name, min(tf.durable, size), size)
+		if err != nil {
+			return err
+		}
+		if tf != names[name].now {
+			err = tf.writeAgain(name, at)
+		} else if at < size {
+			err = os.Truncate(name, at)
+		}
+		if err != nil {
+			return fmt.Errorf("faultio: leave %s at crash: %w", name, err)
+		}
+		if at < size {
+			note(name, size-at)
 		}
 	}
 	return nil
@@ -319,6 +466,10 @@ func (d *Disk) crashLocked(cut CutPolicy) error {
 // A policy is never allowed below durable, and Crash rejects one that tries:
 // everything at or under durable was fsynced. Losing it would model a
 // filesystem that eats acknowledged data, and that is a different claim.
+//
+// On a Disk that loses names, the policy is also asked about each name that
+// changed since its folder was synced, with durable 0 and size 1. With 0 the name
+// goes back to what it was, and with 1 the change stays.
 //
 // A policy must not use the Disk. Crash holds the lock of the Disk while it
 // calls the policy, and that lock is not reentrant, so a call to Crashed,
@@ -407,9 +558,7 @@ func (df *diskFile) Sync() error {
 		return err
 	}
 	if df.folder != "" {
-		for _, tf := range df.disk.tracked {
-			tf.named = tf.named || tf.dir == df.folder
-		}
+		df.disk.syncNames(df.folder)
 		return nil
 	}
 	fi, err := df.f.Stat()

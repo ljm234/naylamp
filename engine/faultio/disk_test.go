@@ -708,3 +708,87 @@ func TestOSOpener_ReturnsTheFileItself(t *testing.T) {
 		t.Fatalf("OSOpener gave a %T and not the *os.File itself", f)
 	}
 }
+
+// TestDisk_LoseNamesUndoesWhatWasNotSynced replaces a file and removes another,
+// both there before the Disk. The policy says whether each name stays or goes back,
+// and after a sync of the folder it is not asked.
+func TestDisk_LoseNamesUndoesWhatWasNotSynced(t *testing.T) {
+	keepNames := func(_ string, _, size int64) int64 { return size }
+	for _, c := range []struct {
+		name     string
+		synced   bool
+		cut      CutPolicy
+		replaced string // what is in the file that was replaced
+		removed  bool   // the other one is gone
+	}{
+		{"undone", false, LoseAllUnsynced(), "old", false},
+		{"kept", false, keepNames, "new", true},
+		{"synced", true, LoseAllUnsynced(), "new", true},
+	} {
+		dir := t.TempDir()
+		replaced, removed, tmp := filepath.Join(dir, "replaced"), filepath.Join(dir, "removed"), filepath.Join(dir, "tmp")
+		for _, path := range []string{replaced, removed} {
+			if err := os.WriteFile(path, []byte("old"), 0o600); err != nil {
+				t.Fatalf("%s: write %s: %v", c.name, path, err)
+			}
+		}
+		d := NewDisk()
+		d.LoseNames()
+		f := mustOpen(t, d, tmp)
+		mustWrite(t, f, "new")
+		if err := errors.Join(f.Sync(), f.Close(), os.Rename(tmp, replaced), os.Remove(removed)); err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if c.synced {
+			folder, err := d.Opener()(dir, os.O_RDONLY, 0)
+			if err != nil {
+				t.Fatalf("%s: open the folder: %v", c.name, err)
+			}
+			if err := errors.Join(folder.Sync(), folder.Close()); err != nil {
+				t.Fatalf("%s: sync the folder: %v", c.name, err)
+			}
+		}
+		if err := d.Crash(c.cut); err != nil {
+			t.Fatalf("%s: crash: %v", c.name, err)
+		}
+		if got := readFile(t, replaced); got != c.replaced {
+			t.Errorf("%s: the file that was replaced has %q, want %q", c.name, got, c.replaced)
+		}
+		if _, err := os.Stat(removed); errors.Is(err, os.ErrNotExist) != c.removed {
+			t.Errorf("%s: the file that was removed: %v", c.name, err)
+		}
+		if _, err := os.Stat(tmp); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s: the temporary name is there: %v", c.name, err)
+		}
+	}
+}
+
+// TestKilledAtSync kills a process at its second sync. The next one reads all that
+// was written, and a crash of the machine takes what was not synced.
+func TestKilledAtSync(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "log")
+	d := NewDisk()
+	syncs := 0
+	open := KilledAtSync(d.Opener(), func() bool { syncs++; return syncs > 1 })
+	f, err := open(path, os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	mustWrite(t, f, "synced")
+	if err := f.Sync(); err != nil {
+		t.Fatalf("first sync: %v", err)
+	}
+	mustWrite(t, f, " and not")
+	if err := f.Sync(); !errors.Is(err, ErrKilled) {
+		t.Fatalf("second sync: %v, want ErrKilled", err)
+	}
+	if got := readFile(t, path); got != "synced and not" {
+		t.Fatalf("the next process reads %q", got)
+	}
+	if err := d.Crash(LoseAllUnsynced()); err != nil {
+		t.Fatalf("crash: %v", err)
+	}
+	if got := readFile(t, path); got != "synced" {
+		t.Fatalf("after the crash there is %q", got)
+	}
+}

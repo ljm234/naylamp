@@ -34,7 +34,7 @@ ends with the same state hash on every shard (`TestClusterDST_DeterministicRepla
 | Network partitions | a node cut off from its shard in both directions or in one, then healed | `engine/naylamp/cluster_dst_test.go` |
 | Crashes and restarts | any node, or a shard's current leader, stopped and reopened from its own directory | `engine/naylamp/cluster_dst_test.go` |
 | Clocks | the clock of each node runs at a speed of its own, from a fifth slower to a quarter faster than the network's | `engine/naylamp/cluster_dst_test.go` |
-| Power loss | all three replicas of a group lose power, the followers in the middle of their own writes; every file is cut back to its size at the last fsync, and a new one whose directory was not synced is gone | `engine/faultio/disk.go`, `engine/naylamp/quorum_powerloss_test.go` |
+| Power loss | all three replicas of a group lose power, the followers in the middle of their own writes; every file is cut back to its size at the last fsync, and one that was created, renamed or removed since the last fsync of its directory is as it was then | `engine/faultio/disk.go`, `engine/naylamp/quorum_powerloss_test.go` |
 | Torn and corrupted log tails | in the Raft log, a record cut short by a power loss and a byte that fails its checksum; in the log of `engine/persist`, garbage bytes and a cut at every byte | `engine/raft/persisted_test.go`, `engine/persist/crash_inject_test.go` |
 
 The cluster sweep, `TestClusterDST_Seeded`, runs two shards of three replicas
