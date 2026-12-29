@@ -2,8 +2,8 @@ name: Power
 # Every gate, over three virtual machines of the runner, each with its own
 # kernel, memory, disk and clock. p2.sh and persist.sh cut their power while
 # they write, and one cut says little, so each of the two runs five times, over
-# machines made for it. The other gates run once. The longest job takes some three
-# quarters of an hour, so this runs once a week and when someone asks for it.
+# machines made for it. The other gates run once. The longest job takes about an
+# hour, so this runs once a week and when someone asks for it.
 #
 # What the hosts said, with the seal of each run, is kept for 90 days as an
 # artifact of the run.

@@ -74,7 +74,7 @@ without a password. On the hosts, `p2.sh` also needs `python3`, and `tls.sh` nee
 
 The two lists go in the order of the node ids: 1, 2 and 3. Then, from the root
 of the repository, this runs every gate, one after another, and prints a table at
-the end. It takes some three hours, and `p1.sh` is two of them:
+the end. It takes some two hours, and `p1.sh` is one of them:
 
     ./gate/session.sh
 
