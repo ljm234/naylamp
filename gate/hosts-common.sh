@@ -100,6 +100,7 @@ git_here() { git -C "${TREE}" -c user.name=test -c user.email=test@localhost "$@
 #   N.no-python3     it has no python3
 #   N.clock          its text is how many seconds its clock is ahead
 #   N.not-cut        the power does not go
+#   N.late           it goes two seconds later than in the others
 #   N.cannot-arm     the canary cannot be written
 #   N.not-back       it does not come back
 #   N.clean-restart  what was not synced is there after the restart
@@ -191,6 +192,7 @@ def cut(n):
     except FileExistsError:
         while there_is(n, 'cutting') and not there_is(n, 'down'): time.sleep(0.01)
         return
+    if there_is(n, 'late'): time.sleep(2)
     goes = os.path.getsize(trigger(n)) > 0 and not there_is(n, 'not-cut')
     if goes: open(state(n, 'down'), 'w').close()
     open(trigger(n), 'w').close()

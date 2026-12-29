@@ -279,7 +279,9 @@ row_not-back() {
 row_mutant-keeps() {
 	p2_hosts
 	hot "${L}-hot"
-	phases 240 "${L}-keeps" phase_build phase_pre phase_red_mutation /1.mutant-keeps /2.mutant-keeps phase_red_hosts
+	# The host that loses its data goes first. A write is acknowledged when two
+	# hosts have it, so after that the other two have every one.
+	phases 240 "${L}-keeps" phase_build phase_pre phase_red_mutation /1.mutant-keeps /2.mutant-keeps /1.late /2.late phase_red_hosts
 	row mutant-keeps "pass|pass|fail" "$(verdict "${L}-keeps" P2.red.daemon P2.red.fires P2.red.barrier)" \
 		"a mutant that loses its write on one host of three would pass P2.recover.faithful, so P2.red.barrier fails" "${L}-keeps"
 }
