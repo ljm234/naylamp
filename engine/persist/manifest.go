@@ -38,16 +38,15 @@ type Manifest struct {
 //
 // Layout, little-endian: magic uint32, then SnapshotLSN uint64.
 func WriteManifest(dir string, m Manifest) error {
+	if err := faultio.MakeDir(faultio.OSOpener, dir, 0o750); err != nil {
+		return fmt.Errorf("persist: create manifest dir: %w", err)
+	}
 	return writeManifestWith(dir, m, faultio.OSOpener)
 }
 
 // writeManifestWith takes the opener as an argument. A crash test needs it so
 // an unsynced manifest is lost the same way an unsynced WAL record is.
 func writeManifestWith(dir string, m Manifest, open faultio.Opener) error {
-	if err := os.MkdirAll(dir, 0o750); err != nil {
-		return fmt.Errorf("persist: create manifest dir: %w", err)
-	}
-
 	tmpPath := filepath.Join(dir, tempManifestName)
 	finalPath := filepath.Join(dir, manifestFileName)
 

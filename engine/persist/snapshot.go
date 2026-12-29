@@ -29,16 +29,16 @@ const tempSnapshotName = "snapshot.snap.tmp"
 // needed to rebuild the index. The LSN watermark (how far the WAL is covered)
 // is recorded separately in the manifest, written after this succeeds.
 func WriteSnapshot(dir string, snap hnsw.IndexSnapshot) error {
+	if err := faultio.MakeDir(faultio.OSOpener, dir, 0o750); err != nil {
+		return fmt.Errorf("persist: create snapshot dir: %w", err)
+	}
 	return writeSnapshotWith(dir, snap, faultio.OSOpener)
 }
 
 // writeSnapshotWith takes the opener as an argument. Without it the crash model
-// would cover the WAL and quietly skip the snapshot beside it.
+// would cover the WAL and quietly skip the snapshot beside it. The folder is
+// there, because the log that the snapshot covers is in it.
 func writeSnapshotWith(dir string, snap hnsw.IndexSnapshot, open faultio.Opener) error {
-	if err := os.MkdirAll(dir, 0o750); err != nil {
-		return fmt.Errorf("persist: create snapshot dir: %w", err)
-	}
-
 	tmpPath := filepath.Join(dir, tempSnapshotName)
 	finalPath := filepath.Join(dir, snapshotFileName)
 
@@ -82,16 +82,10 @@ func writeSnapshotFile(path string, snap hnsw.IndexSnapshot, open faultio.Opener
 
 // fsyncDir opens a directory and fsyncs it, so that metadata operations like a
 // rename are persisted. On most filesystems a rename is not durable until the
-// containing directory is synced. The directory is opened like every other file
-// of the engine, so a simulated disk sees it.
+// containing directory is synced.
 func fsyncDir(open faultio.Opener, dir string) error {
-	d, err := open(dir, os.O_RDONLY, 0)
-	if err != nil {
-		return fmt.Errorf("persist: open dir for fsync: %w", err)
-	}
-	defer func() { _ = d.Close() }()
-	if err := d.Sync(); err != nil {
-		return fmt.Errorf("persist: fsync dir: %w", err)
+	if err := faultio.SyncDir(open, dir); err != nil {
+		return fmt.Errorf("persist: %w", err)
 	}
 	return nil
 }

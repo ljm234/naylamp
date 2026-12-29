@@ -44,8 +44,12 @@
 package faultio
 
 import (
+	"errors"
+	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"syscall"
 )
 
 // File is what a durable write path needs from the file it appends to. It is
@@ -80,4 +84,45 @@ func OSOpener(path string, flag int, perm os.FileMode) (File, error) {
 		return nil, err
 	}
 	return f, nil
+}
+
+// SyncDir syncs a folder, which makes the names in it durable. The folder is
+// opened like every other file of the engine, so a simulated disk sees it.
+func SyncDir(open Opener, dir string) error {
+	d, err := open(dir, os.O_RDONLY, 0)
+	if err != nil {
+		return fmt.Errorf("open dir for fsync: %w", err)
+	}
+	defer func() { _ = d.Close() }()
+	if err := d.Sync(); err != nil {
+		return fmt.Errorf("fsync dir: %w", err)
+	}
+	return nil
+}
+
+// MakeDir makes a folder, and the ones above it that are missing, and syncs the
+// folder that holds each one before anything goes in it. The name of a new folder
+// can be lost with the power like the one of a new file, and all that was synced
+// inside goes with it.
+//
+// The holder of a folder that was there is synced too, because whoever made it
+// may not have done so. That is one level: the ones above are left to whoever
+// made them. When the holder cannot be synced, because this user may not read it
+// or its file system syncs no folders, it is left as it is.
+func MakeDir(open Opener, dir string, perm os.FileMode) error {
+	if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
+		if err := MakeDir(open, filepath.Dir(dir), perm); err != nil {
+			return err
+		}
+	}
+	if err := os.MkdirAll(dir, perm); err != nil {
+		return err
+	}
+	// The system finds the holder, and not the text of the path, because dir can
+	// be a link.
+	err := SyncDir(open, dir+string(filepath.Separator)+"..")
+	if errors.Is(err, os.ErrPermission) || errors.Is(err, syscall.EINVAL) || errors.Is(err, errors.ErrUnsupported) {
+		return nil
+	}
+	return err
 }

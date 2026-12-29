@@ -4,6 +4,7 @@ import (
 	"errors"
 	"math/rand/v2"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"naylamp/engine/faultio"
@@ -340,6 +341,41 @@ func assertOracleSurvived(t *testing.T, seed uint64, dir string, oracle *crashOr
 		checked++
 		if checked >= 5 {
 			break
+		}
+	}
+}
+
+// TestDropUnsynced_ANewFolderSurvivesPowerLoss opens the log in a folder that is not
+// there yet, and in one that someone made just before and did not sync. If the
+// name of the folder were lost with the power, every acknowledged record would be.
+func TestDropUnsynced_ANewFolderSurvivesPowerLoss(t *testing.T) {
+	for _, made := range []bool{false, true} {
+		outer := filepath.Join(t.TempDir(), "outer")
+		dir := filepath.Join(outer, "data")
+		disk := faultio.NewDisk()
+		if made {
+			if err := os.Mkdir(outer, 0o700); err != nil {
+				t.Fatalf("make %s: %v", outer, err)
+			}
+			disk.LoseNames(dir)
+			if err := os.Mkdir(dir, 0o700); err != nil {
+				t.Fatalf("make %s: %v", dir, err)
+			}
+		} else {
+			disk.LoseNames(outer, dir)
+		}
+		wal, err := openWALWith(dir, FsyncAlways, defaultSegmentBytes, disk.Opener())
+		if err != nil {
+			t.Fatalf("made before %v: open: %v", made, err)
+		}
+		if _, err := wal.Append(OpUpsert, vector.Vector{ID: 1, Data: []float32{1, 2}}); err != nil {
+			t.Fatalf("made before %v: append: %v", made, err)
+		}
+		if err := disk.Crash(faultio.LoseAllUnsynced()); err != nil {
+			t.Fatalf("made before %v: crash: %v", made, err)
+		}
+		if got, err := ReadAllRecords(dir); err != nil || len(got) != 1 {
+			t.Fatalf("made before %v: %d records came back and not 1: %v", made, len(got), err)
 		}
 	}
 }

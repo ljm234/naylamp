@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"naylamp/engine/faultio"
@@ -372,5 +373,43 @@ func TestDropUnsynced_WithoutFsyncASnapshotIsLost(t *testing.T) {
 	}
 	if _, _, got, _, err := OpenStorage(dir, 256); err == nil {
 		t.Fatalf("a storage whose fsync does nothing opened after a power cut, with %+v", got)
+	}
+}
+
+// TestDropUnsynced_ANewFolderSurvivesPowerLoss opens the log in a folder that is not
+// there yet, and in one that someone made just before and did not sync. If the
+// name of the folder were lost with the power, every acknowledged entry would be.
+func TestDropUnsynced_ANewFolderSurvivesPowerLoss(t *testing.T) {
+	for _, made := range []bool{false, true} {
+		outer := filepath.Join(t.TempDir(), "outer")
+		dir := filepath.Join(outer, "data")
+		disk := faultio.NewDisk()
+		if made {
+			if err := os.Mkdir(outer, 0o700); err != nil {
+				t.Fatalf("make %s: %v", outer, err)
+			}
+			disk.LoseNames(dir)
+			if err := os.Mkdir(dir, 0o700); err != nil {
+				t.Fatalf("make %s: %v", dir, err)
+			}
+		} else {
+			disk.LoseNames(outer, dir)
+		}
+		s, _, _, _, err := OpenStorageWith(dir, 256, disk.Opener())
+		if err != nil {
+			t.Fatalf("made before %v: open: %v", made, err)
+		}
+		acked := appendBatches(s, 1, nil)
+		if err := disk.Crash(faultio.LoseAllUnsynced()); err != nil {
+			t.Fatalf("made before %v: crash: %v", made, err)
+		}
+		back, _, _, recovered, err := OpenStorage(dir, 256)
+		if err != nil {
+			t.Fatalf("made before %v: open again: %v", made, err)
+		}
+		_ = back.Close()
+		if len(acked) == 0 || len(recovered) != len(acked) {
+			t.Fatalf("made before %v: %d entries were acknowledged and %d came back", made, len(acked), len(recovered))
+		}
 	}
 }

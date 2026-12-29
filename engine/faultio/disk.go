@@ -63,6 +63,13 @@ type Disk struct {
 	// LoseNames. seen has the folders whose files are tracked already.
 	loseNames bool
 	seen      map[string]bool
+	folders   []*newFolder
+}
+
+// newFolder is a folder that was not there when the Disk was told of it.
+type newFolder struct {
+	path  string
+	named bool // the folder that holds it was synced after it was made
 }
 
 // trackedFile is one file on the simulated disk. It is identified by what
@@ -92,11 +99,21 @@ func (d *Disk) SkipRealSync() { d.barrier = func(*os.File) error { return nil } 
 // synced inside it, and one that was replaced or removed is back. Real file
 // systems often keep it, and none has to. The policy of the crash says for each
 // name which of the two it is. LoseNames goes before the first file is opened.
-func (d *Disk) LoseNames() {
+//
+// A new folder can go in the same way, with all that it holds. The Disk does not
+// see how one is made, so the ones that the test expects to be new are named
+// here, before they exist.
+func (d *Disk) LoseNames(folders ...string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.loseNames = true
 	d.seen = map[string]bool{}
+	for _, f := range folders {
+		if _, err := os.Lstat(f); !errors.Is(err, os.ErrNotExist) {
+			panic("faultio: " + f + " is there already, so it is not a new folder")
+		}
+		d.folders = append(d.folders, &newFolder{path: filepath.Clean(f)})
+	}
 }
 
 // Opener returns the Opener to hand to the code under test. A folder opened with
@@ -455,6 +472,18 @@ func (d *Disk) crashLocked(cut CutPolicy) error {
 			note(name, size-at)
 		}
 	}
+	for _, nf := range d.folders {
+		if nf.named {
+			continue
+		}
+		stays, err := ask(nf.path, 0, 1)
+		if err == nil && stays == 0 {
+			err = os.RemoveAll(nf.path)
+		}
+		if err != nil {
+			return fmt.Errorf("faultio: undo the folder %s at crash: %w", nf.path, err)
+		}
+	}
 	return nil
 }
 
@@ -559,6 +588,11 @@ func (df *diskFile) Sync() error {
 	}
 	if df.folder != "" {
 		df.disk.syncNames(df.folder)
+		for _, nf := range df.disk.folders {
+			if _, err := os.Lstat(nf.path); err == nil && filepath.Dir(nf.path) == df.folder {
+				nf.named = true
+			}
+		}
 		return nil
 	}
 	fi, err := df.f.Stat()

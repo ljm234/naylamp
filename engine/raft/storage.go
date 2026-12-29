@@ -120,7 +120,7 @@ func OpenStorageWith(dir string, maxSegBytes int64, open faultio.Opener) (*Stora
 	if maxSegBytes <= 0 {
 		maxSegBytes = DefaultMaxSegmentBytes
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := faultio.MakeDir(open, dir, 0o700); err != nil {
 		return nil, HardState{}, nil, nil, fmt.Errorf("raft: create dir: %w", err)
 	}
 	hs, err := readHardState(filepath.Join(dir, hardStateFile))
@@ -599,17 +599,10 @@ func decodeEntryPayload(payload []byte) (Entry, error) {
 	return e, nil
 }
 
-// fsyncDir makes directory mutations (create, rename, remove) durable. The
-// directory is opened like every other file of the engine, so a simulated disk
-// sees it.
+// fsyncDir makes directory mutations (create, rename, remove) durable.
 func fsyncDir(open faultio.Opener, dir string) error {
-	d, err := open(dir, os.O_RDONLY, 0)
-	if err != nil {
-		return fmt.Errorf("raft: open dir for fsync: %w", err)
-	}
-	defer func() { _ = d.Close() }()
-	if err := d.Sync(); err != nil {
-		return fmt.Errorf("raft: fsync dir: %w", err)
+	if err := faultio.SyncDir(open, dir); err != nil {
+		return fmt.Errorf("raft: %w", err)
 	}
 	return nil
 }

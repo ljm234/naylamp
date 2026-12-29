@@ -5,6 +5,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 )
 
@@ -790,5 +791,107 @@ func TestKilledAtSync(t *testing.T) {
 	}
 	if got := readFile(t, path); got != "synced" {
 		t.Fatalf("after the crash there is %q", got)
+	}
+}
+
+// TestMakeDir_ANewFolderIsNotLost makes a folder inside another new one, syncs a
+// file there, and cuts the power. With os.MkdirAll in the place of MakeDir the two
+// folders are gone, and the file with them.
+func TestMakeDir_ANewFolderIsNotLost(t *testing.T) {
+	for _, durable := range []bool{true, false} {
+		outer := filepath.Join(t.TempDir(), "outer")
+		inner := filepath.Join(outer, "inner")
+		d := NewDisk()
+		d.LoseNames(outer, inner)
+		mkdir := os.MkdirAll
+		if durable {
+			mkdir = func(dir string, perm os.FileMode) error { return MakeDir(d.Opener(), dir, perm) }
+		}
+		if err := mkdir(inner, 0o700); err != nil {
+			t.Fatalf("make %s: %v", inner, err)
+		}
+		f := mustOpen(t, d, filepath.Join(inner, "file"))
+		mustWrite(t, f, "synced")
+		if err := f.Sync(); err != nil {
+			t.Fatalf("sync the file: %v", err)
+		}
+		if err := SyncDir(d.Opener(), inner); err != nil {
+			t.Fatalf("sync its folder: %v", err)
+		}
+		if err := d.Crash(LoseAllUnsynced()); err != nil {
+			t.Fatalf("crash: %v", err)
+		}
+		_, err := os.Stat(outer)
+		if there := err == nil; there != durable {
+			t.Fatalf("the new folder is there: %v, want %v", there, durable)
+		}
+		if durable && readFile(t, filepath.Join(inner, "file")) != "synced" {
+			t.Fatal("the file came back without what was synced")
+		}
+	}
+}
+
+// TestMakeDir_GoesOnWhereAnotherEnded ends a first call at each of its syncs, as
+// a process that is killed there, and makes the same folder again. The names
+// that the first one did not sync have to be durable after the second.
+func TestMakeDir_GoesOnWhereAnotherEnded(t *testing.T) {
+	const folders = 3
+	for ends := range folders {
+		dir := t.TempDir()
+		var fresh []string
+		for range folders {
+			dir = filepath.Join(dir, "new")
+			fresh = append(fresh, dir)
+		}
+		d := NewDisk()
+		d.LoseNames(fresh...)
+		syncs := 0
+		err := MakeDir(KilledAtSync(d.Opener(), func() bool { syncs++; return syncs > ends }), dir, 0o700)
+		if !errors.Is(err, ErrKilled) {
+			t.Fatalf("the first call did not end at sync %d: %v", ends+1, err)
+		}
+		if err := MakeDir(d.Opener(), dir, 0o700); err != nil {
+			t.Fatalf("the second call: %v", err)
+		}
+		if err := d.Crash(LoseAllUnsynced()); err != nil {
+			t.Fatalf("crash: %v", err)
+		}
+		if _, err := os.Stat(dir); err != nil {
+			t.Fatalf("the first call ended at sync %d, and a folder is lost: %v", ends+1, err)
+		}
+	}
+}
+
+// badSync is a file whose sync fails.
+type badSync struct {
+	File
+	err error
+}
+
+func (f badSync) Sync() error { return f.err }
+
+// TestMakeDir_AHolderThatCannotBeSynced gives a folder that is there and whose
+// holder answers with an error. The ones that say that it cannot be synced here
+// are let go, and the one of a disk that fails is not.
+func TestMakeDir_AHolderThatCannotBeSynced(t *testing.T) {
+	for _, c := range []struct {
+		opened, synced error
+		fails          bool
+	}{
+		{opened: syscall.EACCES},
+		{synced: syscall.EINVAL},
+		{synced: syscall.ENOTSUP},
+		{synced: syscall.EIO, fails: true},
+	} {
+		err := MakeDir(func(path string, flag int, perm os.FileMode) (File, error) {
+			if c.opened != nil {
+				return nil, &os.PathError{Op: "open", Path: path, Err: c.opened}
+			}
+			f, err := OSOpener(path, flag, perm)
+			return badSync{f, &os.PathError{Op: "sync", Path: path, Err: c.synced}}, err
+		}, t.TempDir(), 0o700)
+		if fails := err != nil; fails != c.fails {
+			t.Errorf("open says %v and sync %v: MakeDir gives %v", c.opened, c.synced, err)
+		}
 	}
 }

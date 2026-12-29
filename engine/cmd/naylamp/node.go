@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"naylamp/engine/cluster"
+	"naylamp/engine/faultio"
 	"naylamp/engine/naylamp"
 )
 
@@ -51,7 +52,7 @@ func runNode(args []string) {
 	nid := cluster.NodeID(id)
 	logger := log.New(os.Stderr, fmt.Sprintf("node %d: ", id), log.LstdFlags)
 
-	if err := os.MkdirAll(dir, 0o750); err != nil {
+	if err := faultio.MakeDir(faultio.OSOpener, dir, 0o750); err != nil {
 		logger.Fatalf("mkdir %s: %v", dir, err)
 	}
 

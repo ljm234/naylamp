@@ -70,7 +70,7 @@ func openWAL(dir string, policy FsyncPolicy, segmentBytes int64) (*WAL, error) {
 // openWALWith is the full constructor. The opener is the seam a durability test
 // reaches through; every other caller wants openWAL.
 func openWALWith(dir string, policy FsyncPolicy, segmentBytes int64, open faultio.Opener) (*WAL, error) {
-	if err := os.MkdirAll(dir, 0o750); err != nil {
+	if err := faultio.MakeDir(open, dir, 0o750); err != nil {
 		return nil, fmt.Errorf("persist: create wal dir: %w", err)
 	}
 
