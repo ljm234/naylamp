@@ -88,7 +88,7 @@ phases() {
 			esac
 		done
 		COMPLETED=1
-		EXPECTED="P2.pre.fleet P2.workload.acked P2.cut.fired P2.cut.bytes P2.cut.inflight P2.recover.acked P2.recover.faithful P2.red.daemon P2.red.barrier P2.red.fires P2.hygiene"
+		EXPECTED="P2.pre.fleet P2.workload.acked P2.cut.fired P2.cut.bytes P2.cut.inflight P2.recover.boots P2.recover.acked P2.recover.faithful P2.red.daemon P2.red.barrier P2.red.fires P2.hygiene"
 		final_verdict
 	' phases "$@"
 }
@@ -210,6 +210,16 @@ row_no-end() {
 	restore
 }
 
+row_no-start() {
+	p2_hosts
+	hot "${L}-hot"
+	change cluster.sh 'NAYLAMP_TLS_KEY=certs/node-${n}-key.pem' 'NAYLAMP_TLS_KEY=certs/none.pem'
+	phases 240 "${L}-no-start" phase_build phase_pre phase_cut LEADER_MAX=5 phase_recover
+	row no-start "fail|pass|3" "$(verdict "${L}-no-start" P2.recover.boots P2.recover.faithful)|$(grep -c 'node [123] did not come back.*certs/none.pem' "${L}-no-start")" \
+		"a node that does not start after the cut is not waited for, and the gate says how its log ends" "${L}-no-start"
+	restore
+}
+
 row_clean-restart() {
 	p2_hosts
 	hot "${L}-hot"
@@ -286,4 +296,4 @@ row_unreadable() {
 		"a host that does not answer is not a clean host" "${L}-unread"
 }
 
-run_rows "session again twice bad-hosts clock width no-answer never input no-end clean-restart not-cut not-armed none-armed not-back mutant-keeps not-the-mutant mutant-left unreadable" "$@"
+run_rows "session again twice bad-hosts clock width no-answer never input no-end no-start clean-restart not-cut not-armed none-armed not-back mutant-keeps not-the-mutant mutant-left unreadable" "$@"

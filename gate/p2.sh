@@ -1329,7 +1329,7 @@ phase_recover_start_hosts() {
 		fi
 		v="$(wait_for_listening "$n" 120 "${LISTEN_BEFORE_HOSTS[$n]}" "${t0}")" \
 			&& { ready=$((ready + 1)); note "node ${n} announced listening again ${v} s after the relaunch, count above ${LISTEN_BEFORE_HOSTS[$n]}"; } \
-			|| fail "P2.recover.boots: node ${n} never announced listening above its earlier count of ${LISTEN_BEFORE_HOSTS[$n]} within 120 s (${v} s elapsed)"
+			|| fail "P2.recover.boots: node ${n} did not come back: ${v} s after the relaunch it has ended or has not said that it listens. Its log ends with: $(last_words "$n")"
 	done
 	[ "${CHECK_FAILED}" -eq 0 ] && pass "P2.recover.boots: the ${ready} replicas started from their own directories, and their cold copies were taken before any of them did"
 	end_check P2.recover.boots
@@ -1349,14 +1349,25 @@ listening_lines_on() {
 	printf '%s' "${v}"
 }
 
+# last_words <n> [log]: the last line of the log of a node that should be running.
+# When it has ended, that line says why.
+last_words() {
+	local v
+	v="$(read_on "$1" "0 1" "tail -n 1 ${2:-naylamp/logs/node.log} 2>/dev/null")" || v="(it could not be read)"
+	on_one_line "${v:-(nothing)}"
+}
+
 # wait_for_listening <n> <seconds> <previous count> <starting instant>:
 # waits until that host says it listens more times than before and its pid file
-# names a live process, up to a limit. The time it prints counts from the
-# starting instant, which is the same for the three.
+# names a live process, up to a limit. A node that has ended is not waited for.
+# The time it prints counts from the starting instant, which is the same for the
+# three.
 wait_for_listening() {
-	local n="$1" limit="$2" before="$3" t0="$4" i=0 now_n
+	local n="$1" limit="$2" before="$3" t0="$4" i=0 now_n alive
 	while [ "${i}" -lt "${limit}" ]; do
-		if now_n="$(listening_lines_on "${n}")" && [ "${now_n}" -gt "${before}" ] && alive_on "${n}"; then
+		alive=0; alive_on "${n}" || alive=$?
+		[ "${alive}" -ne 1 ] || break
+		if [ "${alive}" -eq 0 ] && now_n="$(listening_lines_on "${n}")" && [ "${now_n}" -gt "${before}" ]; then
 			delta "${t0}" "$(now)"
 			return 0
 		fi
@@ -1758,11 +1769,11 @@ phase_hygiene_hosts() {
 	for n in "${NODE_IDS[@]}"; do
 		if alive_on "$n"; then
 			up=$((up + 1))
+		else
+			fail "P2.hygiene: the real node ${n} did not come back after this run stopped it for the mutant, and its log ends with: $(last_words "$n")"
 		fi
 	done
-	if [ "${up}" -ne "${#NODE_IDS[@]}" ]; then
-		fail "P2.hygiene: ${up} of ${#NODE_IDS[@]} real nodes are up after this run stopped them for the mutant"
-	elif ! wait_for_query 1; then
+	if [ "${up}" -eq "${#NODE_IDS[@]}" ] && ! wait_for_query 1; then
 		fail "P2.hygiene: the real nodes are up and served no query in ${LEADER_MAX} seconds; the client said last: $(on_one_line "${ANSWER}")"
 	fi
 	# 4. this machine, as in the rehearsal
@@ -1812,6 +1823,8 @@ start_mutant_build() {
 		live_sha="$(live_binary_sha "$n" 'naylamp/naylampd-mutant.pid')" || live_sha=""
 		if identity_confirmed "${live_sha}" "${mutant_sha}" "${sha_real}"; then
 			note "node ${n} is running the mutant, ${live_sha:0:16}. The real build is ${sha_real:0:16}"
+		elif [ -z "${live_sha}" ]; then
+			fail "P2.red.daemon: the mutant is not running on node ${n}, and its log ends with: $(last_words "$n" naylamp/logs/mutant.log)"
 		else
 			fail "P2.red.daemon: node ${n} is running [${live_sha:0:16}], and the mutant is ${mutant_sha:0:16}"
 		fi
