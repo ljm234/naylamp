@@ -54,7 +54,7 @@ func newPowerLossCluster(t *testing.T, seed uint64, mkOpener func(*faultio.Disk)
 	}
 	for _, id := range c.ids {
 		c.dirs[id] = t.TempDir()
-		disk := faultio.NewDisk(faultio.SyncFsync)
+		disk := faultio.NewDisk()
 		c.disks[id] = disk
 		n, err := OpenNode(c.dirs[id], id, c.cfg, 3, testRNG(seed*0x100000001B3+uint64(id)), NodeOptions{Opener: mkOpener(disk)})
 		if err != nil {

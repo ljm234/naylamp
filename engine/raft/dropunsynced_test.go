@@ -74,7 +74,7 @@ func runStoragePowerLoss(t *testing.T, seed uint64) bool {
 	// issues so pass two can cut the power inside it. A node that fsyncs before
 	// it acknowledges has nothing unsynced while it sits still, so a crash at
 	// rest leaves the log exactly as an orderly shutdown would.
-	counting := faultio.NewDisk(faultio.SyncFsync)
+	counting := faultio.NewDisk()
 	countS, _, _, _, err := OpenStorageWith(t.TempDir(), 256, counting.Opener())
 	if err != nil {
 		t.Fatalf("seed %d: open for counting: %v", seed, err)
@@ -100,7 +100,7 @@ func runStoragePowerLoss(t *testing.T, seed uint64) bool {
 	cutAt := firstAck + 1 + faultRNG.IntN(totalWrites-firstAck)
 
 	dir := t.TempDir()
-	disk := faultio.NewDisk(faultio.SyncFsync)
+	disk := faultio.NewDisk()
 	disk.LoseNames() // the segments rotate, and a new one has to stay too
 	s, _, _, _, err := OpenStorageWith(dir, 256, disk.Opener())
 	if err != nil {
@@ -149,7 +149,7 @@ func runStorageNoBarrier(t *testing.T, seed uint64) (acked, survived int) {
 	t.Helper()
 	dir := t.TempDir()
 
-	disk := faultio.NewDisk(faultio.SyncFsync)
+	disk := faultio.NewDisk()
 	s, _, _, _, err := OpenStorageWith(dir, 256, faultio.DeafBarrier(disk.Opener()))
 	if err != nil {
 		t.Fatalf("seed %d: open: %v", seed, err)
@@ -215,7 +215,7 @@ func appendBatches(s *Storage, seed uint64, onAck func()) []Entry {
 // that SaveHardState acknowledged has to come back exactly.
 func TestDropUnsynced_HardStateSurvivesPowerLoss(t *testing.T) {
 	dir := t.TempDir()
-	disk := faultio.NewDisk(faultio.SyncFsync)
+	disk := faultio.NewDisk()
 	s, _, _, _, err := OpenStorageWith(dir, 256, disk.Opener())
 	if err != nil {
 		t.Fatalf("open: %v", err)
@@ -254,7 +254,7 @@ func TestDropUnsynced_HardStateSurvivesPowerLoss(t *testing.T) {
 // counts too: refusing to start is not a node voting twice.
 func TestDropUnsynced_WithoutFsyncTheHardStateIsLost(t *testing.T) {
 	dir := t.TempDir()
-	disk := faultio.NewDisk(faultio.SyncFsync)
+	disk := faultio.NewDisk()
 	s, _, _, _, err := OpenStorageWith(dir, 256, faultio.DeafBarrier(disk.Opener()))
 	if err != nil {
 		t.Fatalf("open: %v", err)
@@ -312,7 +312,7 @@ func TestDropUnsynced_ASnapshotSurvivesPowerLoss(t *testing.T) {
 		cuts := 0
 		for at, last := 1, false; !last; at++ {
 			dir := t.TempDir()
-			disk := faultio.NewDisk(faultio.SyncFsync)
+			disk := faultio.NewDisk()
 			left := 0
 			s, _, _, _, err := OpenStorageWith(dir, 256, func(path string, flag int, perm os.FileMode) (faultio.File, error) {
 				f, err := disk.Opener()(path, flag, perm)
@@ -359,7 +359,7 @@ func TestDropUnsynced_ASnapshotSurvivesPowerLoss(t *testing.T) {
 // does nothing, a snapshot that was saved must not come back.
 func TestDropUnsynced_WithoutFsyncASnapshotIsLost(t *testing.T) {
 	dir := t.TempDir()
-	disk := faultio.NewDisk(faultio.SyncFsync)
+	disk := faultio.NewDisk()
 	s, _, _, _, err := OpenStorageWith(dir, 256, faultio.DeafBarrier(disk.Opener()))
 	if err != nil {
 		t.Fatalf("open: %v", err)

@@ -58,7 +58,7 @@ func restoredRaft(t *testing.T, dir string) (*Raft, []Entry, error) {
 // open, and the accessor would not be asked anything.
 func TestPersisted_WithoutFsyncNothingIsPersisted(t *testing.T) {
 	dir := t.TempDir()
-	disk := faultio.NewDisk(faultio.SyncFsync)
+	disk := faultio.NewDisk()
 	honest, deaf := disk.Opener(), faultio.DeafBarrier(disk.Opener())
 	s, _, _, _, err := OpenStorageWith(dir, 256, func(path string, flag int, perm os.FileMode) (faultio.File, error) {
 		if strings.HasPrefix(filepath.Base(path), hardStateFile) {
@@ -107,7 +107,7 @@ func TestPersisted_TornTailIsNotPersisted(t *testing.T) {
 	opened := 0
 	for seed := uint64(1); seed <= 12; seed++ {
 		// Pass one, on a directory thrown away, to learn where the writes fall.
-		counting := faultio.NewDisk(faultio.SyncFsync)
+		counting := faultio.NewDisk()
 		countS, _, _, _, cerr := OpenStorageWith(t.TempDir(), 256, counting.Opener())
 		if cerr != nil {
 			t.Fatalf("seed %d: open for counting: %v", seed, cerr)
@@ -139,7 +139,7 @@ func TestPersisted_TornTailIsNotPersisted(t *testing.T) {
 		cutAt := firstAck + 1 + faultRNG.IntN(total-firstAck)
 
 		dir := t.TempDir()
-		disk := faultio.NewDisk(faultio.SyncFsync)
+		disk := faultio.NewDisk()
 		s, _, _, _, oerr := OpenStorageWith(dir, 256, disk.Opener())
 		if oerr != nil {
 			t.Fatalf("seed %d: open: %v", seed, oerr)
@@ -259,7 +259,7 @@ func TestPersisted_AppendedAfterOpenIsNotPersisted(t *testing.T) {
 // all of it.
 func TestPersisted_FsyncedEntriesArePersisted(t *testing.T) {
 	dir := t.TempDir()
-	disk := faultio.NewDisk(faultio.SyncFsync)
+	disk := faultio.NewDisk()
 	s, _, _, _, err := OpenStorageWith(dir, 256, disk.Opener())
 	if err != nil {
 		t.Fatalf("open: %v", err)

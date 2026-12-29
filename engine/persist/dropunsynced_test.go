@@ -91,7 +91,7 @@ func runPowerLossSeed(t *testing.T, seed uint64, dim int, policy FsyncPolicy) bo
 	// the barrier after the flush depends on the policy, and skipping the
 	// barrier here turns a pass that costs one fsync per record into one that
 	// costs none.
-	countingDisk := faultio.NewDisk(faultio.SyncFsync)
+	countingDisk := faultio.NewDisk()
 	countDB, err := openWith(t.TempDir(), vector.CosineDistance, FsyncNever, seed, DefaultCompactionPolicy, countingDisk.Opener())
 	if err != nil {
 		t.Fatalf("seed %d: open for counting: %v", seed, err)
@@ -116,7 +116,7 @@ func runPowerLossSeed(t *testing.T, seed uint64, dim int, policy FsyncPolicy) bo
 	cutAt := 2 + faultRNG.IntN(totalWrites-1)
 
 	dir := t.TempDir()
-	disk := faultio.NewDisk(faultio.SyncFsync)
+	disk := faultio.NewDisk()
 	disk.LoseNames()
 	db, err := openWith(dir, vector.CosineDistance, policy, seed, DefaultCompactionPolicy, disk.Opener())
 	if err != nil {
@@ -162,7 +162,7 @@ func runNoFsyncSeed(t *testing.T, seed uint64, dim int) (acked, survived int) {
 	t.Helper()
 	dir := t.TempDir()
 
-	disk := faultio.NewDisk(faultio.SyncFsync)
+	disk := faultio.NewDisk()
 	db, err := openWith(dir, vector.CosineDistance, FsyncNever, seed, DefaultCompactionPolicy, disk.Opener())
 	if err != nil {
 		t.Fatalf("seed %d: open: %v", seed, err)
@@ -184,7 +184,7 @@ func runNoFsyncSeed(t *testing.T, seed uint64, dim int) (acked, survived int) {
 // there, including the ones in a segment that was created a moment before.
 func TestDropUnsynced_ANewSegmentSurvivesPowerLoss(t *testing.T) {
 	dir := t.TempDir()
-	disk := faultio.NewDisk(faultio.SyncFsync)
+	disk := faultio.NewDisk()
 	disk.LoseNames()
 	wal, err := openWALWith(dir, FsyncAlways, 256, disk.Opener())
 	if err != nil {

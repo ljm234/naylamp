@@ -100,7 +100,7 @@ func runCheckpointCutSeed(t *testing.T, k int, segmentBytes int64, acked int) (f
 	t.Helper()
 
 	dir := t.TempDir()
-	disk := faultio.NewDisk(faultio.SyncFsync)
+	disk := faultio.NewDisk()
 	open := disk.Opener()
 
 	lastLSN, snap := seedWALForCheckpoint(t, dir, segmentBytes, acked, open)
@@ -129,7 +129,7 @@ func countCheckpointWrites(t *testing.T, segmentBytes int64, acked int) int {
 	t.Helper()
 
 	dir := t.TempDir()
-	disk := faultio.NewDisk(faultio.SyncFsync)
+	disk := faultio.NewDisk()
 	open := disk.Opener()
 
 	lastLSN, snap := seedWALForCheckpoint(t, dir, segmentBytes, acked, open)

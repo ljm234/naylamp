@@ -42,7 +42,7 @@ func Open(dir string, metric vector.MetricFunc, policy FsyncPolicy, seed uint64)
 // gives each node of the index its layer, for the records that are replayed and
 // for every later upsert.
 func OpenWithPolicy(dir string, metric vector.MetricFunc, policy FsyncPolicy, seed uint64, compaction CompactionPolicy) (*DB, error) {
-	return openWith(dir, metric, policy, seed, compaction, openerFor(policy))
+	return openWith(dir, metric, policy, seed, compaction, faultio.OSOpener)
 }
 
 // openWith takes the opener as an argument, which is how a durability test puts

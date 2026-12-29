@@ -44,7 +44,7 @@ func readFile(t *testing.T, path string) string {
 func TestDisk_CrashKeepsExactlyWhatWasSynced(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "log")
-	d := NewDisk(SyncFsync)
+	d := NewDisk()
 
 	f := mustOpen(t, d, path)
 	mustWrite(t, f, "durable-")
@@ -73,7 +73,7 @@ func TestDisk_CrashKeepsExactlyWhatWasSynced(t *testing.T) {
 func TestDisk_SecondSyncMovesTheBoundary(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "log")
-	d := NewDisk(SyncFsync)
+	d := NewDisk()
 
 	f := mustOpen(t, d, path)
 	for _, chunk := range []string{"one.", "two.", "three."} {
@@ -103,7 +103,7 @@ func TestDisk_LoseSuffixNeverEatsSyncedBytes(t *testing.T) {
 	for seed := uint64(1); seed <= 200; seed++ {
 		dir := t.TempDir()
 		path := filepath.Join(dir, "log")
-		d := NewDisk(SyncFsync)
+		d := NewDisk()
 
 		f := mustOpen(t, d, path)
 		mustWrite(t, f, synced)
@@ -144,7 +144,7 @@ func TestDisk_LoseSuffixNeverEatsSyncedBytes(t *testing.T) {
 // would follow the order in which the files were opened, and agree.
 func TestDisk_CrashVisitsFilesInSortedOrder(t *testing.T) {
 	dir := t.TempDir()
-	d := NewDisk(SyncFsync)
+	d := NewDisk()
 
 	// Deliberately created in an order that is neither sorted nor its reverse.
 	created := []string{"gamma", "alpha", "epsilon", "beta", "delta"}
@@ -183,7 +183,7 @@ func TestDisk_CrashVisitsFilesInSortedOrder(t *testing.T) {
 func TestDisk_SameSeedSameCuts(t *testing.T) {
 	run := func(seed uint64) []string {
 		dir := t.TempDir()
-		d := NewDisk(SyncFsync)
+		d := NewDisk()
 		names := []string{"alpha", "beta", "gamma", "delta", "epsilon"}
 		for _, name := range names {
 			f := mustOpen(t, d, filepath.Join(dir, name))
@@ -220,7 +220,7 @@ func TestDisk_SameSeedSameCuts(t *testing.T) {
 func TestDisk_RefusesWorkAfterTheCrash(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "log")
-	d := NewDisk(SyncFsync)
+	d := NewDisk()
 
 	f := mustOpen(t, d, path)
 	mustWrite(t, f, "before")
@@ -253,7 +253,7 @@ func TestDisk_RefusesWorkAfterTheCrash(t *testing.T) {
 func TestDisk_ArmedCrashFiresMidStream(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "log")
-	d := NewDisk(SyncFsync)
+	d := NewDisk()
 
 	f := mustOpen(t, d, path)
 	mustWrite(t, f, "first.")
@@ -289,7 +289,7 @@ func TestDisk_ArmedCrashFiresMidStream(t *testing.T) {
 // that silently never fires, which would turn a durability test green by
 // removing the fault rather than surviving it.
 func TestDisk_ArmingRejectsANonPositiveCount(t *testing.T) {
-	d := NewDisk(SyncFsync)
+	d := NewDisk()
 	if err := d.ArmCrashAfter(0, LoseAllUnsynced()); err == nil {
 		t.Fatal("arming with a count of zero was accepted")
 	}
@@ -304,7 +304,7 @@ func TestDisk_ArmingRejectsANonPositiveCount(t *testing.T) {
 func TestDisk_RejectsACutBelowTheFsync(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "log")
-	d := NewDisk(SyncFsync)
+	d := NewDisk()
 
 	f := mustOpen(t, d, path)
 	mustWrite(t, f, "0123456789")
@@ -329,7 +329,7 @@ func TestDisk_TruncatingOpenIsNotDurable(t *testing.T) {
 	if err := os.WriteFile(path, []byte("stale content from a previous life"), 0o600); err != nil {
 		t.Fatalf("seed the file: %v", err)
 	}
-	d := NewDisk(SyncFsync)
+	d := NewDisk()
 	f, err := d.Opener()(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		t.Fatalf("open: %v", err)
@@ -351,7 +351,7 @@ func TestDisk_TruncatingOpenIsNotDurable(t *testing.T) {
 func TestDisk_ReplacingAFileTwiceIsNotDurable(t *testing.T) {
 	dir := t.TempDir()
 	path, tmp := filepath.Join(dir, "state"), filepath.Join(dir, "state.tmp")
-	d := NewDisk(SyncFsync)
+	d := NewDisk()
 	write := func(content string) File {
 		f, err := d.Opener()(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 		if err != nil {
@@ -388,7 +388,7 @@ func TestDisk_ReplacingAFileTwiceIsNotDurable(t *testing.T) {
 // Disk already synced, and writes it again without syncing it.
 func TestDisk_TruncatingAKnownFileIsNotDurable(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "file")
-	d := NewDisk(SyncFsync)
+	d := NewDisk()
 	f := mustOpen(t, d, path)
 	mustWrite(t, f, "synced")
 	if err := f.Sync(); err != nil {
@@ -413,7 +413,7 @@ func TestDisk_TruncatingAKnownFileIsNotDurable(t *testing.T) {
 func TestDisk_ReopenDoesNotLaunderUnsyncedBytes(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "log")
-	d := NewDisk(SyncFsync)
+	d := NewDisk()
 
 	f := mustOpen(t, d, path)
 	mustWrite(t, f, "synced")
@@ -443,7 +443,7 @@ func TestDisk_RenamedAwayFileIsNotAnError(t *testing.T) {
 	dir := t.TempDir()
 	tmp := filepath.Join(dir, "MANIFEST.tmp")
 	final := filepath.Join(dir, "MANIFEST")
-	d := NewDisk(SyncFsync)
+	d := NewDisk()
 
 	f, err := d.Opener()(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
@@ -486,7 +486,7 @@ func TestDisk_FollowsAFileThroughARename(t *testing.T) {
 			dir := t.TempDir()
 			tmp := filepath.Join(dir, "state.tmp")
 			final := filepath.Join(dir, "state")
-			d := NewDisk(SyncFsync)
+			d := NewDisk()
 
 			f, err := d.Opener()(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 			if err != nil {
@@ -522,7 +522,7 @@ func TestDisk_CutPathsNamesOnlyWhatItCut(t *testing.T) {
 	dir := t.TempDir()
 	clean := filepath.Join(dir, "aaa-fully-synced")
 	dirty := filepath.Join(dir, "zzz-has-a-tail")
-	d := NewDisk(SyncFsync)
+	d := NewDisk()
 
 	cf := mustOpen(t, d, clean)
 	mustWrite(t, cf, "all of this crossed the barrier")
@@ -560,7 +560,7 @@ func TestDisk_CutPathsNamesOnlyWhatItCut(t *testing.T) {
 func TestDisk_AFailedBarrierDoesNotMoveTheMark(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "log")
-	d := NewDisk(SyncFsync)
+	d := NewDisk()
 
 	f := mustOpen(t, d, path)
 	mustWrite(t, f, "this much crossed")
@@ -604,7 +604,7 @@ func TestDisk_UnlinkedFileIsSkipped(t *testing.T) {
 	dir := t.TempDir()
 	gone := filepath.Join(dir, "reclaimed")
 	kept := filepath.Join(dir, "still-here")
-	d := NewDisk(SyncFsync)
+	d := NewDisk()
 
 	gf := mustOpen(t, d, gone)
 	mustWrite(t, gf, "synced")
@@ -648,7 +648,7 @@ func TestDisk_UnlinkedFileIsSkipped(t *testing.T) {
 func TestDisk_LoseNames(t *testing.T) {
 	for _, loses := range []bool{true, false} {
 		dir := t.TempDir()
-		d := NewDisk(SyncFsync)
+		d := NewDisk()
 		if loses {
 			d.LoseNames()
 		}
@@ -693,5 +693,18 @@ func TestDisk_LoseNames(t *testing.T) {
 		if named := len(d.CutPaths()) == 1; named != loses {
 			t.Fatalf("CutPaths is %v", d.CutPaths())
 		}
+	}
+}
+
+// TestOSOpener_ReturnsTheFileItself asks what the value is and not what it is not,
+// so that any wrapper in the production path is noticed.
+func TestOSOpener_ReturnsTheFileItself(t *testing.T) {
+	f, err := OSOpener(filepath.Join(t.TempDir(), "file"), os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer func() { _ = f.Close() }()
+	if _, plain := f.(*os.File); !plain {
+		t.Fatalf("OSOpener gave a %T and not the *os.File itself", f)
 	}
 }

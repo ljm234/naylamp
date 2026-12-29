@@ -182,7 +182,7 @@ func TestPower_Write(t *testing.T) {
 		t.Fatalf("power: %s is %q, and it can be always or never", powerFsyncVar, os.Getenv(powerFsyncVar))
 	}
 	stop := time.Now().Add(10 * time.Minute)
-	err := arm.powerWrite(dir, seed, openerFor(arm.policy),
+	err := arm.powerWrite(dir, seed, faultio.OSOpener,
 		func(what string, n uint64) { _, _ = fmt.Fprintln(os.Stdout, what, n) },
 		func(uint64) bool { return time.Now().Before(stop) })
 	t.Fatalf("power: nothing stopped the writes: %v", err)
@@ -216,7 +216,7 @@ func TestPower_Check(t *testing.T) {
 func TestPower_TheCheckSeesWhatIsGone(t *testing.T) {
 	for name, want := range map[string]uint64{"always": 190, "never": 100} {
 		dir := t.TempDir()
-		disk := faultio.NewDisk(faultio.SyncFsync)
+		disk := faultio.NewDisk()
 		disk.LoseNames()
 		if err := powerArms[name].powerWrite(dir, 1, disk.Opener(), sayNothing, until(190)); err != nil {
 			t.Fatalf("%s: %v", name, err)
@@ -238,7 +238,7 @@ func until(last uint64) func(uint64) bool { return func(n uint64) bool { return 
 // of another seed, and one where an id was removed.
 func TestPower_TheCheckSeesAnotherState(t *testing.T) {
 	dir := t.TempDir()
-	if err := powerArms["always"].powerWrite(dir, 1, openerFor(FsyncAlways), sayNothing, until(60)); err != nil {
+	if err := powerArms["always"].powerWrite(dir, 1, faultio.OSOpener, sayNothing, until(60)); err != nil {
 		t.Fatal(err)
 	}
 	if held, err := powerHeld(dir, 1); err != nil || held != 60 {

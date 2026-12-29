@@ -22,24 +22,7 @@ const (
 	// FsyncNever never fsyncs: fast, but a crash can lose recent appends. For
 	// tests and benchmarks only, never for real durability.
 	FsyncNever
-	// FsyncFull fsyncs after every append and asks the drive to flush its own
-	// write cache to the physical medium as well (F_FULLFSYNC on darwin). On
-	// macOS fsync(2) hands the bytes to the drive and returns, and the drive
-	// may hold them in a cache a power cut erases. On a platform with no
-	// stronger barrier this behaves exactly like FsyncAlways, and
-	// faultio.FullSyncSupported says which one you got.
-	FsyncFull
 )
-
-// openerFor maps a policy to the file opener that implements its barrier. Both
-// fsync policies get the plain opener, which hands back the *os.File unwrapped;
-// only FsyncFull pays for the wrapper.
-func openerFor(policy FsyncPolicy) faultio.Opener {
-	if policy == FsyncFull {
-		return faultio.OSOpenerMode(faultio.SyncFull)
-	}
-	return faultio.OSOpener
-}
 
 // WAL is an append-only, segmented write-ahead log. Mutations are appended to
 // the active segment and forced to disk (per policy) before being applied to
@@ -53,8 +36,7 @@ type WAL struct {
 	dir          string
 	policy       FsyncPolicy
 	segmentBytes int64
-	// open is where segment files come from. The policy picks it, since the
-	// barrier a segment gets is decided when it is opened and not per append.
+	// open is where segment files come from.
 	open faultio.Opener
 
 	f          faultio.File
@@ -80,9 +62,9 @@ func OpenWAL(dir string, policy FsyncPolicy) (*WAL, error) {
 }
 
 // openWAL is the constructor with a configurable segment size, used by tests to
-// force rotation at small sizes. Its files come from the policy's own opener.
+// force rotation at small sizes.
 func openWAL(dir string, policy FsyncPolicy, segmentBytes int64) (*WAL, error) {
-	return openWALWith(dir, policy, segmentBytes, openerFor(policy))
+	return openWALWith(dir, policy, segmentBytes, faultio.OSOpener)
 }
 
 // openWALWith is the full constructor. The opener is the seam a durability test
@@ -228,8 +210,7 @@ func (wal *WAL) append(op OpType, v vector.Vector) (uint64, error) {
 		return 0, fmt.Errorf("persist: flush wal: %w", err)
 	}
 	// Every policy but FsyncNever forces the record to the medium before the
-	// append returns. Which barrier that is was decided when the file was
-	// opened, so FsyncFull needs no branch of its own here.
+	// append returns.
 	if wal.policy != FsyncNever {
 		if err := wal.f.Sync(); err != nil {
 			return 0, fmt.Errorf("persist: fsync wal: %w", err)

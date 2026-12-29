@@ -5,10 +5,9 @@
 // Two things live here and they are not the same thing.
 //
 // The seam is production code. File is the subset of *os.File that the WAL and
-// the Raft entry log actually use, and Opener is how they get one. With
-// SyncFsync, OSOpener hands back the *os.File itself, so the production path
-// gains an interface dispatch and nothing else: no wrapper and no buffering of
-// its own.
+// the Raft entry log actually use, and Opener is how they get one. OSOpener hands
+// back the *os.File itself, so the production path gains an interface dispatch
+// and nothing else: no wrapper and no buffering of its own.
 //
 // The injector is a test instrument. Disk hands out files that write straight
 // through to the real filesystem while remembering, per file, the size at the
@@ -31,12 +30,11 @@
 //     hole, and this package never produces that state. Along the ordering axis
 //     the model is strictly poorer than reality, so a green here is a green
 //     about prefixes, not about every crash the hardware can produce.
-//  2. The drive's volatile cache. The model assumes Sync is a real barrier. On
-//     macOS, fsync(2) is not: it hands the bytes to the drive without asking it
-//     to flush its own cache. That is what F_FULLFSYNC is for, and it is why
-//     SyncFull exists in this package. The two halves are complementary and
-//     neither substitutes for the other: the injector proves the code uses the
-//     barrier, F_FULLFSYNC makes the barrier exist.
+//  2. The drive's volatile cache. The model assumes that Sync is a real barrier.
+//     The one of os.File asks the drive to flush its cache: with fsync(2) on
+//     Linux, and on macOS, where fsync(2) does not ask for that, with
+//     F_FULLFSYNC. On a volume that has no F_FULLFSYNC, such as a network share,
+//     it is fsync(2) there too. Whether the drive obeys cannot be seen from here.
 //  3. Renames and removes. The model treats them as durable the instant they
 //     happen, which is optimistic. The name of a new file is covered, on a Disk
 //     that was asked for it with LoseNames.
@@ -47,7 +45,6 @@ package faultio
 import (
 	"io"
 	"os"
-	"sync/atomic"
 )
 
 // File is what a durable write path needs from the file it appends to. It is
@@ -74,33 +71,8 @@ type File interface {
 // a single call site.
 type Opener func(path string, flag int, perm os.FileMode) (File, error)
 
-// SyncMode selects which barrier a file's Sync issues.
-type SyncMode uint8
-
-const (
-	// SyncFsync issues fsync(2). On Linux this pushes the data to the device;
-	// on macOS it stops one layer short, at the drive's own volatile cache.
-	SyncFsync SyncMode = iota
-	// SyncFull issues the strongest barrier the platform offers: F_FULLFSYNC on
-	// darwin, which asks the drive to flush its cache to the physical medium.
-	// Everywhere else it degrades to fsync(2), and FullSyncSupported says so
-	// rather than letting the caller assume otherwise.
-	SyncFull
-)
-
-// fullSyncs counts the calls to FullSync this process has made, so that an
-// operator can ask how many strong barriers were paid for. It counts calls and
-// not fcntls: a FullSync whose body called f.Sync() would still move the
-// number. The test that checks the body is in fullsync_darwin_test.go.
-var fullSyncs atomic.Uint64
-
-// FullSyncCount returns how many full barriers this process has issued through
-// FullSync. It never decreases and it is not reset.
-func FullSyncCount() uint64 { return fullSyncs.Load() }
-
-// OSOpener opens a real file whose Sync is fsync(2), and returns the *os.File
-// unwrapped. It is what production callers use, except for a WAL that was asked
-// for the stronger barrier, which gets its files from OSOpenerMode.
+// OSOpener opens a real file and returns the *os.File unwrapped. It is what
+// production callers use.
 func OSOpener(path string, flag int, perm os.FileMode) (File, error) {
 	f, err := os.OpenFile(path, flag, perm) //nolint:gosec // path is built from a caller-provided data dir, not untrusted input
 	if err != nil {
@@ -108,25 +80,3 @@ func OSOpener(path string, flag int, perm os.FileMode) (File, error) {
 	}
 	return f, nil
 }
-
-// OSOpenerMode returns an Opener whose files sync with the given mode.
-// SyncFsync returns OSOpener itself, so asking for the default costs nothing.
-func OSOpenerMode(mode SyncMode) Opener {
-	if mode != SyncFull {
-		return OSOpener
-	}
-	return func(path string, flag int, perm os.FileMode) (File, error) {
-		f, err := os.OpenFile(path, flag, perm) //nolint:gosec // path is built from a caller-provided data dir, not untrusted input
-		if err != nil {
-			return nil, err
-		}
-		return fullSyncFile{f}, nil
-	}
-}
-
-// fullSyncFile is an *os.File whose Sync asks for the full barrier. Everything
-// else is the embedded file's own method.
-type fullSyncFile struct{ *os.File }
-
-// Sync is the only method that differs from the embedded file's.
-func (f fullSyncFile) Sync() error { return FullSync(f.File) }

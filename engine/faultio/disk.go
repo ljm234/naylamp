@@ -33,14 +33,13 @@ var ErrPowerLost = errors.New("faultio: the simulated machine lost power")
 // missing fsync in raft.SaveHardState would not show.
 type Disk struct {
 	mu      sync.Mutex
-	mode    SyncMode
 	tracked []*trackedFile
 	handles []*diskFile
 	crashed bool
-	// barrier is how a Sync reaches the medium, and the mode picks it. It is a
-	// field so that a test can give one that fails. A barrier that fails must
-	// leave the durable mark where it was, and no ordinary file can be made to
-	// fail its fsync while it still answers Stat.
+	// barrier is how a Sync reaches the medium. It is a field so that a test can
+	// give one that fails. A barrier that fails must leave the durable mark where
+	// it was, and no ordinary file can be made to fail its fsync while it still
+	// answers Stat.
 	barrier func(*os.File) error
 
 	// armed counts writes remaining before an armed crash fires; zero means no
@@ -75,20 +74,8 @@ type trackedFile struct {
 	named   bool        // it was there before, or its folder was synced since
 }
 
-// NewDisk returns a Disk whose files sync with the given mode.
-func NewDisk(mode SyncMode) *Disk {
-	d := &Disk{mode: mode}
-	d.barrier = d.realBarrier
-	return d
-}
-
-// realBarrier is the barrier the mode asks for.
-func (d *Disk) realBarrier(f *os.File) error {
-	if d.mode == SyncFull {
-		return FullSync(f)
-	}
-	return f.Sync()
-}
+// NewDisk returns a Disk with nothing on it.
+func NewDisk() *Disk { return &Disk{barrier: (*os.File).Sync} }
 
 // LoseNames makes the crash of this Disk remove every file that was created on it
 // and whose folder was not synced since. Creating a file writes its name in the
