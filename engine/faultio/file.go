@@ -41,6 +41,10 @@
 //     came after.
 //  4. Torn sectors, bit rot and partial page writes, which are already the job
 //     of the byte-sabotage tests in engine/persist.
+//  5. A sync that fails. Linux can drop the bytes that it could not write, show
+//     them to the next process from its memory, and let the sync of that one
+//     succeed. A node stops at the first sync that fails, and the next start
+//     cannot know that it did.
 package faultio
 
 import (

@@ -105,8 +105,8 @@ var (
 // with supersession, truncating a torn tail on the final segment as the WAL of
 // engine/persist does. Entries the snapshot already covers are discarded during
 // replay (a crash between saving a snapshot and compacting leaves them behind;
-// the gap costs duplicate bytes, never data). It returns the recovered pieces;
-// the caller seeds the in-memory core with them.
+// the gap costs duplicate bytes, never data). It returns the recovered pieces,
+// all of them on the disk by then; the caller seeds the in-memory core with them.
 func OpenStorage(dir string, maxSegBytes int64) (*Storage, HardState, *Snapshot, []Entry, error) {
 	return OpenStorageWith(dir, maxSegBytes, faultio.OSOpener)
 }
@@ -186,6 +186,13 @@ func OpenStorageWith(dir string, maxSegBytes int64, open faultio.Opener) (*Stora
 		if err != nil {
 			_ = f.Close()
 			return nil, HardState{}, nil, nil, fmt.Errorf("raft: seek active segment: %w", err)
+		}
+		// The last process can have ended between a write or a rename and the sync
+		// after it. What it left was read above with the rest, and this node will
+		// answer for it as if it were on the disk, so it is synced first.
+		if err := errors.Join(f.Sync(), fsyncDir(open, dir)); err != nil {
+			_ = f.Close()
+			return nil, HardState{}, nil, nil, fmt.Errorf("raft: sync what was there: %w", err)
 		}
 		s.active, s.activeNum, s.activeSize = f, num, size
 	}

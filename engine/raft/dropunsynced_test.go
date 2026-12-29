@@ -7,6 +7,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	"naylamp/engine/faultio"
@@ -410,6 +411,72 @@ func TestDropUnsynced_ANewFolderSurvivesPowerLoss(t *testing.T) {
 		_ = back.Close()
 		if len(acked) == 0 || len(recovered) != len(acked) {
 			t.Fatalf("made before %v: %d entries were acknowledged and %d came back", made, len(acked), len(recovered))
+		}
+	}
+}
+
+// TestDropUnsynced_AStartKeepsWhatItRead kills a process at each one of its syncs
+// and starts another over what it left, which can have a vote, a snapshot or
+// entries that were written and not synced. The new one answers for all that it
+// read, so when the power goes after that start, all of it has to be there.
+//
+// The red arm is a start whose syncs do nothing, and it has to lose something.
+func TestDropUnsynced_AStartKeepsWhatItRead(t *testing.T) {
+	type state struct {
+		hs      HardState
+		snap    *Snapshot
+		entries []Entry
+	}
+	start := func(dir string, open faultio.Opener) state {
+		t.Helper()
+		_, hs, snap, entries, err := OpenStorageWith(dir, 256, open)
+		if err != nil {
+			t.Fatalf("start: %v", err)
+		}
+		return state{hs, snap, entries}
+	}
+	long := string(bytes.Repeat([]byte("x"), 200)) // a segment for each entry
+	work := []func(*Storage) error{
+		func(s *Storage) error { return s.SaveHardState(HardState{Term: 1, Vote: 2}) },
+		func(s *Storage) error { return s.AppendEntries([]Entry{dataEnt(1, 1, "a"), dataEnt(2, 1, "b")}) },
+		func(s *Storage) error { return s.SaveHardState(HardState{Term: 2, Vote: 3, Commit: 1}) },
+		func(s *Storage) error { return s.SaveSnapshot(Snapshot{Index: 1, Term: 1, Data: []byte("a")}) },
+		func(s *Storage) error {
+			return s.AppendEntries([]Entry{dataEnt(2, 2, long), dataEnt(3, 2, long), dataEnt(4, 2, long)})
+		},
+	}
+	for _, red := range []bool{false, true} {
+		lost := 0
+		for syncs, alive := 0, false; !alive; syncs++ {
+			dir := t.TempDir()
+			disk := faultio.NewDisk()
+			disk.LoseNames()
+			left := syncs
+			killed := func() bool { left--; return left < 0 }
+			s, _, _, _, err := OpenStorageWith(dir, 256, faultio.KilledAtSync(disk.Opener(), killed))
+			for _, step := range work {
+				if err == nil {
+					err = step(s)
+				}
+			}
+			alive = err == nil
+
+			open := disk.Opener()
+			if red {
+				open = faultio.DeafBarrier(open)
+			}
+			read := start(dir, open)
+			if err := disk.Crash(faultio.LoseAllUnsynced()); err != nil {
+				t.Fatalf("crash: %v", err)
+			}
+			if after := start(dir, faultio.OSOpener); !reflect.DeepEqual(read, after) {
+				if lost++; !red {
+					t.Fatalf("killed at sync %d: the start read %+v, and after the cut there is %+v", syncs+1, read, after)
+				}
+			}
+		}
+		if red && lost == 0 {
+			t.Fatal("no start read anything that a cut could take, so keeping it means nothing")
 		}
 	}
 }

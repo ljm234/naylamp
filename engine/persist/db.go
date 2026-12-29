@@ -49,6 +49,9 @@ func OpenWithPolicy(dir string, metric vector.MetricFunc, policy FsyncPolicy, se
 // this database on a simulated disk that can lose power. Every production caller
 // goes through Open or OpenWithPolicy.
 func openWith(dir string, metric vector.MetricFunc, policy FsyncPolicy, seed uint64, compaction CompactionPolicy, open faultio.Opener) (*DB, error) {
+	if err := syncLeft(dir, policy, open); err != nil {
+		return nil, err
+	}
 	state, err := Recover(dir, metric, seed)
 	if err != nil {
 		return nil, fmt.Errorf("persist: open recover: %w", err)

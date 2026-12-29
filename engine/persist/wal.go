@@ -64,7 +64,29 @@ func OpenWAL(dir string, policy FsyncPolicy) (*WAL, error) {
 // openWAL is the constructor with a configurable segment size, used by tests to
 // force rotation at small sizes.
 func openWAL(dir string, policy FsyncPolicy, segmentBytes int64) (*WAL, error) {
+	if err := syncLeft(dir, policy, faultio.OSOpener); err != nil {
+		return nil, err
+	}
 	return openWALWith(dir, policy, segmentBytes, faultio.OSOpener)
+}
+
+// syncLeft puts on the disk what the last process left. It can have ended between
+// a write or a rename and the sync after it, and what it wrote is read like the
+// rest. So this goes before anything is read: a client that sees a record, or a
+// snapshot that has it, can count on it.
+func syncLeft(dir string, policy FsyncPolicy, open faultio.Opener) error {
+	nums, err := listSegments(dir)
+	if err != nil || len(nums) == 0 || policy == FsyncNever {
+		return err
+	}
+	f, err := open(segmentPath(dir, nums[len(nums)-1]), os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return fmt.Errorf("persist: open what was there: %w", err)
+	}
+	if err := errors.Join(f.Sync(), f.Close(), fsyncDir(open, dir)); err != nil {
+		return fmt.Errorf("persist: sync what was there: %w", err)
+	}
+	return nil
 }
 
 // openWALWith is the full constructor. The opener is the seam a durability test

@@ -364,3 +364,81 @@ func hasID(t *testing.T, n *Node, id uint64) bool {
 	}
 	return false
 }
+
+// TestQuorumPowerLoss_AFollowerKeepsWhatItConfirmsAfterARestart kills a follower
+// after it writes an entry and before it syncs it, and starts it again on the
+// same machine. It finds the entry there and confirms it, and with that the leader
+// acknowledges the write. Then the power goes out in the three machines, and the
+// one of the leader does not come back. The third never had the entry, so the
+// follower has to have it.
+func TestQuorumPowerLoss_AFollowerKeepsWhatItConfirmsAfterARestart(t *testing.T) {
+	const seed, id = 1, uint64(42)
+	vec := []float32{1, 0, 0}
+	var killed *faultio.Disk
+	c := newPowerLossCluster(t, seed, func(d *faultio.Disk) faultio.Opener {
+		return faultio.KilledAtSync(d.Opener(), func() bool { return killed == d })
+	})
+	lead := driveUntilLeader(t, c.nodes, c.ids, 300)
+	if !driveUntilConverged(t, c.nodes, c.ids, 300) {
+		t.Fatal("the group did not converge before the write")
+	}
+	var others []cluster.NodeID
+	for _, n := range c.ids {
+		if n != lead {
+			others = append(others, n)
+		}
+	}
+	follower, third := others[0], others[1]
+	delete(c.nodes, third) // nothing reaches it from here on
+
+	_, out, err := c.nodes[lead].Upsert(id, vec)
+	if err != nil {
+		t.Fatalf("upsert on leader %d: %v", lead, err)
+	}
+	killed = c.disks[follower]
+	for _, frame := range out {
+		if env, derr := cluster.DecodeMessage(frame); derr != nil || env.To != follower {
+			continue
+		}
+		if _, err := c.nodes[follower].HandleMessage(frame); err == nil {
+			t.Fatal("the follower got past the sync where it was killed")
+		}
+	}
+	killed = nil
+	n, err := OpenNode(c.dirs[follower], follower, c.cfg, 3, testRNG(seed), NodeOptions{Opener: c.disks[follower].Opener()})
+	if err != nil {
+		t.Fatalf("start the follower again: %v", err)
+	}
+	c.nodes[follower] = n
+	last := n.LastIndex()
+	acked := false
+	for range 300 {
+		pump(t, c.nodes, tickAll(t, c.nodes, c.ids), 4000)
+		res, serr := c.nodes[lead].Search(vec, 1)
+		if acked = serr == nil && len(res) == 1 && res[0].ID == id; acked {
+			break
+		}
+	}
+	if !acked {
+		t.Fatal("the leader did not acknowledge the write")
+	}
+	if n.LastIndex() != last || last != c.nodes[lead].LastIndex() {
+		t.Fatalf("the follower had entries up to %d when it started, and now up to %d: it did not confirm what it found", last, n.LastIndex())
+	}
+
+	c.cutPowerToAll(t)
+	back, failed := c.reboot(t, seed)
+	defer func() {
+		for _, n := range back {
+			_ = n.Close()
+		}
+	}()
+	for id, err := range failed {
+		t.Fatalf("replica %d did not come back: %v", id, err)
+	}
+	two := map[cluster.NodeID]*Node{follower: back[follower], third: back[third]}
+	newLead := driveUntilLeader(t, two, c.ids, 300)
+	if res, err := two[newLead].Search(vec, 1); err != nil || len(res) != 1 || res[0].ID != id {
+		t.Fatalf("the two that came back lost the acknowledged write: leader %d answered %+v, %v", newLead, res, err)
+	}
+}

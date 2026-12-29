@@ -5,6 +5,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	"naylamp/engine/faultio"
@@ -376,6 +377,63 @@ func TestDropUnsynced_ANewFolderSurvivesPowerLoss(t *testing.T) {
 		}
 		if got, err := ReadAllRecords(dir); err != nil || len(got) != 1 {
 			t.Fatalf("made before %v: %d records came back and not 1: %v", made, len(got), err)
+		}
+	}
+}
+
+// TestDropUnsynced_AStartKeepsWhatItRead kills a process at each one of its syncs
+// and opens the database over what it left, which can have a record that was
+// written and not synced. A client can see it from then on, so when the power
+// goes after that, it has to be there.
+//
+// The red arm opens it with syncs that do nothing, and it has to lose something.
+func TestDropUnsynced_AStartKeepsWhatItRead(t *testing.T) {
+	open := func(dir string, files faultio.Opener) (*DB, error) {
+		return openWith(dir, vector.CosineDistance, FsyncAlways, 1, DefaultCompactionPolicy, files)
+	}
+	upsert := func(id uint64) func(*DB) error {
+		return func(db *DB) error { return db.Upsert(vector.Vector{ID: id, Data: []float32{1, float32(id)}}) }
+	}
+	work := []func(*DB) error{upsert(1), upsert(2), (*DB).Checkpoint, upsert(3), upsert(4)}
+	for _, red := range []bool{false, true} {
+		lost := 0
+		for syncs, alive := 0, false; !alive; syncs++ {
+			dir := t.TempDir()
+			disk := faultio.NewDisk()
+			disk.LoseNames()
+			left := syncs
+			killed := func() bool { left--; return left < 0 }
+			db, err := open(dir, faultio.KilledAtSync(disk.Opener(), killed))
+			for _, step := range work {
+				if err == nil {
+					err = step(db)
+				}
+			}
+			alive = err == nil
+
+			files := disk.Opener()
+			if red {
+				files = faultio.DeafBarrier(files)
+			}
+			if db, err = open(dir, files); err != nil {
+				t.Fatalf("killed at sync %d: open: %v", syncs+1, err)
+			}
+			read := db.store.IDs()
+			if err := disk.Crash(faultio.LoseAllUnsynced()); err != nil {
+				t.Fatalf("crash: %v", err)
+			}
+			if db, err = open(dir, faultio.OSOpener); err != nil {
+				t.Fatalf("killed at sync %d: open after the cut: %v", syncs+1, err)
+			}
+			if after := db.store.IDs(); !reflect.DeepEqual(read, after) {
+				if lost++; !red {
+					t.Fatalf("killed at sync %d: the database had %v, and after the cut it has %v", syncs+1, read, after)
+				}
+			}
+			_ = db.Close()
+		}
+		if red && lost == 0 {
+			t.Fatal("no start read anything that a cut could take, so keeping it means nothing")
 		}
 	}
 }
