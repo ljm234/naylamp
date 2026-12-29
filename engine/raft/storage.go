@@ -153,7 +153,10 @@ func OpenStorageWith(dir string, maxSegBytes int64, open faultio.Opener) (*Stora
 				s.segMax[num] = e.Index // covered entries still locate their segment for compaction
 			}
 			if snap != nil && e.Index <= snap.Index {
-				continue // folded into the snapshot
+				// Folded into the snapshot. Like any other record, it takes the place
+				// of what came before it from its index on.
+				entries = nil
+				continue
 			}
 			if snap != nil && len(entries) == 0 && e.Index != snap.Index+1 {
 				return nil, HardState{}, nil, nil, fmt.Errorf("%w: first surviving entry %d does not follow snapshot index %d", ErrCorruptLog, e.Index, snap.Index)
@@ -423,9 +426,11 @@ func (s *Storage) SaveSnapshot(snap Snapshot) error {
 	return nil
 }
 
-// CompactThrough deletes every non-active segment whose highest entry index is
-// at or below index (only committed, snapshotted history is ever compacted).
-// The active segment is never deleted.
+// CompactThrough deletes the oldest segments, up to the first that is active or
+// has an entry above index (only committed, snapshotted history is ever
+// compacted). That one keeps all the later ones, whatever they have: a later
+// segment can hold the records that took the place of entries of an earlier one,
+// and without them those entries would be read again.
 func (s *Storage) CompactThrough(index uint64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -434,7 +439,7 @@ func (s *Storage) CompactThrough(index uint64) error {
 	}
 	kept := s.segNums[:0]
 	for _, num := range s.segNums {
-		if num != s.activeNum && s.segMax[num] <= index {
+		if len(kept) == 0 && num != s.activeNum && s.segMax[num] <= index {
 			if err := os.Remove(s.segmentPath(num)); err != nil {
 				return fmt.Errorf("raft: remove segment %d: %w", num, err)
 			}

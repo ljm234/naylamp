@@ -482,3 +482,57 @@ func TestStorage_GapBetweenSnapshotAndLogIsFatal(t *testing.T) {
 		t.Fatalf("gap after snapshot accepted: %v", oerr)
 	}
 }
+
+// TestStorage_ACoveredRecordDropsWhatCameBeforeIt has an entry past the snapshot
+// that a later record dropped, when that record is one that the snapshot covers.
+func TestStorage_ACoveredRecordDropsWhatCameBeforeIt(t *testing.T) {
+	dir := t.TempDir()
+	s, _, _, _ := openForTest(t, dir)
+	err := errors.Join(
+		s.AppendEntries([]Entry{dataEnt(1, 1, "a"), dataEnt(2, 1, "old"), dataEnt(3, 1, "old")}),
+		s.AppendEntries([]Entry{dataEnt(2, 2, "new")}), // and the entry 3 is no more
+		s.SaveSnapshot(Snapshot{Index: 2, Term: 2, Data: []byte("image")}),
+		s.Close())
+	if err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	s, _, _, entries := openForTest(t, dir)
+	defer func() { _ = s.Close() }()
+	if len(entries) != 0 || s.LastIndex() != 2 {
+		t.Fatalf("after the snapshot at 2 there are %+v, and the last index is %d", entries, s.LastIndex())
+	}
+}
+
+// TestStorage_CompactionKeepsTheRecordsThatDropOthers has the same entries, each
+// one in a segment of its own, and an active segment that is empty because the
+// process ended right after it made it. The segment of the new entry 2 is covered
+// by the snapshot, and it cannot go while the one of the old entry 3 is there.
+func TestStorage_CompactionKeepsTheRecordsThatDropOthers(t *testing.T) {
+	dir := t.TempDir()
+	open := func() (*Storage, []Entry) {
+		t.Helper()
+		s, _, _, entries, err := OpenStorage(dir, 1)
+		if err != nil {
+			t.Fatalf("open: %v", err)
+		}
+		return s, entries
+	}
+	s, _ := open()
+	err := errors.Join(
+		s.AppendEntries([]Entry{dataEnt(1, 1, "a"), dataEnt(2, 1, "old"), dataEnt(3, 1, "old")}),
+		s.AppendEntries([]Entry{dataEnt(2, 2, "new")}),
+		s.Close(),
+		os.WriteFile(s.segmentPath(s.activeNum+1), nil, 0o600))
+	if err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	s, _ = open()
+	if err := errors.Join(s.SaveSnapshot(Snapshot{Index: 2, Term: 2, Data: []byte("image")}), s.CompactThrough(2), s.Close()); err != nil {
+		t.Fatalf("compact: %v", err)
+	}
+	s, entries := open()
+	defer func() { _ = s.Close() }()
+	if len(entries) != 0 || s.LastIndex() != 2 {
+		t.Fatalf("after the snapshot at 2 there are %+v, and the last index is %d", entries, s.LastIndex())
+	}
+}

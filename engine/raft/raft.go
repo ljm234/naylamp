@@ -99,9 +99,9 @@ const snapChunkSize = 64 << 10
 // saved durably after them; then a dirty HardState; only then may Msgs be handed
 // to the transport, and Committed applied to the state machine. A vote or an ack
 // that leaves the node before its state is durable is how a crashed node votes
-// twice. Entries and Snapshot are each handed exactly once. ReadStates are reads
-// whose leadership round completed; each is servable once applied reaches its
-// index.
+// twice. Entries and Snapshot are each handed exactly once, but for an entry that
+// a snapshot asks to write again; see handleSnap. ReadStates are reads whose
+// leadership round completed; each is servable once applied reaches its index.
 //
 // A node can end between any two of these steps, and what is on the disk then has
 // to be a state that it can start from. A commit index goes after the entries
@@ -232,9 +232,10 @@ type Raft struct {
 	followers map[cluster.NodeID]*progress
 
 	// dirty says that hs is not the one that was handed out to be saved, which is
-	// saved.
-	dirty bool
-	saved HardState
+	// saved. rewrite is an entry to write again; see handleSnap.
+	dirty   bool
+	saved   HardState
+	rewrite []Entry
 
 	// rejected counts the inbound messages Step refused before looking at what
 	// they carried: misrouted, self-addressed, or sent by an id the config does
@@ -923,6 +924,13 @@ func (r *Raft) handleSnap(m Message) Message {
 
 	snap := r.inSnap
 	r.inSnap = nil
+	// When the entry at this position is of another term, the log drops it and all
+	// that follows, and the one on the disk has to do the same, or the next start
+	// would read those entries after the snapshot. Written again, the entry takes
+	// the place of what the disk has from its index on, and the snapshot covers it.
+	if old, ok := r.log.Entry(snap.Index); ok && old.Term != snap.Term && old.Index < r.log.LastIndex() {
+		r.rewrite = []Entry{old}
+	}
 	r.log.ResetToSnapshot(snap.Index, snap.Term)
 	r.snap = snap
 	r.applied = snap.Index
@@ -1150,11 +1158,14 @@ func (r *Raft) ready(msgs []Message) Ready {
 		HardState:  r.hs,
 		Dirty:      r.dirty,
 	}
+	if r.rewrite != nil {
+		rd.Entries = append(r.rewrite, rd.Entries...)
+	}
 	if r.hs.Term != r.saved.Term && (len(rd.Entries) > 0 || rd.Snapshot != nil) {
 		rd.First = &HardState{Term: r.hs.Term, Vote: r.hs.Vote, Commit: r.saved.Commit}
 		rd.Dirty = r.hs != *rd.First
 	}
-	r.dirty, r.saved = false, r.hs
+	r.dirty, r.saved, r.rewrite = false, r.hs, nil
 	r.readStates = nil
 	return rd
 }

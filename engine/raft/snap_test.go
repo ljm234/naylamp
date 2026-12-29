@@ -2,6 +2,7 @@ package raft
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"testing"
 
@@ -264,5 +265,56 @@ func TestSnap_RestoreWithSnapshotSeedsCore(t *testing.T) {
 	rd = r.Step(Message{Kind: MsgApp, From: 2, To: 1, Term: 3, LogIndex: 6, LogTerm: 3, Commit: 5})
 	if len(rd.Committed) != 1 || rd.Committed[0].Index != 5 || string(rd.Committed[0].Data) != "e5" {
 		t.Fatalf("suffix did not replay through committed: %+v", rd.Committed)
+	}
+}
+
+// TestSnap_TheDiskDropsWhatTheLogDrops installs a snapshot on a follower whose log
+// goes on past it with entries of an older leader, and starts the follower again.
+func TestSnap_TheDiskDropsWhatTheLogDrops(t *testing.T) {
+	cfg := cluster.Config{Nodes: []cluster.NodeAddr{{ID: 1}, {ID: 2}, {ID: 3}}}
+	dir := t.TempDir()
+	s, _, _, _ := openForTest(t, dir)
+	f, err := New(2, cfg, testRNG(47), DefaultOptions())
+	if err != nil {
+		t.Fatalf("new: %v", err)
+	}
+	save := func(rd Ready) {
+		t.Helper()
+		var errs []error
+		if rd.First != nil {
+			errs = append(errs, s.SaveHardState(*rd.First))
+		}
+		errs = append(errs, s.AppendEntries(rd.Entries))
+		if rd.Snapshot != nil {
+			errs = append(errs, s.SaveSnapshot(*rd.Snapshot))
+		}
+		if rd.Dirty {
+			errs = append(errs, s.SaveHardState(rd.HardState))
+		}
+		if err := errors.Join(errs...); err != nil {
+			t.Fatalf("save: %v", err)
+		}
+	}
+	save(f.Step(Message{Kind: MsgApp, From: 3, To: 2, Term: 2, Commit: 2, Entries: []Entry{
+		ent(1, 1), ent(2, 1), dataEnt(3, 2, "old"), dataEnt(4, 2, "old"), dataEnt(5, 2, "old")}}))
+	save(f.Step(Message{Kind: MsgSnap, From: 1, To: 2, Term: 4, LogIndex: 3, LogTerm: 3, Chunk: []byte("image"), Done: true, Commit: 3}))
+	if f.LastIndex() != 3 {
+		t.Fatalf("the log ends at %d after the snapshot at 3", f.LastIndex())
+	}
+	if err := s.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	s, hs, snap, entries := openForTest(t, dir)
+	defer func() { _ = s.Close() }()
+	if snap == nil || snap.Index != 3 || len(entries) != 0 {
+		t.Fatalf("the disk has the snapshot %+v and after it %+v", snap, entries)
+	}
+	again, err := New(2, cfg, testRNG(48), DefaultOptions())
+	if err != nil {
+		t.Fatalf("new: %v", err)
+	}
+	if err := again.Restore(hs, snap, entries); err != nil {
+		t.Fatalf("restore: %v", err)
 	}
 }
