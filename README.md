@@ -14,8 +14,8 @@ node only grows.
 
 The cluster is tested in deterministic simulation. One seed fixes every message
 delay, drop and duplicate, every partition, every crash and restart and the speed
-of every clock, so any run can be replayed exactly. Power loss is tested the same
-way, on a simulated disk that cuts each file back to its last fsynced size.
+of every clock, so any run can be replayed exactly. Kills and losses of power are
+tested the same way, on a simulated disk that loses what was not fsynced.
 
 Status: in active development. Author: Luis Jordan Montenegro-Calla.
 
@@ -35,6 +35,7 @@ ends with the same state hash on every shard (`TestClusterDST_DeterministicRepla
 | Crashes and restarts | any node, or a shard's current leader, stopped and reopened from its own directory | `engine/naylamp/cluster_dst_test.go` |
 | Clocks | the clock of each node runs at a speed of its own, from a fifth slower to a quarter faster than the network's | `engine/naylamp/cluster_dst_test.go` |
 | Power loss | all three replicas of a group lose power, the followers in the middle of their own writes; every file is cut back to its size at the last fsync, and one that was created, renamed or removed since the last fsync of its directory is as it was then | `engine/faultio/disk.go`, `engine/naylamp/quorum_powerloss_test.go` |
+| Kills and power loss at random moments | a process ends when it asks for a sync, while it writes or while it starts: it is killed, or its machine loses the power; and now and then the three machines of a group lose it at once | `engine/naylamp/power_dst_test.go`, `engine/persist/power_dst_test.go` |
 | Torn and corrupted log tails | in the Raft log, a record cut short by a power loss and a byte that fails its checksum; in the log of `engine/persist`, garbage bytes and a cut at every byte | `engine/raft/persisted_test.go`, `engine/persist/crash_inject_test.go` |
 
 The cluster sweep, `TestClusterDST_Seeded`, runs two shards of three replicas
@@ -58,6 +59,14 @@ never stop. Two seeds of three fold the log into snapshots every few entries, so
 a replica that was away takes one from its leader. The client is also started
 again while it waits for answers, and the new one must not take them for its own.
 
+The power sweep, `TestPowerDST_Seeded`, runs one group of three on the simulated
+disk, with messages that are late, lost or duplicated and a node that is cut off
+now and then, and ends its processes at random moments of their writes. No node
+may refuse to start, no term may have two leaders, and at the end the three
+replicas agree and have every write that was acknowledged and every one that any
+of them had applied. `engine/persist` has a sweep of the same name for the
+database of one node.
+
 The Raft sweep, `TestRaft_SafetyInvariants_Seeded`, checks four safety properties
 from the Raft paper (election safety, log matching, leader completeness and
 state machine safety) on groups of three and five. The single-engine sweep,
@@ -74,7 +83,7 @@ turned into a no-op brings the write back on none of the three replicas.
 Requires Go 1.27.5, the toolchain named in `go.work`.
 
     make build       # build every package under engine/
-    make test        # run the tests with -short, the three sweeps at 40 seeds
+    make test        # run the tests with -short, each sweep at 40 seeds
     make test-race   # the same under the race detector
 
 The commands from here on run in `engine/`. The full sweeps:
@@ -82,14 +91,17 @@ The commands from here on run in `engine/`. The full sweeps:
     go test ./naylamp/ -run '^TestClusterDST_Seeded$' -count=1 -v -timeout 60m
     go test ./raft/ -run '^TestRaft_SafetyInvariants_Seeded$' -count=1 -v -timeout 60m
     go test ./dst/ -run '^TestDST_ManySeeds$' -count=1 -v -timeout 60m
+    go test ./naylamp/ ./persist/ -run '^TestPowerDST_Seeded$' -count=1 -v -timeout 60m
     go test ./naylamp/ -run '^TestQuorumPowerLoss_' -count=1 -v
     go test ./hnsw/ -run '^TestHNSW_RecallLargeScale$' -count=1 -v -timeout 30m
 
-`NAYLAMP_CLUSTER_SEEDS`, `NAYLAMP_RAFT_SEEDS` and `NAYLAMP_DST_SEEDS` set the
-number of seeds (defaults 500, 300 and 1,000). To replay one seed of the cluster
-sweep, here seed 17:
+`NAYLAMP_CLUSTER_SEEDS`, `NAYLAMP_RAFT_SEEDS`, `NAYLAMP_DST_SEEDS` and, for the
+power sweep of a group, `NAYLAMP_CUT_SEEDS` set the number of seeds (defaults 500,
+300, 1,000 and 300). To replay one seed of the cluster sweep or of the power sweep,
+here seed 17:
 
     NAYLAMP_CLUSTER_SEED=17 go test ./naylamp/ -run '^TestClusterDST_SeededReplay$' -count=1 -v
+    NAYLAMP_CUT_SEED=17 go test ./naylamp/ -run '^TestPowerDST_SeededReplay$' -count=1 -v
 
 SIFT1M is the ANN_SIFT1M set of the TEXMEX corpus (http://corpus-texmex.irisa.fr/).
 With `sift_base.fvecs`, `sift_query.fvecs` and `sift_groundtruth.ivecs` in one directory:
@@ -120,8 +132,8 @@ scripts in `gate/`, which [its README](gate/README.md) lists. In one of them, re
 nodes run on three network namespaces with a firewall each, and lose their leader
 by a kill and by a cut of the network. Once a week,
 `.github/workflows/weekly.yml` runs the tests without `-short`, except two that
-build an index of 1,500,000 vectors, and the cluster and Raft sweeps with many
-more seeds. Also once a week, `.github/workflows/power.yml` makes three virtual
+build an index of 1,500,000 vectors, and the cluster, power and Raft sweeps with
+many more seeds. Also once a week, `.github/workflows/power.yml` makes three virtual
 machines, runs every gate on them, and cuts their power while they write.
 
 ## Repository layout

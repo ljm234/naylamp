@@ -201,7 +201,7 @@ tests() {
 			&& [ "$((passed + 2))" = "${there}" ]; then
 			pass "PS.tests: host ${n} passes ${passed} of its ${there} tests, and the other two are the halves of the cut"
 		else
-			fail "PS.tests: host ${n} passes ${passed} of its ${there} tests: $(grep -m 1 -E '^--- (FAIL|SKIP): Test[^P]|^panic: ' "${out}" || tail -n 1 "${out}")"
+			fail "PS.tests: host ${n} passes ${passed} of its ${there} tests: $(grep -m 1 -E '^--- (FAIL: |SKIP: Test[^P])|^panic: ' "${out}" || tail -n 1 "${out}")"
 		fi
 	done
 	end_check PS.tests

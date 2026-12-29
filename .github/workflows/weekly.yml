@@ -27,6 +27,8 @@ jobs:
             run: go test -race ./cluster/ ./cmd/... ./faultio/ ./naylamp/ ./persist/ ./raft/ ./vector/ -count=1 -timeout 120m
           - name: the cluster sweep, 20000 seeds
             run: NAYLAMP_CLUSTER_SEEDS=20000 go test ./naylamp/ -run '^TestClusterDST_Seeded$' -count=1 -v -timeout 120m
+          - name: the power sweep, 20000 seeds
+            run: NAYLAMP_CUT_SEEDS=20000 go test ./naylamp/ -run '^TestPowerDST_Seeded$' -count=1 -v -timeout 120m
           - name: the Raft sweep, 100000 seeds
             run: NAYLAMP_RAFT_SEEDS=100000 go test ./raft/ -run '^TestRaft_SafetyInvariants_Seeded$' -count=1 -v -timeout 60m
     name: ${{ matrix.name }}

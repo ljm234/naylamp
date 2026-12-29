@@ -120,9 +120,9 @@ row_red-keeps() {
 
 row_test-fails() {
 	new_hosts; echo 'NAYLAMP_POWER_DIR=.' > "${WORK}/state/3.variable"
-	mistake persist.sh "TESTS='^Test'" "TESTS='^TestPower'"
+	mistake persist.sh "TESTS='^Test'" "TESTS='^TestPower_'"
 	one_arm test-fails tests "1|fail|pass" "one test of the package fails on one host" PS.tests PS.hygiene
-	row test-fails-where "yes|yes|no" "$(says "${L}-test-fails" 'PASS PS.tests: host 1')|$(says "${L}-test-fails" 'PASS PS.tests: host 2')|$(says "${L}-test-fails" 'PASS PS.tests: host 3')" \
+	row test-fails-where "yes|yes|yes" "$(says "${L}-test-fails" 'PASS PS.tests: host 1')|$(says "${L}-test-fails" 'PASS PS.tests: host 2')|$(says "${L}-test-fails" ' tests: --- FAIL: TestPower_Write ')" \
 		"and the gate says which" "${L}-test-fails"
 	undo
 }

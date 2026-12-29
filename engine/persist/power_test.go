@@ -36,7 +36,7 @@ const (
 )
 
 const (
-	powerIDs        = 300 // ids go from 1 to this, so most writes replace a vector
+	powerIDs        = 300 // the ids that the operations use, so most writes replace a vector
 	powerDim        = 32  // the dimension of the vectors
 	powerCheckpoint = 25  // the operations between two checkpoints
 )
@@ -57,23 +57,24 @@ var powerArms = map[string]powerArm{
 }
 
 // powerOps gives the operations of a seed one after another, and keeps the state
-// that they leave: for each id that is there, the operation that wrote it.
+// that they leave: for each id that is there, the operation that wrote it. The ids
+// go from 1 to ids.
 type powerOps struct {
-	seed uint64
-	n    uint64
-	rng  *rand.Rand
-	at   map[uint64]uint64
+	seed, ids uint64
+	n         uint64
+	rng       *rand.Rand
+	at        map[uint64]uint64
 }
 
-func newPowerOps(seed uint64) *powerOps {
-	return &powerOps{seed: seed, rng: rand.New(rand.NewPCG(seed, 0)), at: make(map[uint64]uint64)} //nolint:gosec // the operations have to be the same in both halves, not secret
+func newPowerOps(seed, ids uint64) *powerOps {
+	return &powerOps{seed: seed, ids: ids, rng: rand.New(rand.NewPCG(seed, 0)), at: make(map[uint64]uint64)} //nolint:gosec // the operations have to be the same in both halves, not secret
 }
 
 // next gives the following operation: an upsert, or a delete when there is no
 // vector. Only an id that is there is deleted.
 func (o *powerOps) next() (id uint64, data []float32) {
 	o.n++
-	id = 1 + o.rng.Uint64N(powerIDs)
+	id = 1 + o.rng.Uint64N(o.ids)
 	if _, there := o.at[id]; there && o.rng.IntN(4) == 0 {
 		delete(o.at, id)
 		return id, nil
@@ -96,7 +97,7 @@ func (a powerArm) powerWrite(dir string, seed uint64, open faultio.Opener, say f
 		return err
 	}
 	db.wal.segmentBytes = a.segment
-	ops := newPowerOps(seed)
+	ops := newPowerOps(seed, powerIDs)
 	for more(ops.n) {
 		id, data := ops.next()
 		if data == nil {
@@ -120,8 +121,7 @@ func (a powerArm) powerWrite(dir string, seed uint64, open faultio.Opener, say f
 	return nil
 }
 
-// powerHeld opens the database and returns how many operations it holds. It is
-// an error when its store or its index are not as so many operations leave them.
+// powerHeld opens the database, says what powerState does, and closes it.
 func powerHeld(dir string, seed uint64) (held uint64, err error) {
 	db, err := Open(dir, vector.CosineDistance, FsyncAlways, seed)
 	if err != nil {
@@ -132,8 +132,14 @@ func powerHeld(dir string, seed uint64) (held uint64, err error) {
 			err = cerr
 		}
 	}()
+	return powerState(db, seed, powerIDs)
+}
+
+// powerState returns how many operations the database holds. It is an error when
+// its store or its index are not as so many operations leave them.
+func powerState(db *DB, seed, ids uint64) (held uint64, err error) {
 	held = db.wal.LastLSN()
-	want := newPowerOps(seed)
+	want := newPowerOps(seed, ids)
 	for want.n < held {
 		want.next()
 	}

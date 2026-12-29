@@ -80,6 +80,10 @@ type NodeOptions struct {
 	// because the outcome there is decided by the operating system's writeback
 	// and the drive's cache, both outside this process.
 	Opener faultio.Opener
+	// SegmentBytes is the size at which the log starts another file. Its zero
+	// value uses raft.DefaultMaxSegmentBytes. With a small one, a simulation goes
+	// from file to file all the time.
+	SegmentBytes int64
 }
 
 // Node is a single replica of a vector collection: a sans-io state machine
@@ -199,7 +203,7 @@ func OpenNode(dir string, id cluster.NodeID, cfg cluster.Config, dim int, rng *r
 	if open == nil {
 		open = faultio.OSOpener
 	}
-	storage, hs, snap, entries, err := raft.OpenStorageWith(dir, 0, open)
+	storage, hs, snap, entries, err := raft.OpenStorageWith(dir, opts.SegmentBytes, open)
 	if err != nil {
 		return nil, err
 	}
