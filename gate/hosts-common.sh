@@ -213,6 +213,7 @@ def cut(n):
             if lost & marks([f]): os.truncate(f, 0)
         for canary in glob.glob(os.path.join(home(n), 'naylamp*', 'canary.bin')):
             if os.path.getsize(canary) > SEED: os.truncate(canary, SEED)
+        for log in glob.glob(os.path.join(home(n), 'naylamp', 'logs', '*.log')): os.truncate(log, 0)
         if not there_is(n, 'mutant-keeps'):
             for f in glob.glob(os.path.join(home(n), 'naylamp', 'data-mutant', 'raft-*.log')) + glob.glob(os.path.join(database, 'never', 'wal-*')): os.truncate(f, 0)
     with open(os.path.join(home(n), 'proc', 'sys', 'kernel', 'random', 'boot_id'), 'w') as f: f.write('%s-%.6f\n' % (n, time.time()))

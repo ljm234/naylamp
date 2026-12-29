@@ -11,8 +11,9 @@
 # can be told to do.
 #
 # It says nothing of the engine. The stand-in decides what a cut takes, which is
-# the tail of the canary, the log of the mutant and what was copied to a host and
-# not synced there. A real cut is what a run on the hosts is for.
+# the tail of the canary, the data of the mutant, what the nodes said, and what
+# was copied to a host and not synced there. A real cut is what a run on the hosts
+# is for.
 #
 # The first row is a session as it has to be, from p2-preflight.sh hot. Each of the
 # others has one mistake, in a script or in a host, and asks for the
@@ -113,7 +114,12 @@ row_session() {
 		"after p2-preflight.sh hot, p2.sh all passes every check, its seal has each verdict once, and it leaves nothing on the hosts and no mark of a live run" "${L}-all"
 	row says-hosts "6|yes" "$(grep -cE '^host [123]:      .*(processors|mounted with)' "${seal}")|$(says "${L}-all" 'A cut that also takes the cache of the disks.')" \
 		"the seal says what each host is and what disk it has, and the output says what the cut does not show" "${seal}"
+	row keeps-logs "3|3|3" "$(said_before node cut)|$(said_before node second-cut)|$(said_before mutant-node second-cut)" \
+		"and the output has what the nodes said before each cut, which the cut takes" "${seal}"
 }
+
+# said_before <node> <cut>: how many logs of the three have something in them.
+said_before() { find "${TREE}"/gate/out/p2-[0-9]* -name "$1[123]-before-the-$2.log" -size +0c | wc -l | tr -d ' '; }
 
 row_again() {
 	p2_hosts

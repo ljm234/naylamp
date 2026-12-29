@@ -2,8 +2,9 @@
 # machines.sh: three virtual machines on one Linux machine, for the gates that
 # cut the power. Each has its own kernel, memory, disk and clock. When a gate
 # restarts one with sysrq, what was only in its memory is gone, as it is when
-# any machine loses its power. The gates reach them over ssh, like any other
-# three hosts.
+# any machine loses its power. Their kernels write nothing by the clock, so what
+# no program has synced goes with it, however long it has been there. The gates
+# reach them over ssh, like any other three hosts.
 #
 #   sudo ./gate/machines.sh up      makes the three machines and starts them
 #   eval "$(./gate/machines.sh env)"   sets the variables that the gates read
@@ -100,8 +101,10 @@ make_system() {
 	install -d -m 700 "${root}/home/ubuntu/.ssh"
 	install -m 600 "${BASE}/key.pub" "${root}/home/ubuntu/.ssh/authorized_keys"
 	chroot "${root}" chown -R ubuntu:ubuntu /home/ubuntu/.ssh
-	# As the images of Ubuntu for clouds mount their disk.
-	echo '/dev/vda / ext4 discard,commit=30,errors=remount-ro 0 1' > "${root}/etc/fstab"
+	# Left to itself, ext4 writes the names of new files by the clock, and writes a
+	# whole file when it is renamed over another. A day between commits and
+	# noauto_da_alloc leave both to whoever syncs.
+	echo '/dev/vda / ext4 discard,commit=86400,noauto_da_alloc,errors=remount-ro 0 1' > "${root}/etc/fstab"
 	# Each machine knows its addresses by the one of its network card, so the
 	# three disks begin the same.
 	for i in 1 2 3; do
@@ -135,10 +138,17 @@ start_machine() {
 	# The kernel finds its disk without an initial file system, because the
 	# drivers of both are part of it. A restart of the machine is a restart of
 	# the same qemu, which begins again from here with an empty memory.
+	#
+	# By itself Linux writes what has waited for half a minute. So a file that
+	# nobody synced would be there after a cut or not, by how fast the computer
+	# is. With dirty_writeback_centisecs at zero that does not happen. Two other
+	# things still can: Linux writes when a tenth of the memory waits, which the
+	# gates do not come near, and ext4 can write the names of other new files when
+	# one is synced, so such a file comes back empty.
 	"${QEMU}" -name "naylamp-${i}" -nodefaults -no-user-config -display none \
 		-machine "${MACHINE},accel=${ACCEL}" -cpu "${CPU}" -smp "${CPUS}" -m "${MEMORY}" \
 		-kernel "${kernel}" \
-		-append "root=/dev/vda rw console=${TTY} net.ifnames=0 quiet systemd.hostname=naylamp-${i} systemd.machine_id=$(printf '%032d' "${i}")" \
+		-append "root=/dev/vda rw console=${TTY} net.ifnames=0 quiet sysctl.vm.dirty_writeback_centisecs=0 systemd.hostname=naylamp-${i} systemd.machine_id=$(printf '%032d' "${i}")" \
 		-drive "if=none,id=disk,file=${BASE}/${i}.img,format=raw,cache=writeback" -device virtio-blk-pci,drive=disk \
 		-netdev "tap,id=net,ifname=nlvm${i},script=no,downscript=no" -device "virtio-net-pci,netdev=net,mac=$(card "${i}"),romfile=" \
 		-device virtio-rng-pci -serial "file:${BASE}/${i}.console" \

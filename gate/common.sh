@@ -222,7 +222,12 @@ device="$(readlink -f "/sys/dev/block/${number:-none}" 2>/dev/null)"
 [ ! -e "${device}/partition" ] || device="${device%/*}"
 cache="$(cat "${device}/queue/write_cache" 2>/dev/null)"
 options="$(awk -v at="${7:-}" '$2 == at { o = $4 } END { print o }' /proc/mounts 2>/dev/null)"
-echo "its home is ${2:-unknown} on ${1:-an unknown device}, whose cache is ${cache:-unknown}, mounted with ${options:-unknown options}"
+case "$(cat /proc/sys/vm/dirty_writeback_centisecs 2>/dev/null)" in
+	0) writes="and its kernel writes nothing by the clock" ;;
+	[1-9]*) writes="and its kernel writes by itself what has waited $(( $(cat /proc/sys/vm/dirty_expire_centisecs) / 100 )) s" ;;
+	*) writes="and what its kernel writes by itself is unknown" ;;
+esac
+echo "its home is ${2:-unknown} on ${1:-an unknown device}, whose cache is ${cache:-unknown}, mounted with ${options:-unknown options}, ${writes}"
 
 if [ -x naylamp/bin/naylampd ]; then
 	runs="$(./naylamp/bin/naylampd version 2>/dev/null || echo "its naylampd does not say its commit")"

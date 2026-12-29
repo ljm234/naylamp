@@ -1164,6 +1164,8 @@ phase_cut_hosts() {
 		return
 	fi
 
+	fetch_logs -before-the-cut
+
 	# --- the writer ---
 	#
 	# It runs in the background and on this machine, so the cut falls while it
@@ -1740,7 +1742,7 @@ phase_red_local() {
 phase_hygiene_hosts() {
 	begin_check
 	local n rc up=0
-	fetch_logs
+	last_logs
 	# 1. the mutant, stopped where it is still running, and asked for again
 	for n in "${NODE_IDS[@]}"; do
 		stop_on "$n" naylamp/naylampd-mutant.pid
@@ -1863,6 +1865,7 @@ phase_red_hosts() {
 	: > "${MANIFEST}"
 	begin_check
 	start_mutant_build
+	[ "${CHECK_FAILED}" -ne 0 ] || fetch_logs -before-the-second-cut
 	if [ "${CHECK_FAILED}" -eq 0 ] && ! start_writing; then
 		stop_writing -TERM
 		fail "P2.red.daemon: the mutant acknowledged no write within ${IN_FLIGHT_WAIT_MAX} s"
@@ -2078,21 +2081,27 @@ phase_hygiene() {
 	end_check P2.hygiene
 }
 
-# fetch_logs copies the logs of the nodes from the hosts to the output of this
-# run: who led and when, and what each node said when it started. Without them
-# the output of a run that failed would not say why. It is called before the log
-# of the mutant is removed, and on every exit for the runs that did not get that
-# far.
+# fetch_logs [<when>]: copies the logs of the nodes from the hosts to the output
+# of this run, as node<n><when>.log: who led and when, and what each node said
+# when it started. Without them the output of a run that failed would not say why.
+# Nobody syncs these files, so a cut takes them, and they are copied before each
+# one.
 fetch_logs() {
-	[ "${ON_HOSTS}" -eq 1 ] && [ "${HOSTS_IN_USE}" -eq 1 ] || return 0
-	HOSTS_IN_USE=0
 	local n
 	for n in "${NODE_IDS[@]}"; do
-		scp "${SSH_OPTS[@]}" -q "${NAYLAMP_GATE_USER}@${HOSTS[$n]}:naylamp/logs/node.log" "${OUT_LOCAL}/node${n}.log" 2>/dev/null \
+		scp "${SSH_OPTS[@]}" -q "${NAYLAMP_GATE_USER}@${HOSTS[$n]}:naylamp/logs/node.log" "${OUT_LOCAL}/node${n}${1:-}.log" 2>/dev/null \
 			|| note "the log of node ${n} could not be copied"
-		scp "${SSH_OPTS[@]}" -q "${NAYLAMP_GATE_USER}@${HOSTS[$n]}:naylamp/logs/mutant.log" "${OUT_LOCAL}/mutant-node${n}.log" 2>/dev/null || true
+		scp "${SSH_OPTS[@]}" -q "${NAYLAMP_GATE_USER}@${HOSTS[$n]}:naylamp/logs/mutant.log" "${OUT_LOCAL}/mutant-node${n}${1:-}.log" 2>/dev/null || true
 	done
 	return 0
+}
+
+# last_logs copies them once more: before the log of the mutant is removed, and on
+# every exit for the runs that did not get that far.
+last_logs() {
+	[ "${ON_HOSTS}" -eq 1 ] && [ "${HOSTS_IN_USE}" -eq 1 ] || return 0
+	HOSTS_IN_USE=0
+	fetch_logs
 }
 
 # clean_fleet stops whatever is still running. It is called on every exit,
@@ -2140,7 +2149,7 @@ on_exit() {
 	# with the verdicts and the marker.
 	set +e
 	clean_fleet
-	fetch_logs
+	last_logs
 	# The seal, for the runs that did not reach phase_hygiene_hosts, so that
 	# they keep what they wrote. That phase seals first, while the run can
 	# still check it.
