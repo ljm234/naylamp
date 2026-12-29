@@ -95,9 +95,9 @@ canary_plant() {
 	# page cache of the host, with the Raft log in it, and would do by itself
 	# what the fsync of the engine has to do.
 	#
-	# Syncing the folder makes the entry of the file durable. No shell command
-	# does that, so python3 does it. Without python3 it says so and stops, and
-	# does not fall back to `sync`.
+	# Syncing the folder makes the entry of the file durable. An old `sync` takes
+	# no names and writes everything, so python3 does it. Without python3 it says
+	# so and stops, and does not fall back to `sync`.
 	ask_on "${n}" "python3 -c \"
 import os
 d = os.path.dirname('${CANARY_REMOTE}') or '.'

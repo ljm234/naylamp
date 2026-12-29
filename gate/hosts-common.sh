@@ -79,6 +79,8 @@ git_here() { git -C "${TREE}" -c user.name=test -c user.email=test@localhost "$@
 #   - it ends when the remote command and everything that holds its output end
 #   - when the power goes, the session does not end. The two ServerAlive options
 #     end it, and without them it stays there
+#   - a file that was copied to it is empty after the power goes, if nobody synced
+#     it
 #   - a host that is down does not answer, and ssh gives 255
 #
 # The addresses of the hosts become ports of loopback, /proc becomes a folder of
@@ -86,7 +88,8 @@ git_here() { git -C "${TREE}" -c user.name=test -c user.email=test@localhost "$@
 # ones that were copied. The tests of engine/persist are called by their whole
 # path, so that stop_all finds them.
 #
-# Files of state/ for one host, with its number first:
+# N.unsynced has the inode and the size of each file that was copied to host N and
+# not synced. The other files of state/ for one host, with its number first:
 #
 #   N.silent         it answers nothing
 #   N.variable       its text, NAME=value, is in the environment there
@@ -152,6 +155,11 @@ def target(d):
     if n is None: sys.exit('the stand-in of %s has no host %s' % (ME, d))
     return n
 
+def marks(paths): return set('%d:%d' % (s.st_ino, s.st_size) for s in map(os.lstat, paths))
+def files(folder): return [os.path.join(d, f) for d, _, names in os.walk(folder) for f in names]
+def set_unsynced(n, copies):
+    with open(state(n, 'unsynced'), 'w') as f: f.write('\n'.join(sorted(copies)))
+
 def nodes(n):
     "the pid files of the host, and the processes that are really its nodes"
     for name in ('naylampd', 'naylampd-mutant'):
@@ -200,6 +208,9 @@ def cut(n):
         for f in glob.glob(os.path.join(database, 'always', 'snapshot.snap')):
             with open(f, 'r+b') as g: g.seek(-1, 2); b = g.read(1); g.seek(-1, 2); g.write(bytes([b[0] ^ 1]))
     if not there_is(n, 'clean-restart'):
+        lost = set(text(n, 'unsynced').split())
+        for f in files(home(n)):
+            if lost & marks([f]): os.truncate(f, 0)
         for canary in glob.glob(os.path.join(home(n), 'naylamp*', 'canary.bin')):
             if os.path.getsize(canary) > SEED: os.truncate(canary, SEED)
         if not there_is(n, 'mutant-keeps'):
@@ -253,18 +264,30 @@ def ssh(args):
 
 def scp(args):
     o, flags = options(args)
-    paths = []
+    paths, to = [], None
     for a in args:
+        to = None
         if '@' in a and ':' in a:
-            d, r = a.split(':', 1); n = target(d)
-            if there_is(n, 'down') or there_is(n, 'silent'): sys.exit(255)
-            a = os.path.join(home(n), r)
+            d, r = a.split(':', 1); to = target(d)
+            if there_is(to, 'down') or there_is(to, 'silent'): sys.exit(255)
+            a = os.path.join(home(to), r)
         paths.append(a)
-    sys.exit(subprocess.call(['cp'] + (['-R'] if '-r' in flags else []) + paths, stderr=subprocess.DEVNULL))
+    rc = subprocess.call(['cp'] + (['-R'] if '-r' in flags else []) + paths, stderr=subprocess.DEVNULL)
+    if to and rc == 0:
+        at = paths[-1]
+        if os.path.isdir(at) and '-r' not in flags: at = os.path.join(at, os.path.basename(paths[0]))
+        set_unsynced(to, set(text(to, 'unsynced').split()) | marks(files(at) if os.path.isdir(at) else [at]))
+    sys.exit(rc)
 
-(scp if ME == 'scp' else ssh)(sys.argv[1:])
+def sync(names):
+    "sync as a host runs it: the files that it names, or all of them"
+    n = os.path.basename(os.environ['HOSTS_THIS'])[:-1]
+    set_unsynced(n, set(text(n, 'unsynced').split()) - marks(names) if names else [])
+
+{'ssh': ssh, 'scp': scp, 'sync': sync}[ME](sys.argv[1:])
 SSH
 cp "${WORK}/bin/ssh" "${WORK}/bin/scp"
+cp "${WORK}/bin/ssh" "${WORK}/bin/sync"
 
 # What a host runs and this machine may not have, or has in another form. The
 # scripts call the python3 of this machine by its whole path, so the one here is

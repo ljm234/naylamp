@@ -11,8 +11,8 @@
 # can be told to do.
 #
 # It says nothing of the engine. The stand-in decides what a cut takes, which is
-# the tail of the canary and the log of the mutant. A real cut is what a run on
-# the hosts is for.
+# the tail of the canary, the log of the mutant and what was copied to a host and
+# not synced there. A real cut is what a run on the hosts is for.
 #
 # The first row is a session as it has to be, from p2-preflight.sh hot. Each of the
 # others has one mistake, in a script or in a host, and asks for the
@@ -220,6 +220,16 @@ row_no-start() {
 	restore
 }
 
+row_copies-lost() {
+	p2_hosts
+	change deploy.sh "	run_on \"\$n\" 'sync naylamp/bin/* naylamp/certs/* naylamp/bin naylamp/certs naylamp .'" '	:'
+	hot "${L}-hot"
+	phases 240 "${L}-copies" phase_build phase_pre phase_cut LEADER_MAX=5 phase_recover
+	row copies-lost "fail|pass|3" "$(verdict "${L}-copies" P2.recover.boots P2.recover.faithful)|$(grep -c 'node [123] did not come back.*failed to find any PEM data' "${L}-copies")" \
+		"without the sync of deploy.sh the certificates are empty after the cut, and no node starts again" "${L}-copies"
+	restore
+}
+
 row_clean-restart() {
 	p2_hosts
 	hot "${L}-hot"
@@ -296,4 +306,4 @@ row_unreadable() {
 		"a host that does not answer is not a clean host" "${L}-unread"
 }
 
-run_rows "session again twice bad-hosts clock width no-answer never input no-end no-start clean-restart not-cut not-armed none-armed not-back mutant-keeps not-the-mutant mutant-left unreadable" "$@"
+run_rows "session again twice bad-hosts clock width no-answer never input no-end no-start copies-lost clean-restart not-cut not-armed none-armed not-back mutant-keeps not-the-mutant mutant-left unreadable" "$@"

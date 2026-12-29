@@ -48,4 +48,13 @@ echo "gate: copying client (id ${CLIENT_ID}) material to host 1"
 copy_to 1 "${CERT_DIR}/node-${CLIENT_ID}.pem" "naylamp/certs/node-${CLIENT_ID}.pem"
 copy_to 1 "${CERT_DIR}/node-${CLIENT_ID}-key.pem" "naylamp/certs/node-${CLIENT_ID}-key.pem"
 
+# What was copied is only in the memory of the host, and Linux can take half a
+# minute to write it. A gate that cuts the power before that would find empty
+# certificates, and no node would start again. These files and their folders are
+# synced by name, because a plain `sync` would also write the log of a node that
+# is running, and that is for its own fsync to do.
+for n in "${NODE_IDS[@]}"; do
+	run_on "$n" 'sync naylamp/bin/* naylamp/certs/* naylamp/bin naylamp/certs naylamp .'
+done
+
 echo "gate: deploy complete"

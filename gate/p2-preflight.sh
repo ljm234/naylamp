@@ -290,7 +290,7 @@ hot() {
 		fi
 	done
 
-	# No shell command syncs a folder, so the canary is written with python3.
+	# An old `sync` takes no names, so the canary is written with python3.
 	step "python3 on the three, which the canary needs to sync its file and its folder"
 	for n in "${NODE_IDS[@]}"; do
 		if ask_on "$n" 'python3 -c "import os; os.fsync(os.open(\".\", os.O_RDONLY))"'; then
