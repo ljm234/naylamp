@@ -78,6 +78,12 @@ and each answer has to be the exact one. In the power-loss test, a write the
 group acknowledged is still there after the cut; the same scenario with fsync
 turned into a no-op brings the write back on none of the three replicas.
 
+Seven fuzz tests put arbitrary bytes in the place of what comes over the
+network. Whatever a client sends, a node refuses it or answers it, and goes on. A
+client also goes on after anything that comes to it. What is read as a message is
+what would be written for it. The nodes of a group trust each other, as in Raft,
+but none of them writes to its disk a command or an image that it cannot read.
+
 ## Build and run
 
 Requires Go 1.27.5, the toolchain named in `go.work`.
@@ -132,9 +138,10 @@ scripts in `gate/`, which [its README](gate/README.md) lists. In one of them, re
 nodes run on three network namespaces with a firewall each, and lose their leader
 by a kill and by a cut of the network. Once a week,
 `.github/workflows/weekly.yml` runs the tests without `-short`, except two that
-build an index of 1,500,000 vectors, and the cluster, power and Raft sweeps with
-many more seeds. Also once a week, `.github/workflows/power.yml` makes three virtual
-machines, runs every gate on them, and cuts their power while they write.
+build an index of 1,500,000 vectors, the cluster, power and Raft sweeps with many
+more seeds, and the fuzz tests for ten minutes each. Also once a week,
+`.github/workflows/power.yml` makes three virtual machines, runs every gate on
+them, and cuts their power while they write.
 
 ## Repository layout
 
