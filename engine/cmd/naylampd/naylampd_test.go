@@ -17,10 +17,12 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"naylamp/engine/cluster"
 	"naylamp/engine/cluster/tlstest"
+	"naylamp/engine/naylamp"
 )
 
 // commandArgs is the variable in which runCommand passes the arguments of a
@@ -206,8 +208,8 @@ func TestNaylampdClient_ExitStatus(t *testing.T) {
 		{"address taken", []string{"-listen", taken.Addr().String()}, 2, "client: tcp listen"},
 		{"count 0", []string{"-listen", freePort(t), "-count", "0"}, 2, "-count must be at least 1"},
 		{"count 0 with service-health", []string{"-listen", freePort(t), "-count", "0", "-service-health"}, 2, "-count must be at least 1"},
-		{"count 2", []string{"-listen", freePort(t), "-count", "2"}, 2, "-count above 1 requires -service-health"},
 		{"no node answers", []string{"-listen", freePort(t)}, 1, "no result within"},
+		{"no node answers the first of two", []string{"-listen", freePort(t), "-count", "2"}, 1, "no result within"},
 	} {
 		args := append(c.args, "-group", "1="+freePort(t), "-op", "search", "-vec", "1,0,0", "-deadline", "100ms")
 		_, stderr, rerr := runNaylampdClient(t, bin, env, args...)
@@ -215,6 +217,173 @@ func TestNaylampdClient_ExitStatus(t *testing.T) {
 		if !errors.As(rerr, &exit) || exit.ExitCode() != c.status || !strings.Contains(stderr, c.says) {
 			t.Errorf("%s: got %v and %q, want status %d and %q", c.name, rerr, stderr, c.status, c.says)
 		}
+	}
+}
+
+// TestNaylampdClient_RunsAnOperationSeveralTimes checks that each one has its
+// result and its time, and that each one is a write of its own.
+func TestNaylampdClient_RunsAnOperationSeveralTimes(t *testing.T) {
+	clientAddr := freePort(t)
+	bin, env, addr, _ := startOneNode(t, clientAddr)
+	stdout, stderr, err := runNaylampdClient(t, bin, env, "-listen", clientAddr, "-group", "1="+addr, "-op", "put", "-id", "1", "-vec", "1,0,0", "-deadline", "20s", "-count", "3", "-timing")
+	if err != nil {
+		t.Fatalf("the client ends with %v: %s", err, stderr)
+	}
+	said := regexp.MustCompile(`(?m)^ok index=(\d+)\ntiming op=put status=ok elapsed_us=\d+ attempts=\d+$`).FindAllStringSubmatch(stdout, -1)
+	if len(said) != 3 || strings.Count(stdout, "\n") != 5 {
+		t.Fatalf("the client says %q, want three results with their times", stdout)
+	}
+	for k := 1; k < len(said); k++ {
+		before, _ := strconv.Atoi(said[k-1][1])
+		if got, _ := strconv.Atoi(said[k][1]); got <= before {
+			t.Fatalf("a write has index %d after one with %d", got, before)
+		}
+	}
+}
+
+// scripted is a transport whose other end is a function. It can be late and it can
+// lose what it is given, which is all that a transport promises.
+type scripted func(to cluster.NodeID, req naylamp.ClientRequest)
+
+func (s scripted) Send(to cluster.NodeID, data []byte) error {
+	env, err := cluster.DecodeMessage(data)
+	if err != nil {
+		return err
+	}
+	req, err := naylamp.DecodeClientRequest(env)
+	if err != nil {
+		return err
+	}
+	s(to, req)
+	return nil
+}
+
+func (s scripted) Close() error { return nil }
+
+// printed runs f and returns what it wrote to the standard output.
+func printed(t *testing.T, f func()) string {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("pipe: %v", err)
+	}
+	stdout := os.Stdout
+	os.Stdout = w
+	f()
+	os.Stdout = stdout
+	_ = w.Close()
+	out, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	return string(out)
+}
+
+// TestSession_ALateAnswerIsNotOneOfTheNextOperation writes twice over a group that
+// node 3 leads. The first write takes three views: node 3 is late to answer the
+// first of them, and node 2 says nothing to the second. The third is served, and
+// is kept. The second write is lost, and then comes the late answer. The client may
+// not take it for one to the second write, which no node has received.
+func TestSession_ALateAnswerIsNotOneOfTheNextOperation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		swap := &handlerSwap{}
+		answer := func(from cluster.NodeID, resp naylamp.ClientResponse) {
+			frame, err := naylamp.EncodeClientResponse(from, clientID, resp)
+			if err != nil {
+				t.Errorf("encode: %v", err)
+				return
+			}
+			swap.deliver(from, frame)
+		}
+		var late uint64 // the request that node 3 is late to answer
+		second := false
+		s := &session{
+			groups: [][]nodeAddr{{{id: 1}, {id: 2}, {id: 3}}}, swap: swap,
+			tr: scripted(func(to cluster.NodeID, req naylamp.ClientRequest) {
+				switch {
+				case second:
+					answer(3, naylamp.ClientResponse{ReqID: late, Status: naylamp.StatusOK, Index: 10})
+				case to == 1:
+					answer(1, naylamp.ClientResponse{ReqID: req.ReqID, Status: naylamp.StatusNotLeader, Leader: 3})
+				case to == 3 && late == 0:
+					late = req.ReqID
+				case to == 3:
+					answer(3, naylamp.ClientResponse{ReqID: req.ReqID, Status: naylamp.StatusOK, Index: 11})
+				}
+			}),
+			emit:     func(rh *naylamp.RouterHost) (uint64, error) { return rh.Upsert(1, []float32{1, 0, 0}) },
+			describe: describeWrite, tick: 10 * time.Millisecond, deadline: 2 * time.Second,
+		}
+		defer func() {
+			if s.kept != nil {
+				s.drop()
+			}
+		}()
+		status := -1
+		if said := printed(t, func() { status = s.run() }); status != 0 || said != "ok index=11\n" || late == 0 {
+			t.Fatalf("the first write ends with %d and %q", status, said)
+		}
+		second = true
+		if said := printed(t, func() { status = s.run() }); status != 1 || said != "" {
+			t.Fatalf("the second write ends with %d and %q, and no node has it", status, said)
+		}
+	})
+}
+
+// TestNaylampdClient_AsksAGroupWithNoLeaderCalmly runs a client over three members
+// that answer at once that nobody leads. Between two elections a real group does
+// that, and a client that asked again at once would send thousands of requests.
+func TestNaylampdClient_AsksAGroupWithNoLeaderCalmly(t *testing.T) {
+	bin := buildNaylampd(t)
+	ca, err := tlstest.NewCA()
+	if err != nil {
+		t.Fatalf("new ca: %v", err)
+	}
+	dir := t.TempDir()
+	if werr := ca.WritePEM(dir, 1, 2, 3, uint64(clientID)); werr != nil {
+		t.Fatalf("write certs: %v", werr)
+	}
+	pem := func(name string) string { return filepath.Join(dir, name) }
+	clientAddr := freePort(t)
+	var asked atomic.Int64
+	var group []string
+	for id := cluster.NodeID(1); id <= 3; id++ {
+		mat, lerr := cluster.LoadTLSMaterial(pem(fmt.Sprintf("node-%d.pem", id)), pem(fmt.Sprintf("node-%d-key.pem", id)), pem("ca.pem"))
+		if lerr != nil {
+			t.Fatalf("load certs: %v", lerr)
+		}
+		var tr *cluster.TCPTransport
+		ready := make(chan struct{})
+		tr, err = cluster.NewTCPTransport(id, "127.0.0.1:0", func(from cluster.NodeID, data []byte) {
+			<-ready
+			env, derr := cluster.DecodeMessage(data)
+			if derr != nil {
+				return
+			}
+			req, derr := naylamp.DecodeClientRequest(env)
+			if derr != nil {
+				return
+			}
+			asked.Add(1)
+			if resp, eerr := naylamp.EncodeClientResponse(id, from, naylamp.ClientResponse{ReqID: req.ReqID, Status: naylamp.StatusNotLeader}); eerr == nil {
+				_ = tr.Send(from, resp)
+			}
+		}, mat)
+		if err != nil {
+			t.Fatalf("member %d: %v", id, err)
+		}
+		tr.AddPeer(clientID, clientAddr)
+		close(ready)
+		t.Cleanup(func() { _ = tr.Close() })
+		group = append(group, fmt.Sprintf("%d=%s", id, tr.Addr()))
+	}
+	env := append(os.Environ(), "NAYLAMP_TLS_CERT="+pem(fmt.Sprintf("node-%d.pem", clientID)), "NAYLAMP_TLS_KEY="+pem(fmt.Sprintf("node-%d-key.pem", clientID)), "NAYLAMP_TLS_CA="+pem("ca.pem"))
+	_, stderr, err := runNaylampdClient(t, bin, env, "-listen", clientAddr, "-group", strings.Join(group, ","), "-op", "put", "-id", "1", "-vec", "1,0,0", "-deadline", "2s")
+	if err == nil || !strings.Contains(stderr, "no result within 2s") {
+		t.Fatalf("the client ends with %v and %q, want no result", err, stderr)
+	}
+	if n := asked.Load(); n < 9 || n > 100 {
+		t.Fatalf("the client asked %d times in two seconds, want some tens", n)
 	}
 }
 

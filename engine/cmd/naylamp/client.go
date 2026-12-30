@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"crypto/rand"
 	"encoding/binary"
 	"errors"
@@ -65,11 +66,11 @@ type client struct {
 	tr       cluster.Transport
 	dim      int
 	deadline time.Duration
-	poll     time.Duration
 	maxRot   int
 
 	gen  int
 	view *naylamp.RouterHost
+	stop context.CancelFunc // ends the ticks of view
 }
 
 // runClient runs the routing client REPL over a real TCP transport.
@@ -81,7 +82,7 @@ func runClient(args []string) {
 	var groups groupFlag
 	var tlsCert, tlsKey, tlsCA string
 	var dim int
-	var deadline, poll time.Duration
+	var deadline time.Duration
 	fs.StringVar(&listen, "listen", "", "listen address host:port (required)")
 	fs.Var(&groups, "group", "one shard as id=addr,id=addr (repeatable)")
 	fs.StringVar(&tlsCert, "tls-cert", "", "this client's certificate PEM file (required)")
@@ -89,7 +90,6 @@ func runClient(args []string) {
 	fs.StringVar(&tlsCA, "tls-ca", "", "CA certificate PEM file to trust (required)")
 	fs.IntVar(&dim, "dim", 3, "vector dimension")
 	fs.DurationVar(&deadline, "deadline", 3*time.Second, "per-view result deadline")
-	fs.DurationVar(&poll, "poll", 20*time.Millisecond, "result poll interval")
 	_ = fs.Parse(args)
 
 	if listen == "" || len(groups) == 0 || tlsCert == "" || tlsKey == "" || tlsCA == "" {
@@ -139,10 +139,9 @@ func runClient(args []string) {
 		tr:       tr,
 		dim:      dim,
 		deadline: deadline,
-		poll:     poll,
 		maxRot:   largestGroup(parsed),
 	}
-	c.view = makeRouterHost(parsed, 0, swap, tr)
+	c.look()
 
 	fmt.Printf("client %d ready: %d shard(s), view gen 0\n", clientID, len(parsed))
 	for i, g := range parsed {
@@ -156,6 +155,42 @@ func runClient(args []string) {
 	if err := c.repl(); err != nil {
 		log.Fatalf("reading commands: %v", err)
 	}
+}
+
+// tickEvery is how often the router of a view is ticked, as often as a node.
+const tickEvery = 10 * time.Millisecond
+
+// look takes the view of the current generation in the place of the one before,
+// and ticks it for as long as it is the current one. Until its first tick a router
+// does not wait between two attempts, and it would spend them all at once on a
+// group that is electing a leader.
+//
+// The RouterHost of the view before is left without Close, which would close the
+// shared transport. It stops receiving because the trampoline now points at the
+// new one, which drops any late reply to its operations, because it does not use
+// their request ids.
+func (c *client) look() {
+	if c.stop != nil {
+		c.stop()
+	}
+	c.view = makeRouterHost(c.groups, c.gen, c.swap, c.tr)
+	ctx, stop := context.WithCancel(context.Background())
+	c.stop = stop
+	_ = c.view.Tick(1)
+	go func(rh *naylamp.RouterHost) {
+		ticker := time.NewTicker(tickEvery)
+		defer ticker.Stop()
+		for now := cluster.Tick(2); ; now++ {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if rh.Tick(now) != nil {
+					return // rh.Err has the reason
+				}
+			}
+		}
+	}(c.view)
 }
 
 // makeRouterHost builds the view for one generation: each group rotated gen
@@ -308,8 +343,9 @@ func (c *client) vecArg(s string) ([]float32, bool) {
 }
 
 // execute runs one operation and recovers by rotating the view. A dead target
-// yields only silence and nothing ticks the router here, so the recovery is in
-// this function: a deadline, a fresh operation, and another view.
+// yields only silence, and this router asks a silent target again and no other
+// one, until it has no attempts left. So the recovery is in this function: a
+// deadline, a fresh operation, and another view.
 func (c *client) execute(emit func(*naylamp.RouterHost) (uint64, error), describe func(naylamp.RouteResult) string) {
 	for rot := 0; ; rot++ {
 		rh := c.view
@@ -321,7 +357,10 @@ func (c *client) execute(emit func(*naylamp.RouterHost) (uint64, error), describ
 			}
 			log.Fatalf("router host error: %v", err)
 		}
-		if res, ok := c.await(rh, opID); ok {
+		ctx, cancel := context.WithTimeout(context.Background(), c.deadline)
+		res, ok := rh.Wait(ctx, opID)
+		cancel()
+		if ok && !res.Exhausted {
 			fmt.Println(describe(res))
 			return
 		}
@@ -332,35 +371,21 @@ func (c *client) execute(emit func(*naylamp.RouterHost) (uint64, error), describ
 			fmt.Printf("operation failed after %d views; is the cluster electing?\n", rot+1)
 			return
 		}
-		fmt.Printf("timeout on view %d; rotating view\n", c.gen)
-		c.gen++
-		// A replaced RouterHost is abandoned without Close, which would close
-		// the shared transport. It stops receiving because the trampoline now
-		// points at the new one, which drops any late reply to its operations,
-		// because it does not use their request ids.
-		c.view = makeRouterHost(c.groups, c.gen, c.swap, c.tr)
-	}
-}
-
-// await polls Result every c.poll until c.deadline, then checks once more.
-func (c *client) await(rh *naylamp.RouterHost, opID uint64) (naylamp.RouteResult, bool) {
-	end := time.Now().Add(c.deadline)
-	for time.Now().Before(end) {
-		if res, ok := rh.Result(opID); ok {
-			return res, true
+		why := "timeout"
+		if res.Status != 0 {
+			why = "last status " + statusName(res.Status)
 		}
-		time.Sleep(c.poll)
+		fmt.Printf("%s on view %d; rotating view\n", why, c.gen)
+		c.gen++
+		c.look()
 	}
-	return rh.Result(opID)
 }
 
 func describeWrite(res naylamp.RouteResult) string {
-	switch {
-	case res.Exhausted:
-		return fmt.Sprintf("exhausted after retries; last status %s", statusName(res.Status))
-	case res.Status == naylamp.StatusOK:
+	switch res.Status {
+	case naylamp.StatusOK:
 		return fmt.Sprintf("ok index=%d", res.Index)
-	case res.Status == naylamp.StatusInvalidArgument:
+	case naylamp.StatusInvalidArgument:
 		return "invalid argument"
 	default:
 		return fmt.Sprintf("status %s", statusName(res.Status))
@@ -368,10 +393,8 @@ func describeWrite(res naylamp.RouteResult) string {
 }
 
 func describeSearch(res naylamp.RouteResult) string {
-	switch {
-	case res.Exhausted:
-		return fmt.Sprintf("exhausted after retries; last status %s", statusName(res.Status))
-	case res.Status == naylamp.StatusOK:
+	switch res.Status {
+	case naylamp.StatusOK:
 		if len(res.Neighbors) == 0 {
 			return "ok: no neighbors"
 		}
@@ -380,7 +403,7 @@ func describeSearch(res naylamp.RouteResult) string {
 			parts[i] = fmt.Sprintf("id=%d dist=%g", nb.ID, nb.Distance)
 		}
 		return "ok: " + strings.Join(parts, " ")
-	case res.Status == naylamp.StatusInvalidArgument:
+	case naylamp.StatusInvalidArgument:
 		return "invalid argument"
 	default:
 		return fmt.Sprintf("status %s", statusName(res.Status))

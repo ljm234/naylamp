@@ -1,6 +1,7 @@
 package naylamp
 
 import (
+	"context"
 	"errors"
 	"sync"
 
@@ -12,9 +13,10 @@ import (
 // Router holds no lock of its own, so every entry point here takes one mutex,
 // exactly as Host does for a Node.
 //
-// The caller polls Result under its own deadline and, when it expires,
-// issues a new operation. A lost message is sent again only if the
-// caller also drives Tick.
+// The caller waits for an outcome with Wait, under a deadline of its own, and
+// issues a new operation when it expires. A simulation, which has one goroutine,
+// asks with Result instead. A lost message is sent again only if the caller also
+// drives Tick.
 //
 // The failure taxonomy mirrors Host. ErrInvalidArgument propagates clean, a
 // caller mistake that left the router untouched. A frame that cannot be used is
@@ -28,6 +30,7 @@ type RouterHost struct {
 	mu      sync.Mutex
 	err     error // first fatal error; once set the RouterHost is poisoned
 	refused Refused
+	waiting map[uint64]chan struct{} // op id -> closed when that operation ends
 }
 
 // errRouterHostClosed poisons a closed RouterHost so a late inbound frame is
@@ -45,7 +48,8 @@ func NewRouterHost(router *Router, bind func(cluster.Handler) cluster.Transport)
 	if bind == nil {
 		return nil, errors.New("naylamp: router host needs a bind function")
 	}
-	rh := &RouterHost{router: router}
+	rh := &RouterHost{router: router, waiting: make(map[uint64]chan struct{})}
+	router.onEnd = rh.wakeLocked
 	// The lock is held across bind so a transport whose reader goroutines start
 	// delivering immediately blocks in deliver until the wiring below
 	// completes, instead of racing a nil send path. bind must not invoke the
@@ -83,7 +87,7 @@ func (rh *RouterHost) deliver(from cluster.NodeID, data []byte) {
 		return
 	}
 	if err != nil {
-		rh.err = err
+		rh.stopLocked(err)
 		rh.mu.Unlock()
 		return
 	}
@@ -101,9 +105,25 @@ func (rh *RouterHost) deliver(from cluster.NodeID, data []byte) {
 func (rh *RouterHost) routeLocked(frames [][]byte) []outFrame {
 	routed, err := routeFrames(frames, "router host")
 	if err != nil {
-		rh.err = err
+		rh.stopLocked(err)
 	}
 	return routed
+}
+
+// stopLocked poisons the host, and wakes everybody who waits for an operation.
+func (rh *RouterHost) stopLocked(err error) {
+	rh.err = err
+	for opID := range rh.waiting {
+		rh.wakeLocked(opID)
+	}
+}
+
+// wakeLocked wakes the one who waits for an operation, if there is one.
+func (rh *RouterHost) wakeLocked(opID uint64) {
+	if done := rh.waiting[opID]; done != nil {
+		close(done)
+		delete(rh.waiting, opID)
+	}
 }
 
 // Tick advances the Router's logical clock to now and dispatches whatever
@@ -119,7 +139,7 @@ func (rh *RouterHost) Tick(now cluster.Tick) error {
 	}
 	out, err := rh.router.Tick(now)
 	if err != nil {
-		rh.err = err
+		rh.stopLocked(err)
 		rh.mu.Unlock()
 		return err
 	}
@@ -131,80 +151,45 @@ func (rh *RouterHost) Tick(now cluster.Tick) error {
 }
 
 // Upsert routes a write through the router and dispatches its first attempt,
-// returning the op id to poll Result with. ErrInvalidArgument propagates
+// returning the op id to ask Wait or Result about. ErrInvalidArgument propagates
 // unchanged; any other router error poisons the host.
 func (rh *RouterHost) Upsert(id uint64, vec []float32) (uint64, error) {
-	rh.mu.Lock()
-	if rh.err != nil {
-		rh.mu.Unlock()
-		return 0, rh.err
-	}
-	opID, out, err := rh.router.Upsert(id, vec)
-	if err != nil {
-		if !errors.Is(err, ErrInvalidArgument) {
-			rh.err = err
-		}
-		rh.mu.Unlock()
-		return 0, err
-	}
-	routed := rh.routeLocked(out)
-	perr := rh.err
-	rh.mu.Unlock()
-	sendRouted(rh.tr, routed)
-	if perr != nil {
-		return 0, perr
-	}
-	return opID, nil
+	return rh.start(func() (uint64, [][]byte, error) { return rh.router.Upsert(id, vec) })
 }
 
 // Delete routes a removal through the router and dispatches its first attempt.
 func (rh *RouterHost) Delete(id uint64) (uint64, error) {
-	rh.mu.Lock()
-	if rh.err != nil {
-		rh.mu.Unlock()
-		return 0, rh.err
-	}
-	opID, out, err := rh.router.Delete(id)
-	if err != nil {
-		if !errors.Is(err, ErrInvalidArgument) {
-			rh.err = err
-		}
-		rh.mu.Unlock()
-		return 0, err
-	}
-	routed := rh.routeLocked(out)
-	perr := rh.err
-	rh.mu.Unlock()
-	sendRouted(rh.tr, routed)
-	if perr != nil {
-		return 0, perr
-	}
-	return opID, nil
+	return rh.start(func() (uint64, [][]byte, error) { return rh.router.Delete(id) })
 }
 
 // Search fans a query out through the router and dispatches every leg's first
 // attempt. A non-positive or oversized k comes back as ErrInvalidArgument,
 // clean; any other router error poisons the host.
 func (rh *RouterHost) Search(query []float32, k int) (uint64, error) {
+	return rh.start(func() (uint64, [][]byte, error) { return rh.router.Search(query, k) })
+}
+
+// start begins an operation and sends its first attempts.
+func (rh *RouterHost) start(op func() (uint64, [][]byte, error)) (uint64, error) {
 	rh.mu.Lock()
-	if rh.err != nil {
+	if err := rh.err; err != nil {
 		rh.mu.Unlock()
-		return 0, rh.err
+		return 0, err
 	}
-	opID, out, err := rh.router.Search(query, k)
+	opID, out, err := op()
 	if err != nil {
 		if !errors.Is(err, ErrInvalidArgument) {
-			rh.err = err
+			rh.stopLocked(err)
 		}
 		rh.mu.Unlock()
 		return 0, err
 	}
 	routed := rh.routeLocked(out)
-	perr := rh.err
+	err = rh.err
 	rh.mu.Unlock()
 	sendRouted(rh.tr, routed)
-	if perr != nil {
-		return 0, perr
+	if err != nil {
+		return 0, err
 	}
 	return opID, nil
 }
@@ -218,6 +203,36 @@ func (rh *RouterHost) Result(opID uint64) (RouteResult, bool) {
 		return RouteResult{}, false
 	}
 	return rh.router.Result(opID)
+}
+
+// Wait is Result for a caller that has nothing else to do until the operation
+// ends. It returns as soon as that happens, or without a result when ctx ends
+// first or the host is poisoned. When several callers wait for one operation, one
+// of them gets its result.
+func (rh *RouterHost) Wait(ctx context.Context, opID uint64) (RouteResult, bool) {
+	var done chan struct{}
+	rh.mu.Lock()
+	if rh.err == nil && rh.router.running(opID) {
+		if done = rh.waiting[opID]; done == nil {
+			done = make(chan struct{})
+			rh.waiting[opID] = done
+		}
+	}
+	rh.mu.Unlock()
+	if done != nil {
+		select {
+		case <-done:
+		case <-ctx.Done():
+		}
+	}
+	return rh.Result(opID)
+}
+
+// NumberFrom is Router.NumberFrom.
+func (rh *RouterHost) NumberFrom(first uint64) {
+	rh.mu.Lock()
+	defer rh.mu.Unlock()
+	rh.router.NumberFrom(first)
 }
 
 // Err returns the sticky poison error, or nil if the host is healthy.
@@ -240,7 +255,7 @@ func (rh *RouterHost) Refused() Refused {
 func (rh *RouterHost) Close() error {
 	rh.mu.Lock()
 	if rh.err == nil {
-		rh.err = errRouterHostClosed
+		rh.stopLocked(errRouterHostClosed)
 	}
 	tr := rh.tr
 	rh.mu.Unlock()

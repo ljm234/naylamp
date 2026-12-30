@@ -43,6 +43,7 @@ type Router struct {
 	ops       map[uint64]*routeOp    // op id -> the write operation in flight
 	searchOps map[uint64]*searchOp   // op id -> the search operation in flight
 	results   map[uint64]RouteResult // op id -> its terminal (or exhausted) result
+	onEnd     func(opID uint64)      // called when an operation gets its result, if it is not nil
 
 	// leaders holds, for each shard, the index of the member that served last. A
 	// new operation asks it first, so only the first one after a change of
@@ -254,9 +255,7 @@ func NewRouterWithOptions(id cluster.NodeID, m cluster.ShardMap, opts RouterOpti
 		retransmitTicks:     retransmitTimeout,
 		probeTicks:          defaultProbeTicks,
 	}
-	if opts.FirstRequest > 0 {
-		r.reqSeq = opts.FirstRequest - 1
-	}
+	r.NumberFrom(opts.FirstRequest)
 	if opts.RotateAfterTimeouts > 0 {
 		r.rotateAfterTimeouts = opts.RotateAfterTimeouts
 	}
@@ -271,6 +270,22 @@ func NewRouterWithOptions(id cluster.NodeID, m cluster.ShardMap, opts RouterOpti
 		r.suppressCooldown = opts.SuppressCooldown
 	}
 	return r, nil
+}
+
+// NumberFrom makes first the request id of the next attempt, as FirstRequest does
+// for a new router. It is for a router that goes on when others with its node id
+// have been used beside it: the ids that come next could be of theirs. No attempt
+// may be waiting for its answer then, because its id could be given again. Zero
+// changes nothing.
+func (r *Router) NumberFrom(first uint64) {
+	if first > 0 {
+		r.reqSeq = first - 1
+	}
+}
+
+// running reports whether an operation has begun and has no result yet.
+func (r *Router) running(opID uint64) bool {
+	return r.ops[opID] != nil || r.searchOps[opID] != nil
 }
 
 // Upsert routes an add-or-replace to its shard and emits the first attempt. It
@@ -362,14 +377,23 @@ func (r *Router) begin(op ClientOp, id uint64, vec []float32) (uint64, [][]byte,
 	return opID, frames, nil
 }
 
+// end records the result of an operation, which is not in flight any more.
+func (r *Router) end(opID uint64, res RouteResult) {
+	r.results[opID] = res
+	delete(r.ops, opID)
+	delete(r.searchOps, opID)
+	if r.onEnd != nil {
+		r.onEnd(opID)
+	}
+}
+
 // emitAttempt sends the op's current attempt to its current target, or retires
 // the op as exhausted when the retry budget is spent. It emits at most one
 // frame. A retired op keeps the last retryable status it saw, so the caller
 // learns whether the shard had no leader (NotLeader) or a young one (NotReady).
 func (r *Router) emitAttempt(opID uint64, o *routeOp) ([][]byte, error) {
 	if o.attemptsLeft == 0 {
-		r.results[opID] = RouteResult{Status: o.lastRetryable, Exhausted: true}
-		delete(r.ops, opID)
+		r.end(opID, RouteResult{Status: o.lastRetryable, Exhausted: true})
 		return nil, nil
 	}
 	group := r.shards.Groups[o.shard].Nodes
@@ -398,8 +422,7 @@ func (r *Router) emitAttempt(opID uint64, o *routeOp) ([][]byte, error) {
 func (r *Router) emitLegAttempt(opID uint64, o *searchOp, leg int) ([][]byte, error) {
 	lg := &o.legs[leg]
 	if lg.attemptsLeft == 0 {
-		r.results[opID] = RouteResult{Status: lg.lastRetryable, Exhausted: true}
-		delete(r.searchOps, opID)
+		r.end(opID, RouteResult{Status: lg.lastRetryable, Exhausted: true})
 		return nil, nil
 	}
 	group := r.shards.Groups[lg.shard].Nodes
@@ -671,12 +694,10 @@ func (r *Router) handleWriteResponse(opID uint64, resp ClientResponse) ([][]byte
 	switch resp.Status {
 	case StatusOK:
 		r.leaders[o.shard] = o.targetIdx
-		r.results[opID] = RouteResult{Status: StatusOK, Index: resp.Index}
-		delete(r.ops, opID)
+		r.end(opID, RouteResult{Status: StatusOK, Index: resp.Index})
 		return nil, nil
 	case StatusInvalidArgument:
-		r.results[opID] = RouteResult{Status: StatusInvalidArgument}
-		delete(r.ops, opID)
+		r.end(opID, RouteResult{Status: StatusInvalidArgument})
 		return nil, nil
 	case StatusNotLeader:
 		o.lastRetryable = StatusNotLeader
@@ -764,13 +785,11 @@ func (r *Router) handleSearchResponse(opID uint64, leg int, resp ClientResponse)
 			for i := range o.legs {
 				lists[o.legs[i].shard] = o.legs[i].result
 			}
-			r.results[opID] = RouteResult{Status: StatusOK, Neighbors: mergeTopK(lists, o.k)}
-			delete(r.searchOps, opID)
+			r.end(opID, RouteResult{Status: StatusOK, Neighbors: mergeTopK(lists, o.k)})
 		}
 		return nil, nil
 	case StatusInvalidArgument:
-		r.results[opID] = RouteResult{Status: StatusInvalidArgument}
-		delete(r.searchOps, opID)
+		r.end(opID, RouteResult{Status: StatusInvalidArgument})
 		return nil, nil
 	case StatusNotLeader:
 		lg.lastRetryable = StatusNotLeader

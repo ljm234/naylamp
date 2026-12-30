@@ -1,10 +1,10 @@
 // Command naylampd runs one process of a Naylamp deployment: a replicated node
-// or a one-shot routing client. Unlike the demo in cmd/naylamp, it is built to
-// be operated rather than explored: the TLS material comes only from the
-// environment, so a deployment has exactly one channel for the secret, and the
-// client runs a single operation and exits with a status code rather than
-// dropping into an interactive REPL. Correctness itself lives in the seeded
-// simulation, never here.
+// or a routing client. Unlike the demo in cmd/naylamp, it is built to be operated
+// rather than explored: the TLS material comes only from the environment, so a
+// deployment has exactly one channel for the secret, and the client runs the
+// operation that its flags say and exits with a status code rather than dropping
+// into an interactive REPL. Correctness itself lives in the seeded simulation,
+// never here.
 package main
 
 import (
@@ -46,7 +46,7 @@ func usage() {
 	fmt.Fprintln(os.Stderr, "usage: naylampd <command> [flags]")
 	fmt.Fprintln(os.Stderr, "commands:")
 	fmt.Fprintln(os.Stderr, "  node        run one replica of a shard group until a signal stops it")
-	fmt.Fprintln(os.Stderr, "  client      run one routing operation and exit")
+	fmt.Fprintln(os.Stderr, "  client      run an operation, once or several times, and exit")
 	fmt.Fprintln(os.Stderr, "  verify-log  audit a cold copy of a replica's committed log against a workload manifest")
 	fmt.Fprintln(os.Stderr, "  state-hash  print the committed-data digest of a cold copy, to compare across replicas")
 	fmt.Fprintln(os.Stderr, "  compare-logs  check that cold copies agree over the span they share")

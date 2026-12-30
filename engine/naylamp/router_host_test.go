@@ -1,8 +1,11 @@
 package naylamp
 
 import (
+	"context"
+	"slices"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"naylamp/engine/cluster"
@@ -196,13 +199,15 @@ func TestRouterHost_ClusterOverRealTCP(t *testing.T) {
 		transports[id].AddPeer(routerID, routerTransport.Addr())
 	}
 
-	// The router needs a clock too. The first member that it asks may not have
-	// heard of the leader yet, and without one it would ask nine times at once
-	// and give up. An error stays in rh.Err, which checkHealth reads.
+	// The router needs a clock too, from before its first operation. The first
+	// member that it asks may not have heard of the leader yet, and without one
+	// it would ask nine times at once and give up. An error stays in rh.Err,
+	// which checkHealth reads.
+	_ = rh.Tick(1)
 	wg.Go(func() {
 		ticker := time.NewTicker(5 * time.Millisecond)
 		defer ticker.Stop()
-		for now := cluster.Tick(1); ; now++ {
+		for now := cluster.Tick(2); ; now++ {
 			select {
 			case <-stop:
 				return
@@ -271,4 +276,135 @@ func TestRouterHost_ClusterOverRealTCP(t *testing.T) {
 			t.Fatalf("host %d close: %v", id, err)
 		}
 	}
+}
+
+// sentFrames is a transport that keeps what it is given and delivers nothing.
+type sentFrames struct{ frames [][]byte }
+
+func (s *sentFrames) Send(_ cluster.NodeID, data []byte) error {
+	s.frames = append(s.frames, slices.Clone(data))
+	return nil
+}
+func (s *sentFrames) Close() error { return nil }
+
+// waitingHost starts a write over a group of one and returns its host, the id of
+// the write, and a function that brings the answer of the replica.
+func waitingHost(t *testing.T) (*RouterHost, uint64, func()) {
+	t.Helper()
+	router, err := NewRouter(routerID, cluster.ShardMap{Groups: []cluster.Config{{Nodes: []cluster.NodeAddr{{ID: 1}}}}})
+	if err != nil {
+		t.Fatalf("new router: %v", err)
+	}
+	sent := &sentFrames{}
+	var deliver cluster.Handler
+	rh, err := NewRouterHost(router, func(h cluster.Handler) cluster.Transport {
+		deliver = h
+		return sent
+	})
+	if err != nil {
+		t.Fatalf("router host: %v", err)
+	}
+	op, err := rh.Upsert(7, []float32{1, 0, 0})
+	if err != nil {
+		t.Fatalf("upsert: %v", err)
+	}
+	_, reqID := decodeReq(t, sent.frames[0])
+	answer := mustEncodeRespFrom(t, 1, ClientResponse{ReqID: reqID, Status: StatusOK, Index: 5})
+	return rh, op, func() { deliver(1, answer) }
+}
+
+// TestRouterHost_WaitEndsWithTheOperation checks when Wait returns, on a clock that
+// moves only when nobody has anything to do: at the moment of the answer and not
+// after it, at the end of its context, and when the host stops.
+func TestRouterHost_WaitEndsWithTheOperation(t *testing.T) {
+	const after = 7 * time.Millisecond
+	for _, c := range []struct {
+		name  string
+		limit time.Duration
+		then  func(rh *RouterHost, answer func())
+		ok    bool
+	}{
+		{"the answer comes", time.Hour, func(_ *RouterHost, answer func()) { answer() }, true},
+		{"nothing comes", after, func(*RouterHost, func()) {}, false},
+		{"the host is closed", time.Hour, func(rh *RouterHost, _ func()) { _ = rh.Close() }, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				rh, op, answer := waitingHost(t)
+				ctx, cancel := context.WithTimeout(t.Context(), c.limit)
+				defer cancel()
+				began := time.Now()
+				go func() {
+					time.Sleep(after)
+					c.then(rh, answer)
+				}()
+				res, ok := rh.Wait(ctx, op)
+				if d := time.Since(began); d != after {
+					t.Fatalf("Wait returned after %v, want %v", d, after)
+				}
+				if ok != c.ok || ok && (res.Status != StatusOK || res.Index != 5) {
+					t.Fatalf("Wait gives %+v, %t", res, ok)
+				}
+			})
+		})
+	}
+
+	t.Run("the answer was there", func(t *testing.T) {
+		rh, op, answer := waitingHost(t)
+		answer()
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		if res, ok := rh.Wait(ctx, op); !ok || res.Index != 5 {
+			t.Fatalf("Wait gives %+v, %t", res, ok)
+		}
+	})
+
+	t.Run("the operation is over", func(t *testing.T) {
+		rh, op, answer := waitingHost(t)
+		answer()
+		if _, ok := rh.Result(op); !ok {
+			t.Fatal("there is no result")
+		}
+		if res, ok := rh.Wait(t.Context(), op); ok || len(rh.waiting) != 0 {
+			t.Fatalf("Wait gives %+v again, and %d are waited for", res, len(rh.waiting))
+		}
+	})
+
+	t.Run("two wait for it", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			rh, op, answer := waitingHost(t)
+			got := make(chan bool, 2)
+			for range 2 {
+				go func() {
+					_, ok := rh.Wait(t.Context(), op)
+					got <- ok
+				}()
+			}
+			synctest.Wait()
+			answer()
+			if a, b := <-got, <-got; a == b {
+				t.Fatalf("both of them say %t", a)
+			}
+		})
+	})
+
+	t.Run("one waiter gives up and the other does not", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			rh, op, answer := waitingHost(t)
+			ctx, cancel := context.WithTimeout(t.Context(), after)
+			defer cancel()
+			go func() { _, _ = rh.Wait(ctx, op) }()
+			go func() {
+				time.Sleep(2 * after)
+				answer()
+			}()
+			began := time.Now()
+			if res, ok := rh.Wait(t.Context(), op); !ok || res.Index != 5 || time.Since(began) != 2*after {
+				t.Fatalf("Wait gives %+v, %t after %v", res, ok, time.Since(began))
+			}
+			if n := len(rh.waiting); n != 0 {
+				t.Fatalf("%d operations are still waited for", n)
+			}
+		})
+	})
 }

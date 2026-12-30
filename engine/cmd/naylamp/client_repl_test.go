@@ -3,9 +3,12 @@ package main
 import (
 	"bufio"
 	"errors"
+	"io"
 	"os"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"naylamp/engine/cluster"
 	"naylamp/engine/naylamp"
@@ -103,4 +106,60 @@ func TestMakeRouterHostNumbersEachViewApart(t *testing.T) {
 		}
 		seen[req.ReqID] = gen
 	}
+}
+
+// electing is a transport over a group whose members know no leader until they
+// have been asked that many times. Then the one that is asked answers.
+type electing struct {
+	swap  *handlerSwap
+	until int
+	asked int
+}
+
+func (e *electing) Send(to cluster.NodeID, data []byte) error {
+	env, err := cluster.DecodeMessage(data)
+	if err != nil {
+		return err
+	}
+	req, err := naylamp.DecodeClientRequest(env)
+	if err != nil {
+		return err
+	}
+	resp := naylamp.ClientResponse{ReqID: req.ReqID, Status: naylamp.StatusNotLeader}
+	if e.asked++; e.asked > e.until {
+		resp.Status, resp.Index = naylamp.StatusOK, 5
+	}
+	frame, err := naylamp.EncodeClientResponse(to, clientID, resp)
+	if err != nil {
+		return err
+	}
+	e.swap.deliver(to, frame)
+	return nil
+}
+
+func (e *electing) Close() error { return nil }
+
+// TestClientExecuteGoesOnAfterAViewThatGaveUp runs an operation over a group that
+// has no leader for as long as one view goes on asking. The next view has to be
+// asked, and it is served.
+func TestClientExecuteGoesOnAfterAViewThatGaveUp(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		swap := &handlerSwap{}
+		c := &client{groups: [][]nodeAddr{{{id: 1}, {id: 2}, {id: 3}}}, swap: swap, tr: &electing{swap: swap, until: 9}, dim: 3, deadline: time.Minute, maxRot: 3}
+		c.look()
+		defer func() { c.stop() }()
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatalf("pipe: %v", err)
+		}
+		stdout := os.Stdout
+		os.Stdout = w
+		c.execute(func(rh *naylamp.RouterHost) (uint64, error) { return rh.Upsert(7, []float32{1, 0, 0}) }, describeWrite)
+		os.Stdout = stdout
+		_ = w.Close()
+		out, err := io.ReadAll(r)
+		if want := "last status not-leader on view 0; rotating view\nok index=5\n"; err != nil || string(out) != want {
+			t.Fatalf("the client says %q (%v), want %q", out, err, want)
+		}
+	})
 }
