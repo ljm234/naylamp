@@ -62,39 +62,50 @@ func encodeDelete(id uint64) []byte {
 	return buf
 }
 
-// decodeCommand parses one replicated command, validating every length
-// before trusting it: a lying count is rejected before any allocation is
-// sized by it, and trailing bytes fail loudly so a framing bug cannot
-// smuggle data past the state machine.
-func decodeCommand(b []byte) (command, error) {
+// checkCommand reports why a command cannot be read, if it cannot. It validates
+// every length, so a lying count is rejected before any allocation is sized by
+// it, and trailing bytes fail loudly so a framing bug cannot smuggle data past the
+// state machine.
+func checkCommand(b []byte) error {
 	if len(b) < cmdHeaderSize {
-		return command{}, fmt.Errorf("%w: %d bytes", ErrMalformedCommand, len(b))
+		return fmt.Errorf("%w: %d bytes", ErrMalformedCommand, len(b))
 	}
-	c := command{Op: b[0], ID: binary.LittleEndian.Uint64(b[1:9])}
-	switch c.Op {
+	switch b[0] {
 	case opDelete:
 		if len(b) != cmdHeaderSize {
-			return command{}, fmt.Errorf("%w: %d trailing bytes on delete", ErrMalformedCommand, len(b)-cmdHeaderSize)
+			return fmt.Errorf("%w: %d trailing bytes on delete", ErrMalformedCommand, len(b)-cmdHeaderSize)
 		}
-		return c, nil
+		return nil
 	case opUpsert:
 		if len(b) < upsertFixedSize {
-			return command{}, fmt.Errorf("%w: truncated upsert header", ErrMalformedCommand)
+			return fmt.Errorf("%w: truncated upsert header", ErrMalformedCommand)
 		}
 		count := binary.LittleEndian.Uint32(b[9:13])
 		if count == 0 {
-			return command{}, fmt.Errorf("%w: upsert with zero dimensions", ErrMalformedCommand)
+			return fmt.Errorf("%w: upsert with zero dimensions", ErrMalformedCommand)
 		}
 		rest := len(b) - upsertFixedSize
 		if uint64(count)*4 != uint64(rest) { //nolint:gosec // rest >= 0 by the length check above, so the conversion cannot wrap
-			return command{}, fmt.Errorf("%w: count %d does not match %d payload bytes", ErrMalformedCommand, count, rest)
+			return fmt.Errorf("%w: count %d does not match %d payload bytes", ErrMalformedCommand, count, rest)
 		}
-		c.Vec = make([]float32, count)
-		for i := range c.Vec {
-			c.Vec[i] = math.Float32frombits(binary.LittleEndian.Uint32(b[upsertFixedSize+4*i : upsertFixedSize+4*i+4]))
-		}
-		return c, nil
+		return nil
 	default:
-		return command{}, fmt.Errorf("%w: unknown op %d", ErrMalformedCommand, c.Op)
+		return fmt.Errorf("%w: unknown op %d", ErrMalformedCommand, b[0])
 	}
+}
+
+// decodeCommand parses one replicated command, once checkCommand has nothing
+// against it.
+func decodeCommand(b []byte) (command, error) {
+	if err := checkCommand(b); err != nil {
+		return command{}, err
+	}
+	c := command{Op: b[0], ID: binary.LittleEndian.Uint64(b[1:9])}
+	if c.Op == opUpsert {
+		c.Vec = make([]float32, (len(b)-upsertFixedSize)/4)
+		for i := range c.Vec {
+			c.Vec[i] = math.Float32frombits(binary.LittleEndian.Uint32(b[upsertFixedSize+4*i:]))
+		}
+	}
+	return c, nil
 }

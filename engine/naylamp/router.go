@@ -608,10 +608,7 @@ func (r *Router) retransmit(ref pendingRef) ([][]byte, error) {
 }
 
 // HandleMessage processes one response frame and re-emits or retires the
-// operation it belongs to. A frame that is not a client response, or one that
-// does not decode, is fatal: responses reach a router only from our own
-// replicas, so either can only be a routing bug or version skew inside the
-// cluster, never a value to act on.
+// operation it belongs to.
 func (r *Router) HandleMessage(data []byte) ([][]byte, error) {
 	env, err := cluster.DecodeMessage(data)
 	if err != nil {
@@ -622,20 +619,15 @@ func (r *Router) HandleMessage(data []byte) ([][]byte, error) {
 
 // HandleEnvelope handles one already decoded response envelope. The RouterHost
 // decodes to check who sent it and calls this, so the frame is parsed once
-// rather than once per layer.
+// rather than once per layer. What no replica answers gives a refusal, and the
+// attempt that it names stays live, so Tick sends it again.
 func (r *Router) HandleEnvelope(env cluster.Envelope) ([][]byte, error) {
 	if env.Kind != ClientRespKind {
-		// Only responses reach a router: it emits requests and awaits replies.
-		// A request or a consensus frame here can only be a routing bug.
-		return nil, fmt.Errorf("naylamp: router received a non-response envelope kind %d", env.Kind)
+		return nil, refuse("a router takes no frame of kind %d", env.Kind)
 	}
 	resp, err := DecodeClientResponse(env)
 	if err != nil {
-		// These replies come from our own replicas, not from remote clients, so
-		// a body that will not parse is corruption or version skew inside the
-		// cluster and stays fatal. The asymmetry with the Node's silent drop of
-		// a malformed request is deliberate: the direction of trust differs.
-		return nil, fmt.Errorf("naylamp: router got an undecodable response: %w", err)
+		return nil, refusal{err}
 	}
 
 	// A response resolves an operation only when it comes from the node the
@@ -644,17 +636,19 @@ func (r *Router) HandleEnvelope(env cluster.Envelope) ([][]byte, error) {
 	// dropped, and the attempt stays live for its real target. A late answer to
 	// an earlier router can come from the right node, so only the reqID tells
 	// it apart: see RouterOptions.FirstRequest.
-	if held, ok := r.pending[resp.ReqID]; ok && env.From != held.target {
+	//
+	// With no live request under that id, it is a late or duplicate reply for
+	// an attempt already superseded, or for a leg of a search that another leg
+	// retired. Dropping it is the only deterministic choice.
+	ref, live := r.pending[resp.ReqID]
+	if !live || env.From != ref.target {
 		return nil, nil
 	}
-
-	ref, live := r.pending[resp.ReqID]
-	if !live {
-		// A late or duplicate reply for an attempt already superseded: there is
-		// no live request under this id. Dropping it is the only deterministic
-		// choice, and it is also how a sibling leg's late reply lands after its
-		// operation was retired by another leg's exhaust.
-		return nil, nil
+	// A write is acknowledged with the log index it committed under, and a
+	// search is answered with neighbors and a zero index. An OK that breaks this
+	// answers something else.
+	if write := ref.leg < 0; resp.Status == StatusOK && write != (resp.Index > 0) {
+		return nil, refuse("an OK with index %d, and the request is a write: %t", resp.Index, write)
 	}
 	delete(r.pending, resp.ReqID)
 	if ref.leg < 0 {
@@ -676,12 +670,6 @@ func (r *Router) handleWriteResponse(opID uint64, resp ClientResponse) ([][]byte
 	}
 	switch resp.Status {
 	case StatusOK:
-		if resp.Index == 0 {
-			// A write acknowledges with the log index it committed under. An OK
-			// with a zero index can only be a crossed search reply or
-			// corruption; it is not the write ack this router awaits.
-			return nil, fmt.Errorf("naylamp: router got a StatusOK write ack with a zero index")
-		}
 		r.leaders[o.shard] = o.targetIdx
 		r.results[opID] = RouteResult{Status: StatusOK, Index: resp.Index}
 		delete(r.ops, opID)
@@ -765,12 +753,6 @@ func (r *Router) handleSearchResponse(opID uint64, leg int, resp ClientResponse)
 	}
 	switch resp.Status {
 	case StatusOK:
-		if resp.Index != 0 {
-			// A search leg answers with neighbors and a zero index. A nonzero
-			// index can only be a crossed write ack or corruption, the exact
-			// mirror of the write path's zero-index guard.
-			return nil, fmt.Errorf("naylamp: router got a StatusOK search reply with a nonzero index %d", resp.Index)
-		}
 		r.leaders[lg.shard] = lg.targetIdx
 		lg.result = resp.Neighbors
 		if !lg.done {

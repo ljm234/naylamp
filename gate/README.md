@@ -180,6 +180,14 @@ for the key.
   one it cannot reach, and which connection it refused and for what.
 - The client gets no answer: port 9490 of host 1 has to be open to the other
   two. The same file says when a node cannot reach client 90.
+- The log of a node says which connections and which frames it refused, of whom
+  and why, but not every one: a line a minute at most for each address, and another
+  for the frames. A node holds 512 connections, or fewer when `ulimit -Hn` says less
+  than 576, and 16 of one address that have not shown their certificate. When there
+  is no room left, one goes that has not shown it in half a second. One that has goes
+  only when its peer has opened eight more.
+- A node says that it `cannot take any connection for now`: the line ends with the
+  error of the system. The computer may have no file left to open.
 - `ssh` says permission denied: the file of the key needs `chmod 600`.
 - The hosts do not answer after a restart: many providers give them another
   public address. The private ones stay.

@@ -1001,22 +1001,22 @@ func TestNode_ClientRedirectsAndRejects(t *testing.T) {
 		}
 	}
 
-	// A client body too short to hold a reqID is dropped: no response, no
-	// error, and the node stays operational.
+	// A client body too short to hold a reqID is refused: there is nobody to
+	// answer, and the node stays operational.
 	shortFrame, err := cluster.EncodeMessage(cluster.Envelope{From: clientID, To: lead, Kind: ClientKind, Payload: make([]byte, clientReqHeaderSize-1)})
 	if err != nil {
 		t.Fatalf("encode short: %v", err)
 	}
 	out, err = nodes[lead].HandleMessage(shortFrame)
-	if err != nil {
-		t.Fatalf("short body errored instead of dropping: %v", err)
+	if is := (refusal{}); !errors.As(err, &is) {
+		t.Fatalf("a short body gives %v, want a refusal", err)
 	}
 	if len(out) != 0 {
 		t.Fatalf("short body produced output: %d frames", len(out))
 	}
 	out, err = nodes[lead].HandleMessage(mustEncodeReq(t, clientID, lead, ClientRequest{Op: ReqUpsert, ReqID: 4, ID: 1, Vec: []float32{1, 0, 0}}))
 	if err != nil {
-		t.Fatalf("post-drop handle: %v", err)
+		t.Fatalf("handle after the refusal: %v", err)
 	}
 	resps = pumpCollectClient(t, nodes, out, clientID, 4000)
 	if len(resps) != 1 || resps[0].ReqID != 4 || resps[0].Status != StatusOK {

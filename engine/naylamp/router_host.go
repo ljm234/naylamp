@@ -17,17 +17,17 @@ import (
 // caller also drives Tick.
 //
 // The failure taxonomy mirrors Host. ErrInvalidArgument propagates clean, a
-// caller mistake that left the router untouched. Any other error out of the
-// router, from HandleMessage or from encoding a frame it produced, can only be
-// corruption or a routing bug, so the first such error poisons the host sticky
-// and every later call returns it.
+// caller mistake that left the router untouched. A frame that cannot be used is
+// refused and counted. Any other error out of the router can only be a bug of
+// this process, so the first such error poisons the host sticky and every later
+// call returns it.
 type RouterHost struct {
 	router *Router
 	tr     cluster.Transport
 
-	mu       sync.Mutex
-	err      error  // first fatal error; once set the RouterHost is poisoned
-	rejected uint64 // frames refused because the declared sender was not the authenticated one
+	mu      sync.Mutex
+	err     error // first fatal error; once set the RouterHost is poisoned
+	refused Refused
 }
 
 // errRouterHostClosed poisons a closed RouterHost so a late inbound frame is
@@ -60,8 +60,8 @@ func NewRouterHost(router *Router, bind func(cluster.Handler) cluster.Transport)
 	return rh, nil
 }
 
-// deliver compares the authenticated id with the declared one, as
-// Host.deliver does; see that comment for why a mismatch is dropped and
+// deliver reads a frame and compares the authenticated id with the declared
+// one, as Host.deliver does; see that comment for why a frame that is refused
 // does not poison the host.
 //
 // Router.HandleMessage resolves an operation only when the From of the response
@@ -73,18 +73,15 @@ func (rh *RouterHost) deliver(from cluster.NodeID, data []byte) {
 		rh.mu.Unlock()
 		return
 	}
-	env, derr := cluster.DecodeMessage(data)
-	if derr != nil {
-		rh.err = derr
+	env, err := readFrame(from, data)
+	var out [][]byte
+	if err == nil {
+		out, err = rh.router.HandleEnvelope(env)
+	}
+	if rh.refused.takes(from, err) {
 		rh.mu.Unlock()
 		return
 	}
-	if env.From != from {
-		rh.rejected++
-		rh.mu.Unlock()
-		return
-	}
-	out, err := rh.router.HandleEnvelope(env)
 	if err != nil {
 		rh.err = err
 		rh.mu.Unlock()
@@ -230,13 +227,11 @@ func (rh *RouterHost) Err() error {
 	return rh.err
 }
 
-// RejectedFrames counts the frames deliver refused because the sender declared
-// an id other than the one it authenticated as. It is the counterpart of the
-// counter on Host and is there for the reason given on that one.
-func (rh *RouterHost) RejectedFrames() uint64 {
+// Refused is for a RouterHost what Host.Refused is for a Host.
+func (rh *RouterHost) Refused() Refused {
 	rh.mu.Lock()
 	defer rh.mu.Unlock()
-	return rh.rejected
+	return rh.refused
 }
 
 // Close marks the host closed so late frames drop, then closes the transport

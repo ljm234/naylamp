@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"naylamp/engine/cluster"
 	"naylamp/engine/cluster/tlstest"
 )
 
@@ -586,5 +588,44 @@ func TestParseNodeList(t *testing.T) {
 		if got := len(nodes); (err != nil) != (want < 0) || err == nil && got != want {
 			t.Errorf("%q gives %d nodes and %v, want %d", list, got, err, want)
 		}
+	}
+}
+
+// TestNaylampdNode_GoesOnAfterAFrameThatItCannotRead sends a node one frame that
+// makes no sense, with the certificate of the client. The node has to say so, and
+// to answer the next client.
+func TestNaylampdNode_GoesOnAfterAFrameThatItCannotRead(t *testing.T) {
+	clientAddr := freePort(t)
+	bin, env, addr, log := startOneNode(t, clientAddr)
+	last := func(name string) string {
+		for _, v := range slices.Backward(env) {
+			if value, ok := strings.CutPrefix(v, name+"="); ok {
+				return value
+			}
+		}
+		return ""
+	}
+	mat, err := cluster.LoadTLSMaterial(last("NAYLAMP_TLS_CERT"), last("NAYLAMP_TLS_KEY"), last("NAYLAMP_TLS_CA"))
+	if err != nil {
+		t.Fatalf("the certificate of the client: %v", err)
+	}
+	tr, err := cluster.NewTCPTransport(clientID, "127.0.0.1:0", func(cluster.NodeID, []byte) {}, mat)
+	if err != nil {
+		t.Fatalf("new transport: %v", err)
+	}
+	defer func() { _ = tr.Close() }()
+	tr.AddPeer(1, addr)
+	if serr := tr.Send(1, []byte("hello")); serr != nil {
+		t.Fatalf("send: %v", serr)
+	}
+	line := fmt.Sprintf("refused a frame of node %d, 1 in all since the last of these lines: cluster: decode message: ", clientID)
+	for end := time.Now().Add(20 * time.Second); !strings.Contains(log.String(), line); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("the log does not say %q:\n%s", line, log.String())
+		}
+	}
+	stdout, stderr, err := runNaylampdClient(t, bin, env, "-listen", clientAddr, "-group", "1="+addr, "-op", "put", "-id", "1", "-vec", "1,0,0", "-deadline", "20s")
+	if err != nil || !strings.HasPrefix(stdout, "ok index=") {
+		t.Fatalf("a client is not answered after that: %v, %q and %q\n%s", err, stdout, stderr, log.String())
 	}
 }

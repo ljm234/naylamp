@@ -175,6 +175,8 @@ func runNode(args []string) {
 		last := host.Consensus()
 		logger.Printf("role=%v leader=%v term=%d", last.Role, last.Leader, last.Term)
 		var lastReadCtx uint64
+		var refused uint64
+		var saidRefused time.Time
 		for {
 			select {
 			case <-stop:
@@ -207,6 +209,12 @@ func runNode(args []string) {
 				if ctx, idx := host.LastConfirmedRead(); ctx > lastReadCtx {
 					lastReadCtx = ctx
 					logger.Printf("readindex ctx=%d index=%d", ctx, idx)
+				}
+				// Once a minute at most, because it is another process that
+				// decides how many there are.
+				if r := host.Refused(); r.N > refused && time.Since(saidRefused) >= time.Minute {
+					logger.Printf("refused a frame of node %d, %d in all since the last of these lines: %v", r.From, r.N-refused, r.Why)
+					refused, saidRefused = r.N, time.Now()
 				}
 			}
 		}

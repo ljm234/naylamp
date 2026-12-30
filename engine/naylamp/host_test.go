@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"naylamp/engine/cluster"
+	"naylamp/engine/faultio"
 	"naylamp/engine/raft"
 )
 
@@ -222,11 +223,15 @@ func TestHost_PartitionHealLeaderHolds(t *testing.T) {
 	}
 }
 
+// TestHost_NodeErrorPoisonsLoudly checks what stops a host and what does not. A
+// mistake of the caller does not, and a disk that fails does: what this node says
+// from then on would not be on it.
 func TestHost_NodeErrorPoisonsLoudly(t *testing.T) {
 	cfg := cluster.Config{Nodes: []cluster.NodeAddr{{ID: 1}, {ID: 2}, {ID: 3}}}
 	net := cluster.NewSimNet(92, cluster.DefaultSimConfig())
 	defer net.Close()
-	node, err := OpenNode(t.TempDir(), 1, cfg, 3, testRNG(92), NodeOptions{})
+	broken := false
+	node, err := OpenNode(t.TempDir(), 1, cfg, 3, testRNG(92), NodeOptions{Opener: faultio.KilledAtSync(faultio.OSOpener, func() bool { return broken })})
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -262,13 +267,15 @@ func TestHost_NodeErrorPoisonsLoudly(t *testing.T) {
 		t.Fatalf("host not operational after caller mistakes: %v", terr)
 	}
 
-	// A garbage frame the Node cannot decode is a fatal fault: it poisons.
-	captured(2, []byte("this is not a framed cluster message"))
+	// The term of this message has to be saved, and the disk fails.
+	broken = true
+	captured(2, mustEncodeMsg(t, raft.Message{Kind: raft.MsgApp, From: 2, To: 1, Term: 5}))
 
 	poisoned := host.Err()
-	if poisoned == nil {
-		t.Fatalf("garbage frame did not poison the host")
+	if !errors.Is(poisoned, faultio.ErrKilled) {
+		t.Fatalf("the host is stopped by %v, want the error of the disk", poisoned)
 	}
+	broken = false // the disk works again, and that changes nothing
 	// Every later call returns the same sticky error without touching the Node.
 	if _, uerr := host.Upsert(1, []float32{1, 0, 0}); !errors.Is(uerr, poisoned) {
 		t.Fatalf("poisoned Upsert returned %v, want the sticky %v", uerr, poisoned)
@@ -282,7 +289,7 @@ func TestHost_NodeErrorPoisonsLoudly(t *testing.T) {
 	if cerr := host.Close(); cerr != nil {
 		t.Fatalf("close: %v", cerr)
 	}
-	captured(2, []byte("late frame after close"))
+	captured(2, mustEncodeMsg(t, raft.Message{Kind: raft.MsgApp, From: 2, To: 1, Term: 6}))
 	if !errors.Is(host.Err(), poisoned) {
 		t.Fatalf("close replaced the sticky poison: %v", host.Err())
 	}

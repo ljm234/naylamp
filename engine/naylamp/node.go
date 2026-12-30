@@ -148,11 +148,6 @@ type Node struct {
 	// state of this node since it opened.
 	installs int
 
-	// droppedKind counts envelopes of a family this node does not serve. It is
-	// zero in a healthy cluster. Another value means that a peer runs a version
-	// that frames something this one does not know, or that someone is probing.
-	droppedKind uint64
-
 	opts NodeOptions
 }
 
@@ -213,10 +208,12 @@ func OpenNode(dir string, id cluster.NodeID, cfg cluster.Config, dim int, rng *r
 	n.index = hnsw.NewIndex(hnsw.DefaultParams(), vector.CosineDistance, n.lookup, indexSeed)
 
 	if snap != nil {
-		if err := n.installImage(snap.Data); err != nil {
+		store, graph, derr := decodeImage(snap.Data, dim)
+		if derr != nil {
 			_ = storage.Close()
-			return nil, err
+			return nil, derr
 		}
+		n.installImage(store, graph)
 		n.appliedIndex = snap.Index
 		n.appliedTerm = snap.Term
 		n.lastSnapIndex = snap.Index
@@ -262,33 +259,54 @@ func (n *Node) HandleMessage(data []byte) ([][]byte, error) {
 	return n.HandleEnvelope(env)
 }
 
+// refusal is an error about a frame that another process sent: it cannot be read,
+// or it is something that this one never takes. The state is as it was before. A
+// Host and a RouterHost count such a frame and go on, because anybody with a
+// certificate of the cluster can send them anything, and one frame must not stop
+// them. Any other error of a Node or of a Router does stop them: it is about the
+// disk of this process, or about what its group has agreed on.
+type refusal struct{ why error }
+
+func (r refusal) Error() string { return "naylamp: a frame that is refused: " + r.why.Error() }
+func (r refusal) Unwrap() error { return r.why }
+
+func refuse(format string, args ...any) error { return refusal{fmt.Errorf(format, args...)} }
+
 // HandleEnvelope dispatches one already decoded envelope by kind: consensus
-// traffic steps the core, a client request is served, and any other kind is
-// dropped and counted. The kind is the self-describing routing bit the frame
-// carries for this purpose.
+// traffic steps the core and a client request is served. Any other kind, and
+// consensus traffic that does not parse, gives a refusal. The kind is the
+// self-describing routing bit the frame carries for this purpose.
 func (n *Node) HandleEnvelope(env cluster.Envelope) ([][]byte, error) {
 	switch env.Kind {
 	case raft.EnvelopeKind:
 		m, err := raft.DecodeMsgEnvelope(env)
+		if err == nil {
+			err = checkEntries(m.Entries)
+		}
 		if err != nil {
-			return nil, err
+			return nil, refusal{err}
 		}
 		return n.processReady(n.core.Step(m))
 	case ClientKind:
 		return n.handleClientRequest(env)
 	default:
-		// A ClientRespKind frame, or any unknown kind, is dropped and counted.
-		// It must not be an error, because Host.deliver latches the ones it
-		// gets back. Any holder of a certificate of the cluster can reach this
-		// switch, and the routing client, which is a member of nothing, holds
-		// one, so a single well formed frame would stop the node for good.
-		//
-		// The malformed-request path below drops for the same reason. A
-		// frame the node itself produces and cannot route is our own bug,
-		// and stays fatal in routeFrames.
-		n.droppedKind++
-		return nil, nil
+		return nil, refuse("a node takes no frame of kind %d", env.Kind)
 	}
+}
+
+// checkEntries reports the first command that this node cannot read, if there is
+// one. The core does not read them. One that got into the log would stop the node
+// when it is applied, and at every start after that.
+func checkEntries(entries []raft.Entry) error {
+	for _, e := range entries {
+		if len(e.Data) == 0 {
+			continue // the first entry of a leader has no command
+		}
+		if err := checkCommand(e.Data); err != nil {
+			return fmt.Errorf("entry %d: %w", e.Index, err)
+		}
+	}
+	return nil
 }
 
 // handleClientRequest serves one decoded client request. A write is proposed
@@ -305,15 +323,12 @@ func (n *Node) handleClientRequest(env cluster.Envelope) ([][]byte, error) {
 		// The envelope passed CRC, so the sender framed this body on purpose:
 		// a malformed request is the caller's bug, not corruption of ours. If a
 		// reqID is reachable we answer StatusInvalidArgument so the caller
-		// learns; if the body cannot even hold one we drop it silently, because
-		// there is no reqID to address a reply to, poisoning a healthy replica
-		// over remote garbage would be a denial of service, and the drop is
-		// deterministic.
+		// learns; if the body cannot even hold one there is nobody to answer.
 		if len(env.Payload) >= clientReqHeaderSize {
 			reqID := binary.LittleEndian.Uint64(env.Payload[1:9])
 			return n.respond(env.From, ClientResponse{ReqID: reqID, Status: StatusInvalidArgument})
 		}
-		return nil, nil
+		return nil, refusal{err}
 	}
 
 	switch req.Op {
@@ -531,12 +546,6 @@ func (n *Node) Leader() cluster.NodeID { return n.core.Leader() }
 // Role returns this replica's current consensus role.
 func (n *Node) Role() raft.Role { return n.core.Role() }
 
-// DroppedKindFrames counts the envelopes HandleEnvelope turned away because they
-// belonged to a family this node does not serve. It is what makes that drop
-// assertable: the frame leaves no other trace, and "the node is still alive"
-// alone would not distinguish a drop from a frame that was never delivered.
-func (n *Node) DroppedKindFrames() uint64 { return n.droppedKind }
-
 // ConsensusState is one replica's standing in consensus: the role it plays, the
 // node it believes leads, and the term it is in. The three travel as
 // one value because reading them one at a time can straddle a transition and
@@ -663,12 +672,16 @@ func (n *Node) processReady(rd raft.Ready) ([][]byte, error) {
 	}
 
 	if rd.Snapshot != nil {
+		// Read before it is saved: a node does not start over an image that it
+		// cannot read.
+		store, graph, err := decodeImage(rd.Snapshot.Data, n.dim)
+		if err != nil {
+			return nil, err
+		}
 		if err := n.storage.SaveSnapshot(*rd.Snapshot); err != nil {
 			return nil, err
 		}
-		if err := n.installImage(rd.Snapshot.Data); err != nil {
-			return nil, err
-		}
+		n.installImage(store, graph)
 		if err := n.storage.CompactThrough(rd.Snapshot.Index); err != nil {
 			return nil, err
 		}
@@ -995,18 +1008,13 @@ func storeImage(snap hnsw.IndexSnapshot) []byte {
 	return out
 }
 
-// installImage replaces the state machine with the one encoded in data: a fresh
-// store rebuilt from the records and an index restored from the exported graph.
-// The store is swapped in before the index is restored so the index's lookup
-// reads the new store.
-func (n *Node) installImage(data []byte) error {
-	store, snap, err := decodeImage(data, n.dim)
-	if err != nil {
-		return err
-	}
+// installImage replaces the state machine with the one of an image that
+// decodeImage has read: a fresh store with its records, and an index restored
+// from the exported graph. The store is swapped in before the index is restored
+// so the index's lookup reads the new store.
+func (n *Node) installImage(store *vector.Store, graph hnsw.IndexSnapshot) {
 	n.store = store
-	n.index = hnsw.RestoreIndex(snap, vector.CosineDistance, n.lookup, indexSeed)
-	return nil
+	n.index = hnsw.RestoreIndex(graph, vector.CosineDistance, n.lookup, indexSeed)
 }
 
 // decodeImage parses a state machine image, validating every length before it

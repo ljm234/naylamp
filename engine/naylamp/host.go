@@ -32,21 +32,23 @@ import (
 // The failure policy is what a consensus protocol expects of a network.
 // Network loss is normal: Raft tolerates dropped messages by design and
 // retransmission is the protocol's business, so errors from tr.Send are
-// ignored on purpose. A Node error is not normal: HandleMessage, Tick and the
-// operations fail only on corruption, broken storage or divergence, so the
-// first such error is stored as a sticky poison, the Host is dead, and every
-// later call returns it without touching the Node. Two kinds of answer are
-// exceptions and propagate unchanged: the consensus control replies
-// raft.ErrNotLeader and raft.ErrNotReady, and caller mistakes rejected as
-// ErrInvalidArgument before any proposal. Both are expected, neither is
-// damage.
+// ignored on purpose. What another process sends that this one cannot use is
+// refused and counted, and changes nothing. A Node error is not normal: Tick,
+// the operations and the frames that can be read fail only on corruption,
+// broken storage or divergence, so the first such error is stored as a sticky
+// poison, the Host is dead, and every later call returns it without touching
+// the Node. Two kinds of answer are exceptions and propagate unchanged: the
+// consensus control replies raft.ErrNotLeader and raft.ErrNotReady, and caller
+// mistakes rejected as ErrInvalidArgument before any proposal. Both are
+// expected, neither is damage.
 type Host struct {
 	node *Node
 	tr   cluster.Transport
 
-	mu       sync.Mutex
-	err      error  // first fatal error; once set the Host is poisoned
-	rejected uint64 // frames refused because the declared sender was not the authenticated one
+	mu        sync.Mutex
+	err       error // first fatal error; once set the Host is poisoned
+	refused   Refused
+	strangers uint64 // what raft.Step has turned away, as of the last frame
 
 	// work holds one value while the Node has something for Apply to do.
 	work chan struct{}
@@ -93,11 +95,12 @@ func NewHost(node *Node, bind func(cluster.Handler) cluster.Transport) (*Host, e
 // on its way to the Node where both are known. RouterHost.deliver does the
 // same on the client path.
 //
-// The frame is dropped and the Host is not poisoned. Any holder of a
-// certificate of the cluster CA can reach this handler, so a fatal error here
-// would let any of them stop any node. The comparison comes after the check
-// for a poisoned Host and after the decoding, and a frame that cannot be
-// decoded still poisons it.
+// A frame that is refused is counted, and the Host goes on. Any holder of a
+// certificate of the cluster CA can reach this handler, and the routing client
+// is one, so an error that stopped the Host here would let any of them stop any
+// node with one frame. That goes for a frame that cannot be decoded too. It is
+// no sign of a fault of this node, because TLS and two checksums would have
+// found one on the way.
 //
 // This does not check membership. The client holds a certificate of the cluster
 // and is not a member. Whether a sender is a peer is asked in raft.Step, which
@@ -108,30 +111,57 @@ func (h *Host) deliver(from cluster.NodeID, data []byte) {
 		h.mu.Unlock()
 		return
 	}
-	env, derr := cluster.DecodeMessage(data)
-	if derr != nil {
-		// Unchanged: a frame that will not decode poisons, exactly as it did
-		// when the Node was the one decoding it and handing the error back.
-		// That policy is a separate question from this one and is not settled
-		// here.
-		h.err = derr
+	env, err := readFrame(from, data)
+	var out [][]byte
+	if err == nil {
+		out, err = h.node.HandleEnvelope(env)
+	}
+	if h.refused.takes(from, err) {
 		h.mu.Unlock()
 		return
 	}
-	if env.From != from {
-		h.rejected++
-		h.mu.Unlock()
-		return
-	}
-	out, err := h.node.HandleEnvelope(env)
 	if err != nil {
 		h.err = err
 		h.mu.Unlock()
 		return
 	}
+	if n := h.node.core.RejectedMessages(); n != h.strangers {
+		h.strangers = n
+		h.refused.takes(from, refuse("it is not in the group of this node, or its message is for another one"))
+	}
 	routed := h.routeLocked(out)
 	h.mu.Unlock()
 	sendRouted(h.tr, routed)
+}
+
+// readFrame decodes a frame that came from a node, and checks that it says so.
+func readFrame(from cluster.NodeID, data []byte) (cluster.Envelope, error) {
+	env, err := cluster.DecodeMessage(data)
+	if err != nil {
+		return cluster.Envelope{}, refusal{err}
+	}
+	if env.From != from {
+		return cluster.Envelope{}, refuse("it signs as node %d", env.From)
+	}
+	return env, nil
+}
+
+// Refused counts the frames that a Host or a RouterHost could not use since it
+// began, and has the last of them: who sent it, and why it was refused.
+type Refused struct {
+	N    uint64
+	From cluster.NodeID
+	Why  error
+}
+
+// takes counts a frame if err is a refusal, and reports whether it is.
+func (r *Refused) takes(from cluster.NodeID, err error) bool {
+	var is refusal
+	if !errors.As(err, &is) {
+		return false
+	}
+	*r = Refused{N: r.N + 1, From: from, Why: is.why}
+	return true
 }
 
 // outFrame is one routed outbound frame: the destination read from the
@@ -443,29 +473,14 @@ func (h *Host) Err() error {
 	return h.err
 }
 
-// RejectedFrames counts the frames deliver refused because the sender declared
-// an id other than the one it authenticated as. It exists because the refusal
-// is otherwise invisible: a dropped frame leaves no trace, so a test could only
-// assert that nothing happened, and a check that wrongly refused everything
-// would satisfy that assertion just as well as a correct one. A counter turns
-// the drop into something a test can require to have happened exactly once. In
-// a healthy cluster it stays at zero, so a nonzero value in the field means
-// either a node whose id disagrees with its certificate or a peer putting
-// someone else's name on its frames.
-func (h *Host) RejectedFrames() uint64 {
+// Refused returns what this Host has refused. A frame that is refused leaves no
+// other trace. In a healthy cluster there is none, so one means a node of another
+// version, a node whose list of peers is not the one of the others, or somebody
+// who is trying what this one does.
+func (h *Host) Refused() Refused {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.rejected
-}
-
-// DroppedKindFrames reports the Node's count of envelopes turned away for a kind
-// it does not serve. It goes through the same lock every other entry point
-// takes, because the field is written on the transport's goroutine and reading
-// it from the runtime's ticker without the lock would be a race.
-func (h *Host) DroppedKindFrames() uint64 {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.node.DroppedKindFrames()
+	return h.refused
 }
 
 // Close releases the Node under the lock, marks the Host closed so late
