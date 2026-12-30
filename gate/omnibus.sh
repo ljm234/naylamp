@@ -36,7 +36,7 @@
 #   R2  an operation that may go unanswered uses an id of its own. The checker
 #       does not check the value of an id that has an uncertain operation, so it
 #       must not share one with a confirmed write. The ranges of ids below keep
-#       them apart, and every id is written once
+#       them apart, and every id is written once, but for one of the benchmark
 #
 # The times come from the constants of the engine:
 #
@@ -80,7 +80,8 @@ PARTITION_S=60              # how long the leader stays cut off
 BACK_DEADLINE=5s            # for the first write after it; a dial gives up after 2s
 QUIESCE_SETTLE_S=5          # let the last commits land before stopping
 REACH_TIMEOUT_S=5           # per-host liveness probe, short on purpose: see below
-BENCH_SAMPLES=20            # write-ack samples for the latency table
+BENCH_SAMPLES=20            # clients that make one write each, for the table of times
+BENCH_STAYS=200             # writes of the client that makes many
 DIM=3
 # How many restarts the read arm may use to land the leader on node 1. Node 1
 # wins about one election in three, so the 8 that readindex.sh uses by default
@@ -89,9 +90,10 @@ DIM=3
 READINDEX_TRIES=12
 
 # ---- the ids of the workload, in ranges that do not overlap (R2) ----
-# Each id is written once in the whole run. BASE ids are written on a healthy
-# cluster and have to be answered. KILL and PART ids are written during a
-# failure, and may or may not be.
+# Each id is written once in the whole run, but for the one that a client of the
+# benchmark writes many times. BASE ids are written on a healthy cluster and have
+# to be answered. KILL and PART ids are written during a failure, and may or may
+# not be.
 #
 # readindex.sh writes one id too, in the same log that the audit reads. It is
 # given here, so that one table holds every id.
@@ -110,8 +112,8 @@ SURVIVOR_ID=7               # the datum every arm must keep serving
 # It has to be the direction and not the value. The index uses cosine distance,
 # which ignores the length of a vector, so 2,0,0 and 1,0,0 are at distance zero.
 #
-# The ids of the benchmark all get 0.5,0.5,0.5. Nothing searches for them; they
-# are only written and timed.
+# The ids of the benchmark, from 1000 on, all get 0.5,0.5,0.5. Nothing searches for
+# them; they are only written and timed.
 vec_for() {
 	case "$1" in
 		7)  printf '1,0,0' ;;
@@ -150,6 +152,8 @@ choose_folder() {
 	LOGS_LOCAL="${RUN_DIR}/logs"
 	READINDEX_LOCAL="${RUN_DIR}/readindex.txt"
 	TIMING_LOCAL="${RUN_DIR}/timing.txt"
+	STAYS_LOCAL="${RUN_DIR}/timing-stays.txt"
+	ALONE_LOCAL="${RUN_DIR}/one-process.txt"
 }
 # Set once every host has answered. The exit trap reads it, so that a run that
 # stopped because the hosts do not answer does not wait for twelve more
@@ -925,7 +929,7 @@ phase_election() {
 # ---- F4: the benchmark ----
 
 phase_bench() {
-	note "OM.bench: benchmark of the real machines, on an empty cluster"
+	note "OM.bench: how long a write takes, on an empty cluster"
 	begin_check
 
 	"${GATE_DIR}/cluster.sh" stop >/dev/null 2>&1 || true
@@ -937,70 +941,86 @@ phase_bench() {
 		return
 	fi
 
-	local samples="${TIMING_LOCAL}"
-	: > "${samples}"
-	local i out bid
-	i=0
+	# Clients that make one write and end, and then one that makes many. Its first
+	# write waits for its connections, like the ones of the others, and is left
+	# out.
+	local i=0
+	: > "${TIMING_LOCAL}"
 	while [ "${i}" -lt "${BENCH_SAMPLES}" ]; do
 		i=$((i + 1))
-		bid=$((1000 + i))
-		# The outcome of the operation is in its text. With set -e an ssh that
-		# failed would end the run here, after the write may have reached the
-		# cluster and before the line below records it.
-		out="$(client_op -op put -id "${bid}" -vec "$(vec_for "${bid}")" -deadline "${OP_DEADLINE}" -timing || true)"
-		# These ids are sent, so they are recorded (R1), as uncertain because
-		# the benchmark gives no verdict on them. If a wipe failed they would be
-		# in the log of a later run.
-		echo "put ${bid} $(vec_for "${bid}") uncertain" >> "${MANIFEST_LOCAL}"
-		printf '%s\n' "${out}" | grep '^timing ' >> "${samples}" || true
+		timed_writes $((1000 + i)) 1 >> "${TIMING_LOCAL}"
 	done
+	timed_writes 1000 "${BENCH_STAYS}" > "${STAYS_LOCAL}"
 
-	local n_ok
-	n_ok="$(grep -c 'status=ok' "${samples}" || true)"
-	if [ "${n_ok}" -lt 1 ]; then
-		fail "OM.bench: no write was acknowledged, so there are no times to report"
-		end_check OM.bench
-		return
+	# The same write with the three replicas in one process, over the disk of host
+	# 1. It is a benchmark of the engine, so what runs is its test binary.
+	local alone=""
+	if ( cd "${REPO_DIR}/engine" && for_hosts go test -c -o "${OUT_DIR}/naylamp.test" ./naylamp/ ) \
+		&& run_on 1 'mkdir -p naylamp/bench' && copy_to 1 "${OUT_DIR}/naylamp.test" naylamp/bench/naylamp.test; then
+		run_on 1 "cd naylamp/bench && chmod +x naylamp.test && TMPDIR=\$PWD ./naylamp.test -test.run '^\$' -test.bench '^BenchmarkWriteAckReplicated3\$' -test.benchtime ${BENCH_STAYS}x" > "${ALONE_LOCAL}" 2>&1 || true
+		alone="$(awk '/^BenchmarkWriteAckReplicated3/ && $4 == "ns/op" { printf "%d", $3 / 1000 }' "${ALONE_LOCAL}")"
 	fi
+	run_on 1 'rm -rf naylamp/bench' || true
 
-	note "OM.bench: raw samples"
-	cat "${samples}"
+	local n_ok first stays stays_ok leader
+	leader="$(find_leader || true)"
+	n_ok="$(grep -c 'status=ok' "${TIMING_LOCAL}" || true)"
+	stays_ok="$(grep -c 'status=ok' "${STAYS_LOCAL}" || true)"
+	first="$(times_of "${TIMING_LOCAL}" 1)"
+	stays="$(times_of "${STAYS_LOCAL}" 2)"
+	note "OM.bench: the time of a write, in microseconds. Node ${leader:-?} leads, and a new client asks node ${NODE_IDS[0]} first"
+	bench_row "who makes it" writes mean least median most
+	# shellcheck disable=SC2086  # five numbers each
+	bench_row "clients that have just started" ${first}
+	# shellcheck disable=SC2086
+	bench_row "a client that stays, after its first write" ${stays}
+	bench_row "no client: three replicas in one process" "${BENCH_STAYS}" "${alone:-none}"
+	note "  Only the writes that were acknowledged at the first attempt are in the first"
+	note "  two rows. An attempt ends after 400 ms, and in it a node may send the client"
+	note "  on to the leader. The ones of the first row also waited for their connections."
+	note "  In the last one there is no network, and the three logs are synced one after"
+	note "  another."
 
-	# Only the operations answered at the first attempt measure the write. One
-	# that was sent again also measures how long the client waited, so the two
-	# groups are reported apart.
-	local first_us all_us n_first
-	read -r n_first first_us <<< "$(first_attempts "${samples}")"
-	all_us="$(awk '/status=ok/ {gsub(/elapsed_us=/,"",$4); s+=$4; c++} END{if(c>0) printf "%d", s/c}' "${samples}" || true)"
-
-	note ""
-	note "OM.bench: the real machines beside the numbers of the simulation"
-	note "  quantity                  simulated              real (this run)         comparable"
-	note "  write-ack, 3 replicas     about 41ms             ${first_us} us mean over ${n_first} first-attempt samples   YES, both are wall clock on the same operation"
-	note "  write-ack, all samples    not measured           ${all_us:-none} us mean over ${n_ok} samples                  NO, it includes the waits of the client before it tries another node"
-	note "  failover                  14.64 rounds           measured in seconds by this gate                              NO, a round is one tick of every node and exists in the simulator alone"
-	note "  scatter-gather vs K       K1 about 62us          not measured                                                  NO, this gate runs three nodes and one shard"
-	note ""
-
-	# Each write is of a client that has just started, at the address of the one
-	# before it. A node that still has its link to that one loses the first
-	# answer, and then nearly every write is sent twice or more.
-	if [ $((n_first * 2)) -ge "${n_ok}" ]; then
-		pass "OM.bench: ${n_first} of the ${n_ok} writes were acknowledged at the first attempt, and the table says which rows can be compared with the simulation"
+	# Each new client takes the address of the one before it. A node that still has
+	# its link to that one loses the first answer, and then nearly every write is
+	# sent twice or more.
+	if [ "${n_ok}" -ne "${BENCH_SAMPLES}" ]; then
+		fail "OM.bench: ${n_ok} of the ${BENCH_SAMPLES} writes of new clients were acknowledged"
+	elif [ $((${first%% *} * 2)) -lt "${n_ok}" ]; then
+		fail "OM.bench: ${first%% *} of the ${BENCH_SAMPLES} writes of new clients were acknowledged at the first attempt, so the nodes lose the first answer to a client"
+	elif [ "${stays_ok}" -ne "${BENCH_STAYS}" ]; then
+		fail "OM.bench: a client that stays had ${stays_ok} of its ${BENCH_STAYS} writes acknowledged"
+	elif [ -z "${alone}" ]; then
+		fail "OM.bench: the benchmark of the engine did not run on host 1: $(tail -n 1 "${ALONE_LOCAL}" 2>/dev/null)"
 	else
-		fail "OM.bench: only ${n_first} of the ${n_ok} writes were acknowledged at the first attempt, so the nodes lose the first answer to a client"
+		pass "OM.bench: ${first%% *} of the ${BENCH_SAMPLES} writes of new clients were acknowledged at the first attempt, and the ${BENCH_STAYS} of one that stays were acknowledged"
 	fi
 
 	end_check OM.bench
 }
 
-# first_attempts <samples>: how many writes were acknowledged at their first
-# attempt, and their mean time in microseconds. The number of attempts is
-# compared whole, because attempts=12 begins with attempts=1 too.
-first_attempts() {
-	awk '$3 == "status=ok" && $5 == "attempts=1" { sub(/^elapsed_us=/, "", $4); s += $4; c++ }
-		END { printf "%d %s", c, c ? int(s / c) : "none" }' "$1"
+# timed_writes <id> <how many>: one client writes that id so many times, and the
+# lines with the time of each write are printed.
+#
+# The id is sent, so it is recorded (R1), as uncertain because the benchmark gives
+# no verdict on it. If a wipe failed it would be in the log of a later run. It is
+# recorded before, because an ssh that failed can have reached the cluster.
+timed_writes() {
+	echo "put $1 $(vec_for "$1") uncertain" >> "${MANIFEST_LOCAL}"
+	client_op -op put -id "$1" -vec "$(vec_for "$1")" -deadline "${OP_DEADLINE}" -timing -count "$2" | grep '^timing ' || true
 }
+
+# times_of <file> <first line>: of the writes from that line on that were
+# acknowledged at the first attempt, how many there are, and their mean, least,
+# median and longest time in microseconds. The number of attempts is compared
+# whole, because attempts=12 begins with attempts=1 too.
+times_of() {
+	tail -n "+$2" "$1" | awk '$3 == "status=ok" && $5 == "attempts=1" { sub(/^elapsed_us=/, "", $4); print $4 }' | sort -n | awk '
+		{ v[NR] = $1; s += $1 }
+		END { if (NR) print NR, int(s / NR), v[1], v[int((NR + 1) / 2)], v[NR]; else print "0 none none none none" }'
+}
+
+bench_row() { note "  $(printf '%-43s %7s %7s %7s %7s %7s' "$1" "${2:-}" "${3:-}" "${4:-}" "${5:-}" "${6:-}" | sed 's/ *$//')"; }
 
 # ---- F5: hygiene ----
 

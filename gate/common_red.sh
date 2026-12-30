@@ -576,7 +576,7 @@ cp "${RED}/state/node2.log.f" "${RED}/home/2/naylamp/logs/node.log"
 cp "${RED}/state/node3.log.f" "${RED}/home/3/naylamp/logs/node.log"
 cp "${RED}/state/node1.pid.f" "${RED}/home/1/naylamp/naylampd.pid"
 
-# ---- F9 and F10: two more functions ----
+# ---- F9 to F16: a run on clean hosts, and the benchmark of omnibus.sh ----
 
 # F9: a run starts on clean hosts or does not start. Here the removal fails on
 # node 3.
@@ -606,9 +606,62 @@ fl_take() { # $1 file, $2 function, $3 fewest lines, $4 text it has to hold
 # its first attempt.
 printf 'timing op=put status=ok elapsed_us=%d attempts=%d\n' 40000 1 5000000 12 > "${RED}/state/samples"
 printf 'timing op=put status=timeout elapsed_us=9000000 attempts=1\n' >> "${RED}/state/samples"
-fl_take "${GATE_DIR}/omnibus.sh" first_attempts 3 'attempts=1' || exit 1
+fl_take "${GATE_DIR}/omnibus.sh" times_of 5 'attempts=1' || exit 1
 eval "${fl_src}"
-row "F10" "1 40000" "$(first_attempts "${RED}/state/samples")" "first_attempts of omnibus.sh: a write that took twelve attempts is not counted as one of the first"
+row "F10" "1 40000 40000 40000 40000" "$(times_of "${RED}/state/samples" 1)" "times_of of omnibus.sh: a write that took twelve attempts is not counted as one of the first"
+printf 'timing op=put status=ok elapsed_us=%d attempts=1\n' 9000 300 100 260 > "${RED}/state/samples"
+row "F11" "3 220 100 260 300" "$(times_of "${RED}/state/samples" 2)" "times_of of omnibus.sh: how many, mean, least, median and longest, without the first line"
+
+# F12 to F16: the verdict of the benchmark, with hosts and clients that are
+# functions here.
+fl_take "${GATE_DIR}/omnibus.sh" timed_writes 3 'timing' || exit 1
+eval "${fl_src}"
+fl_take "${GATE_DIR}/omnibus.sh" phase_bench 60 'OM.bench' || exit 1
+eval "${fl_src}"
+mkdir -p "${RED}/state/engine"
+# benched <what goes wrong>: what phase_bench says when that does.
+benched() (
+	wrong="$1"
+	GATE_DIR="${RED}/fakegate" REPO_DIR="${RED}/state" OUT_DIR="${RED}/state"
+	TIMING_LOCAL="${RED}/state/new" STAYS_LOCAL="${RED}/state/stays" ALONE_LOCAL="${RED}/state/alone" MANIFEST_LOCAL="${RED}/state/manifest"
+	BENCH_SAMPLES=4 BENCH_STAYS=5 OP_DEADLINE=1s
+	wipe_hosts() { :; }
+	wait_for_leader() { :; }
+	find_leader() { echo 1; }
+	for_hosts() { :; }
+	copy_to() { :; }
+	vec_for() { :; }
+	begin_check() { :; }
+	end_check() { :; }
+	note() { :; }
+	bench_row() { :; }
+	pass() { echo "pass"; }
+	fail() { echo "fail: $1"; }
+	run_on() {
+		case "${wrong}:$2" in
+			engine:*) ;;
+			*-test.bench*) echo 'BenchmarkWriteAckReplicated3-2 200 2000000 ns/op' ;;
+		esac
+	}
+	client_op() { # -op put -id <id> -vec <vector> -deadline <time> -timing -count <n>
+		local ok=ok attempts=1 n="${11}" i=0
+		case "${wrong}:$4" in
+			answer:1004) ok=timeout attempts=0 ;;
+			attempt:*) attempts=2 ;;
+			stays:1000) n=$((n - 1)) ;;
+		esac
+		while [ "${i}" -lt "${n}" ]; do
+			i=$((i + 1))
+			echo "timing op=put status=${ok} elapsed_us=2000 attempts=${attempts}"
+		done
+	}
+	phase_bench
+)
+row "F12" "pass" "$(benched nothing)" "OM.bench passes when every write of a client is acknowledged"
+row "F13" "fail: OM.bench: 3 of the 4 writes of new clients were acknowledged" "$(benched answer)" "OM.bench fails when one new client gets no answer"
+row "F14" "fail: OM.bench: 0 of the 4 writes of new clients were acknowledged at the first attempt, so the nodes lose the first answer to a client" "$(benched attempt)" "OM.bench fails when the first answers are lost"
+row "F15" "fail: OM.bench: a client that stays had 4 of its 5 writes acknowledged" "$(benched stays)" "OM.bench fails when one write of the client that stays is not answered"
+row "F16" "fail: OM.bench: the benchmark of the engine did not run on host 1: " "$(benched engine)" "OM.bench fails when the engine by itself was not measured"
 
 # ---- G: the third answer of wait_converged ----
 #
