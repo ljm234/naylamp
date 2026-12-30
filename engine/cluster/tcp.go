@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"strconv"
 	"sync"
@@ -313,11 +314,15 @@ func (t *TCPTransport) socketTimeout() time.Duration {
 // protocol above recovers it by retransmission; dropping the newcomer rather
 // than evicting keeps every already accepted frame and its order intact, and
 // the queue only fills when the peer has already been stalled for longer than
-// anything in it stays useful. The only errors are a closed transport and a
-// peer with no registered address, both immediate. The outbox and its writer
-// are created on the first Send toward a peer, so AddPeer only registers an
-// address and opens nothing.
+// anything in it stays useful. The only errors are a closed transport, a peer
+// with no registered address and a frame that is longer than any the peer would
+// read, all of them immediate. The outbox and its writer are created on the
+// first Send toward a peer, so AddPeer only registers an address and opens
+// nothing.
 func (t *TCPTransport) Send(to NodeID, data []byte) error {
+	if len(data) > maxFrame {
+		return fmt.Errorf("%w: a frame of %d bytes", ErrPayloadTooLarge, len(data))
+	}
 	t.mu.Lock()
 	if t.closed {
 		t.mu.Unlock()
@@ -585,8 +590,10 @@ func (t *TCPTransport) readLoop(in *guest) {
 	switch {
 	case out != nil:
 		err = out
-	case known:
+	case known && quietEnd(err):
 		return
+	case known:
+		err = fmt.Errorf("node %d: %w", from, err)
 	}
 	t.refused(in.conn.RemoteAddr(), err)
 }
@@ -627,7 +634,7 @@ func (t *TCPTransport) meet(in *guest) (NodeID, error) {
 // take reads one frame and gives it to the handler.
 func (t *TCPTransport) take(conn net.Conn, from NodeID) error {
 	_ = conn.SetDeadline(time.Now().Add(t.socketTimeout()))
-	typ, payload, err := persist.ReadBlock(conn)
+	typ, payload, err := persist.ReadBlockUpTo(conn, maxFrame)
 	if err != nil {
 		return err
 	}
@@ -642,6 +649,15 @@ func (t *TCPTransport) take(conn net.Conn, from NodeID) error {
 	}
 	t.h(from, payload)
 	return nil
+}
+
+// quietEnd reports whether a link ended as links do: the peer closed it or went
+// away, or nothing came for a while. Any other error is about what the peer sent.
+func quietEnd(err error) bool {
+	if op := (*net.OpError)(nil); errors.As(err, &op) {
+		return op.Op == "read" // an error of TLS has the same type and another name
+	}
+	return errors.Is(err, io.EOF) || errors.Is(err, persist.ErrShortBlock)
 }
 
 // Close stops the listener, tells every writer to stop, severs every

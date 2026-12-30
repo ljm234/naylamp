@@ -1,17 +1,23 @@
 package cluster
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"math"
 	"net"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"naylamp/engine/cluster/tlstest"
+	"naylamp/engine/persist"
 )
 
 // crowd is a node's guests, for a test that has no connections: every one of them
@@ -338,5 +344,101 @@ func TestTCP_ConnectionsOfOneCertificate(t *testing.T) {
 	ends(t, first)
 	if got, want := events.next(t), "refused 127.0.0.1 1: node 2 opened 8 connections after this one"; got != want {
 		t.Fatalf("told %q, want %q", got, want)
+	}
+}
+
+// peerConn opens a connection to a node with the certificate of a peer, and
+// returns the one of TLS and the one below it.
+func peerConn(t *testing.T, ca *tlstest.CA, node *TCPTransport, id NodeID) (*tls.Conn, net.Conn) {
+	t.Helper()
+	below, err := net.Dial("tcp", node.Addr())
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	t.Cleanup(func() { _ = below.Close() })
+	conn := tls.Client(below, &tls.Config{
+		Certificates:       []tls.Certificate{mustNodeCert(t, ca, id)},
+		MinVersion:         tls.VersionTLS13,
+		InsecureSkipVerify: true, //nolint:gosec // what is tested is what the node reads
+	})
+	if err := conn.Handshake(); err != nil {
+		t.Fatalf("handshake: %v", err)
+	}
+	return conn, below
+}
+
+// TestTCP_ARecordThatCannotBeRead puts bytes into a link, below TLS, that are no
+// record of it. The node ends the link and says which peer it was of.
+func TestTCP_ARecordThatCannotBeRead(t *testing.T) {
+	ca := mustCA(t)
+	node, err := NewTCPTransport(1, "127.0.0.1:0", func(NodeID, []byte) {}, mustMaterial(t, ca, 1))
+	if err != nil {
+		t.Fatalf("new transport: %v", err)
+	}
+	defer func() { _ = node.Close() }()
+	events := make(linkEvents, 10)
+	node.WatchLinks(events.links())
+	_, below := peerConn(t, ca, node, 3)
+	record := append([]byte{23, 3, 3, 0, 32}, make([]byte, 32)...) // application data, of 32 bytes
+	if _, werr := below.Write(record); werr != nil {
+		t.Fatalf("write: %v", werr)
+	}
+	ends(t, below)
+	if got, want := events.next(t), "refused 127.0.0.1 1: node 3: local error: tls: bad record MAC"; got != want {
+		t.Fatalf("told %q, want %q", got, want)
+	}
+}
+
+// TestTCP_FramesAtTheLimit sends the longest frame there is, which arrives, and
+// asks for one more byte, which Send refuses. Then a peer announces a block that
+// is longer than any frame, and the node ends that link at the header.
+func TestTCP_FramesAtTheLimit(t *testing.T) {
+	ca := mustCA(t)
+	got := make(chan int, 1)
+	node, err := NewTCPTransport(1, "127.0.0.1:0", func(_ NodeID, data []byte) { got <- len(data) }, mustMaterial(t, ca, 1))
+	if err != nil {
+		t.Fatalf("new transport: %v", err)
+	}
+	defer func() { _ = node.Close() }()
+	events := make(linkEvents, 10)
+	node.WatchLinks(events.links())
+	peer, err := NewTCPTransport(2, "127.0.0.1:0", func(NodeID, []byte) {}, mustMaterial(t, ca, 2))
+	if err != nil {
+		t.Fatalf("new transport: %v", err)
+	}
+	defer func() { _ = peer.Close() }()
+	peer.AddPeer(1, node.Addr())
+	frame, err := EncodeMessage(Envelope{From: 2, To: 1, Kind: 1, Payload: make([]byte, MaxMessagePayload)})
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	if serr := peer.Send(1, frame); serr != nil {
+		t.Fatalf("send the longest frame: %v", serr)
+	}
+	select {
+	case n := <-got:
+		if n != len(frame) || n != maxFrame {
+			t.Fatalf("%d bytes arrived, want %d, and the limit is %d", n, len(frame), maxFrame)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("the longest frame did not arrive")
+	}
+	if serr := peer.Send(1, append(frame, 0)); !errors.Is(serr, ErrPayloadTooLarge) {
+		t.Fatalf("send one more byte: %v, want ErrPayloadTooLarge", serr)
+	}
+
+	conn, _ := peerConn(t, ca, node, 3)
+	var block bytes.Buffer
+	if _, werr := persist.WriteBlock(&block, persist.BlockClusterMessage, nil); werr != nil {
+		t.Fatalf("write a block: %v", werr)
+	}
+	header := block.Bytes()[:persist.BlockOverhead-4]
+	binary.LittleEndian.PutUint32(header[len(header)-4:], maxFrame+1)
+	if _, werr := conn.Write(header); werr != nil {
+		t.Fatalf("write: %v", werr)
+	}
+	ends(t, conn)
+	if said := events.next(t); !strings.HasPrefix(said, "refused 127.0.0.1 1: node 3: "+persist.ErrBlockTooLarge.Error()) {
+		t.Fatalf("told %q", said)
 	}
 }

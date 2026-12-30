@@ -42,6 +42,13 @@ func ReadBlock(r io.Reader) (BlockType, []byte, error) {
 	return readBlock(r)
 }
 
+// ReadBlockUpTo is ReadBlock for a reader that somebody else writes to. A block
+// whose payload is longer than limit gives ErrBlockTooLarge before any of it is
+// read, so the other end cannot make this one keep more than that.
+func ReadBlockUpTo(r io.Reader, limit uint32) (BlockType, []byte, error) {
+	return readBlockUpTo(r, limit)
+}
+
 // IsTorn reports whether an error of ReadBlock says that the block is cut short
 // or damaged, which is what a crash in the middle of an append leaves at the end
 // of a log. Apart from io.EOF, any other error must neither end a log nor

@@ -26,10 +26,10 @@ type Links struct {
 	// Refused runs when a connection from another machine ends before it is
 	// known which peer it comes from, for example because its certificate is not
 	// signed by the CA of the cluster. It also runs when one has to make room for
-	// another. The peer itself may not see why: in TLS 1.3 its side of the
-	// handshake is over by then. It runs at most once a minute for each address,
-	// and n counts the connections from there that ended like this since the last
-	// time.
+	// another, and when what a peer sends through one cannot be read. The peer
+	// itself may not see why: in TLS 1.3 its side of the handshake is over by
+	// then. It runs at most once a minute for each address, and n counts the
+	// connections from there that ended like this since the last time.
 	Refused func(from string, err error, n int)
 
 	// Deaf runs when no connection can be taken, for example because the process

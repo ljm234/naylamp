@@ -55,7 +55,8 @@ var (
 	// ErrShortBlock means the data ended before a full block was read (a torn
 	// or truncated write, e.g. a crash mid-write).
 	ErrShortBlock = errors.New("persist: short block (truncated data)")
-	// ErrBlockTooLarge means the payload does not fit in the length of a block.
+	// ErrBlockTooLarge means the payload does not fit in the length of a block, or
+	// is over the limit of the one who reads it.
 	ErrBlockTooLarge = errors.New("persist: payload too large for a block")
 )
 
@@ -69,6 +70,9 @@ var (
 //
 // Followed by length bytes of payload, then a uint32 CRC32C of the payload.
 const headerSize = 4 + 2 + 2 + 4
+
+// BlockOverhead is what a block adds to its payload: the header and the checksum.
+const BlockOverhead = headerSize + 4
 
 // writeBlock frames payload as a complete block (header + payload + CRC) and
 // writes it to w. It returns the total number of bytes written. The CRC covers
@@ -140,7 +144,11 @@ func readPayload(r io.Reader, length int) ([]byte, error) {
 // for each failure mode. io.EOF is returned cleanly when r is exhausted at a
 // block boundary (the normal end of a file); a partial block at the very end
 // returns ErrShortBlock, which callers treat as a torn tail and stop on.
-func readBlock(r io.Reader) (BlockType, []byte, error) {
+func readBlock(r io.Reader) (BlockType, []byte, error) { return readBlockUpTo(r, math.MaxUint32) }
+
+// readBlockUpTo is readBlock for a payload of limit bytes at most. A longer one
+// gives ErrBlockTooLarge, and nothing of it is read.
+func readBlockUpTo(r io.Reader, limit uint32) (BlockType, []byte, error) {
 	header := make([]byte, headerSize)
 	if _, err := io.ReadFull(r, header); err != nil {
 		if errors.Is(err, io.EOF) {
@@ -165,7 +173,11 @@ func readBlock(r io.Reader) (BlockType, []byte, error) {
 		return 0, nil, fmt.Errorf("%w: got %d, support %d", ErrUnknownVersion, got, formatVersion)
 	}
 	typ := BlockType(binary.LittleEndian.Uint16(header[6:]))
-	payload, err := readPayload(r, int(binary.LittleEndian.Uint32(header[8:])))
+	length := binary.LittleEndian.Uint32(header[8:])
+	if length > limit {
+		return 0, nil, fmt.Errorf("%w: %d bytes, and the limit here is %d", ErrBlockTooLarge, length, limit)
+	}
+	payload, err := readPayload(r, int(length))
 	if err != nil {
 		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 			return 0, nil, ErrShortBlock // payload truncated

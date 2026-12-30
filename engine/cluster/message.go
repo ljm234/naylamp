@@ -31,6 +31,9 @@ const (
 	// MaxMessagePayload bounds a single wire message. Large transfers (e.g.
 	// snapshot installation) must chunk below this limit.
 	MaxMessagePayload = 1 << 24 // 16 MiB
+
+	// maxFrame is the length of the longest frame that EncodeMessage gives.
+	maxFrame = persist.BlockOverhead + envelopeHeader + MaxMessagePayload
 )
 
 // Errors returned when encoding or decoding a cluster message envelope.

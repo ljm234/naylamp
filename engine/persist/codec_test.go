@@ -273,3 +273,28 @@ func TestBlock_LargePayloads(t *testing.T) {
 		t.Errorf("one byte more: %v, want ErrBlockTooLarge", err)
 	}
 }
+
+// TestReadBlockUpTo reads a block whose payload is as long as the limit, and one
+// that is a byte over it, of which nothing after the header may be read.
+func TestReadBlockUpTo(t *testing.T) {
+	payload := []byte("twelve bytes")
+	var whole bytes.Buffer
+	if _, err := WriteBlock(&whole, BlockClusterMessage, payload); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if n := whole.Len(); n != len(payload)+BlockOverhead {
+		t.Fatalf("the block has %d bytes, and BlockOverhead says %d", n, len(payload)+BlockOverhead)
+	}
+	limit := uint32(len(payload)) //nolint:gosec // twelve
+	typ, got, err := ReadBlockUpTo(bytes.NewReader(whole.Bytes()), limit)
+	if err != nil || typ != BlockClusterMessage || !bytes.Equal(got, payload) {
+		t.Fatalf("at the limit: type %d, %q, %v", typ, got, err)
+	}
+	r := bytes.NewReader(whole.Bytes())
+	if _, _, err = ReadBlockUpTo(r, limit-1); !errors.Is(err, ErrBlockTooLarge) {
+		t.Fatalf("over the limit: %v, want ErrBlockTooLarge", err)
+	}
+	if left := whole.Len() - headerSize; r.Len() != left {
+		t.Fatalf("%d bytes are left to read, want %d, the ones after the header", r.Len(), left)
+	}
+}
