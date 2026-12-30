@@ -25,10 +25,11 @@ type Links struct {
 
 	// Refused runs when a connection from another machine ends before it is
 	// known which peer it comes from, for example because its certificate is not
-	// signed by the CA of the cluster. The peer itself may not see why: in TLS
-	// 1.3 its side of the handshake is over by then. It runs at most once a
-	// minute for each address, and n counts the connections from there that
-	// ended like this since the last time.
+	// signed by the CA of the cluster. It also runs when one has to make room for
+	// another. The peer itself may not see why: in TLS 1.3 its side of the
+	// handshake is over by then. It runs at most once a minute for each address,
+	// and n counts the connections from there that ended like this since the last
+	// time.
 	Refused func(from string, err error, n int)
 
 	// Deaf runs when no connection can be taken, for example because the process
@@ -130,13 +131,18 @@ func reasonOf(err error) string {
 	}, err.Error())
 }
 
-// refused tells Links about a connection that ended before its peer was known.
-func (t *TCPTransport) refused(from net.Addr, err error) {
-	host := from.String()
-	if h, _, serr := net.SplitHostPort(host); serr == nil {
-		host = h // each connection comes from another port
+// hostOf is an address without its port, which is another one for each
+// connection.
+func hostOf(a net.Addr) string {
+	if h, _, err := net.SplitHostPort(a.String()); err == nil {
+		return h
 	}
-	now := time.Now()
+	return a.String()
+}
+
+// refused tells Links about a connection that this node ended by itself.
+func (t *TCPTransport) refused(from net.Addr, err error) {
+	host, now := hostOf(from), time.Now()
 	t.mu.Lock()
 	tell := t.links.Refused
 	if t.closed || tell == nil {

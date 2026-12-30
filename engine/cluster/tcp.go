@@ -48,7 +48,7 @@ type TCPTransport struct {
 	mu       sync.Mutex
 	peers    map[NodeID]string
 	outboxes map[NodeID]*peerOutbox
-	inbound  map[net.Conn]bool
+	guests   guests
 	links    Links
 	refusals map[string]*refusal
 	deafAt   time.Time // when Links.Deaf last ran
@@ -57,17 +57,16 @@ type TCPTransport struct {
 	wg       sync.WaitGroup
 
 	// timeout bounds the I/O of an already connected socket, guarded by mu: a read
-	// waiting for the next frame, a write draining a frame, and the handshake of
-	// an inbound connection the accept loop is admitting. Set well above any
+	// waiting for the next frame and a write draining a frame. Set well above any
 	// heartbeat interval so a healthy link never trips it, yet a hung peer is
 	// dropped within it instead of blocking forever. A read that expires mid-frame
 	// ends the whole connection, so the CRC framing is never left half-consumed.
 	//
-	// dialTimeout bounds only the connect plus handshake of a new outbound link,
-	// guarded by the same mu. It is a separate, much shorter budget than timeout
-	// because a dial is where a dead or partitioned peer is discovered, and that
-	// discovery must not monopolize the peer's writer for the whole socket
-	// timeout per attempt: see defaultDialTimeout.
+	// dialTimeout bounds only the connect plus handshake of a new link, on either
+	// side of it, guarded by the same mu. It is a separate, much shorter budget
+	// than timeout because a dial is where a dead or partitioned peer is
+	// discovered, and that discovery must not monopolize the peer's writer for
+	// the whole socket timeout per attempt: see defaultDialTimeout.
 	//
 	// ackTimeout, guarded by the same mu, bounds how long what was sent on an
 	// outbound link may wait for its acknowledgement: see defaultAckTimeout.
@@ -179,10 +178,9 @@ var errTCPClosed = errors.New("cluster: tcp transport is closed")
 // defaultSocketTimeout bounds a blocked socket operation. It is generous on
 // purpose: a healthy consensus link carries heartbeats far more often, so a read
 // never waits this long for the next frame on a live peer, while a peer that has
-// gone silent, whose buffer never drains, or whose handshake stalls is dropped
-// within it rather than hanging a goroutine indefinitely. A timeout is a
-// legitimate at-most-once drop, not a transport error: the link is closed and
-// the protocol above redials.
+// gone silent or whose buffer never drains is dropped within it rather than
+// hanging a goroutine indefinitely. A timeout is a legitimate at-most-once drop,
+// not a transport error: the link is closed and the protocol above redials.
 const defaultSocketTimeout = 30 * time.Second
 
 // defaultDialTimeout bounds establishing a new outbound link, the connect plus
@@ -276,7 +274,7 @@ func serveTCP(self NodeID, ln net.Listener, h Handler, mat TLSMaterial) *TCPTran
 		ca:          mat.CA,
 		peers:       make(map[NodeID]string),
 		outboxes:    make(map[NodeID]*peerOutbox),
-		inbound:     make(map[net.Conn]bool),
+		guests:      guests{room: roomFor(mayOpen())},
 		refusals:    make(map[string]*refusal),
 		done:        make(chan struct{}),
 		timeout:     defaultSocketTimeout,
@@ -551,63 +549,99 @@ func (t *TCPTransport) acceptLoop() {
 			_ = conn.Close()
 			return
 		}
-		t.inbound[conn] = true
-		t.wg.Add(1)
+		in := &guest{conn: conn, addr: hostOf(conn.RemoteAddr()), since: time.Now()}
+		out, full := t.guests.arrive(in)
+		if full == nil {
+			t.wg.Add(1)
+		}
 		t.mu.Unlock()
-		go t.readLoop(conn)
+		if out != nil {
+			_ = out.conn.Close() // and its readLoop tells why
+		}
+		if full != nil {
+			_ = conn.Close()
+			t.refused(conn.RemoteAddr(), full)
+			continue
+		}
+		go t.readLoop(in)
 	}
 }
 
-// readLoop completes the TLS handshake, takes the peer's identity from its
-// verified certificate, then feeds every valid frame to the handler under that
-// identity. The server config required and verified the client certificate
-// against the CA, so the identity here is authenticated, not declared. Any
-// handshake or framing error ends the connection: the peer will redial and
-// whatever was in flight is lost (at-most-once).
-func (t *TCPTransport) readLoop(conn net.Conn) {
+// readLoop learns who the peer is and gives each frame that it sends to the
+// handler, under that identity, until the connection ends. Any error of the
+// handshake or of a frame ends it: the peer will redial, and whatever was in
+// flight is lost (at-most-once).
+func (t *TCPTransport) readLoop(in *guest) {
 	defer t.wg.Done()
-	defer func() {
-		t.mu.Lock()
-		delete(t.inbound, conn)
-		t.mu.Unlock()
-		_ = conn.Close()
-	}()
-
-	tlsConn, ok := conn.(*tls.Conn)
-	if !ok {
-		return // the listener is a TLS listener, so this cannot happen
+	from, err := t.meet(in)
+	for err == nil {
+		err = t.take(in.conn, from)
 	}
-	// Bound the handshake by the deadline in both directions, then read the
-	// identity from the verified peer certificate.
-	_ = conn.SetDeadline(time.Now().Add(t.socketTimeout()))
-	if err := tlsConn.Handshake(); err != nil {
-		t.refused(conn.RemoteAddr(), err)
+	_ = in.conn.Close()
+	t.mu.Lock()
+	t.guests.leave(in)
+	out, known := in.out, in.id != None
+	t.mu.Unlock()
+	switch {
+	case out != nil:
+		err = out
+	case known:
 		return
+	}
+	t.refused(in.conn.RemoteAddr(), err)
+}
+
+// meet completes the TLS handshake of a connection and takes the identity of the
+// peer from its certificate, which the server config required and verified against
+// the CA. So the identity is authenticated, not declared. The other end gives up
+// after dialTimeout, so nobody is waited for any longer.
+func (t *TCPTransport) meet(in *guest) (NodeID, error) {
+	t.mu.Lock()
+	limit := t.dialTimeout
+	t.mu.Unlock()
+	_ = in.conn.SetDeadline(time.Now().Add(limit))
+	tlsConn, ok := in.conn.(*tls.Conn)
+	if !ok {
+		return None, errors.New("cluster: a connection without TLS") // the listener gives none
+	}
+	if err := tlsConn.Handshake(); err != nil {
+		return None, err
 	}
 	cs := tlsConn.ConnectionState()
 	if len(cs.PeerCertificates) == 0 {
-		return
+		return None, errors.New("cluster: a handshake without a certificate") // the config asks for one
 	}
-	from, err := nodeIDFromCN(cs.PeerCertificates[0].Subject.CommonName)
+	id, err := nodeIDFromCN(cs.PeerCertificates[0].Subject.CommonName)
 	if err != nil {
-		t.refused(conn.RemoteAddr(), err)
-		return
+		return None, err
 	}
+	t.mu.Lock()
+	out := t.guests.shown(in, id)
+	t.mu.Unlock()
+	if out != nil {
+		_ = out.conn.Close()
+	}
+	return id, nil
+}
 
-	for {
-		_ = conn.SetDeadline(time.Now().Add(t.socketTimeout()))
-		typ, payload, rerr := persist.ReadBlock(conn)
-		if rerr != nil || typ != persist.BlockClusterMessage {
-			return
-		}
-		t.mu.Lock()
-		closed := t.closed
-		t.mu.Unlock()
-		if closed {
-			return
-		}
-		t.h(from, payload)
+// take reads one frame and gives it to the handler.
+func (t *TCPTransport) take(conn net.Conn, from NodeID) error {
+	_ = conn.SetDeadline(time.Now().Add(t.socketTimeout()))
+	typ, payload, err := persist.ReadBlock(conn)
+	if err != nil {
+		return err
 	}
+	if typ != persist.BlockClusterMessage {
+		return fmt.Errorf("%w: got type %d", ErrWrongBlockType, typ)
+	}
+	t.mu.Lock()
+	closed := t.closed
+	t.mu.Unlock()
+	if closed {
+		return errTCPClosed
+	}
+	t.h(from, payload)
+	return nil
 }
 
 // Close stops the listener, tells every writer to stop, severs every
@@ -630,8 +664,8 @@ func (t *TCPTransport) Close() error {
 		ob.closeConn()
 	}
 	t.outboxes = make(map[NodeID]*peerOutbox)
-	for c := range t.inbound {
-		_ = c.Close()
+	for _, in := range t.guests.held {
+		_ = in.conn.Close()
 	}
 	t.mu.Unlock()
 	t.wg.Wait()

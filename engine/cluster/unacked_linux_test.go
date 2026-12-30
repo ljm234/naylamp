@@ -43,7 +43,7 @@ func TestTCP_ALinkWithoutAcknowledgementsIsDialedAgain(t *testing.T) {
 			t.Fatalf("no new link in %v, with %v for an acknowledgement", time.Since(began).Round(time.Second), tr.ackTimeout)
 		}
 		peer.mu.Lock()
-		links = len(peer.inbound)
+		links = len(peer.guests.held)
 		peer.mu.Unlock()
 	}
 	t.Logf("another link after %v", time.Since(began).Round(time.Millisecond))

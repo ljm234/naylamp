@@ -363,31 +363,27 @@ func TestNaylampdNode_SaysWhyItCannotReachAPeer(t *testing.T) {
 	}
 }
 
-// TestNaylampdNode_RunsOutOfFiles takes every file that a node may open, with
-// connections that say nothing, and then lets them go. The node has to say that
-// it takes no connection, and after that a client has to get its answer.
-func TestNaylampdNode_RunsOutOfFiles(t *testing.T) {
+// TestNaylampdNode_KeepsFilesForItself opens many more connections than a node may
+// have files, and they say nothing and stay. The writes of a client have to be
+// answered all the same, and a node with no file left could not save them.
+func TestNaylampdNode_KeepsFilesForItself(t *testing.T) {
 	clientAddr := freePort(t)
 	bin, env, addr, log := startOneNode(t, clientAddr, "ulimit -n 20")
-	var held []net.Conn
 	for range 60 {
 		conn, err := net.Dial("tcp", addr)
 		if err != nil {
 			t.Fatalf("dial: %v", err)
 		}
-		held = append(held, conn)
+		t.Cleanup(func() { _ = conn.Close() })
 	}
-	for end := time.Now().Add(20 * time.Second); !strings.Contains(log.String(), "cannot take any connection for now: "); time.Sleep(20 * time.Millisecond) {
-		if time.Now().After(end) {
-			t.Fatalf("the node does not say that it has no files left:\n%s", log.String())
+	for _, id := range []string{"1", "2"} {
+		stdout, stderr, err := runNaylampdClient(t, bin, env, "-listen", clientAddr, "-group", "1="+addr, "-op", "put", "-id", id, "-vec", "1,0,0", "-deadline", "20s")
+		if err != nil || !strings.HasPrefix(stdout, "ok index=") {
+			t.Fatalf("write %s is not answered: %v, %q and %q\n%s", id, err, stdout, stderr, log.String())
 		}
 	}
-	for _, conn := range held {
-		_ = conn.Close()
-	}
-	stdout, stderr, err := runNaylampdClient(t, bin, env, "-listen", clientAddr, "-group", "1="+addr, "-op", "put", "-id", "1", "-vec", "1,0,0", "-deadline", "20s")
-	if err != nil || !strings.HasPrefix(stdout, "ok index=") {
-		t.Fatalf("a client is not answered after that: %v, %q and %q\n%s", err, stdout, stderr, log.String())
+	if said := log.String(); strings.Contains(said, "cannot take any connection") {
+		t.Fatalf("the node had no file left:\n%s", said)
 	}
 }
 
