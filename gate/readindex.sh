@@ -161,7 +161,7 @@ precondition() {
 	if ! move_leader_to 1; then
 		stop "RI.pre: the leader was not on node 1 after ${RESTART_TRIES} tries. The client runs on that host, and once its peers are cut it can only reach a leader there"
 	fi
-	note "RI.pre: leader is node $(find_leader)"
+	note "RI.pre: leader is node $(leader_name)"
 	# client_op ends its remote command with echo exit=$?, so the outcome of the
 	# operation is in the text, and a non-zero status here means that ssh
 	# failed. With set -e that would end the script between the write and
@@ -242,13 +242,19 @@ red() {
 	local before after ri_before ri_after out
 	before="$(role_of 1)"
 	"${GATE_DIR}/partition.sh" apply 1
+	if ! led_until_now 1; then
+		fail "RI.red: the log of node 1 does not say that it led until the cut, so a read that is withheld says nothing; run this again"
+		clear_cuts
+		end_check RI.red
+		return
+	fi
 	ri_before="$(readindex_count 1)" || {
 		fail "RI.red: the count of readindex lines on node 1 could not be read after the cut"
 		clear_cuts
 		end_check RI.red
 		return
 	}
-	note "RI.red: node 1 is cut from nodes 2 and 3; sending the read while it is still the leader, which lasts about ${DEMOTE_BOUND_MS}ms"
+	note "RI.red: node 1 is cut from nodes 2 and 3; sending the read"
 	out="$(client_op -op search -vec "${SEED_VEC}" -k 1 -deadline "${READ_DEADLINE}")"
 	printf '%s\n' "${out}"
 	sleep "${SETTLE_S}"

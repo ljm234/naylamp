@@ -178,7 +178,7 @@ precondition() {
 	wipe_hosts
 	"${GATE_DIR}/cluster.sh" start || stop "FL.pre: a node did not start; its logs/node.log says why"
 	wait_for_leader || stop "FL.pre: no leader within ${ELECT_TIMEOUT_S}s; the logs/node.log of each host says which node it cannot reach"
-	note "FL.pre: leader is node $(find_leader)"
+	note "FL.pre: leader is node $(leader_name)"
 	: > "${MANIFEST_LOCAL}"
 	# A small workload for every verdict: two ids that stay, one that is written
 	# and deleted, and a last write. Each operation ends before the next one

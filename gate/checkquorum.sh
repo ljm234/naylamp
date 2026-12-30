@@ -289,10 +289,11 @@ f1_red() {
 # f3_green isolates the leader and reads the three green signatures off the logs,
 # (a) and (b) with the partition still live, and (c) after the heal.
 f3_green() {
-	local L="${LEADER}" newleader="" n t0 now
+	local L="${LEADER}" newleader="" t0
 	note "F3 green: isolating leader node ${L} from its two peers"
 	"${GATE_DIR}/partition.sh" apply "${L}"
 	partition_installed "${L}" || stop "F3: the isolation rules are not installed on node ${L}"
+	led_until_now "${L}" || stop "F3: the log of node ${L} does not say that it led until the cut, so what comes now says nothing; run this again"
 	note "F3: isolation confirmed on node ${L}"
 
 	# (a) CQ.demote: the isolated leader self-degrades to follower leader=0.
@@ -310,12 +311,7 @@ f3_green() {
 	# Only the other two are asked. The one that is cut off could still say that it
 	# leads, and that would hide the new one.
 	t0=$(date +%s)
-	while :; do
-		for n in "${NODE_IDS[@]}"; do
-			[ "$n" = "${L}" ] && continue
-			if [ "$(role_of "$n")" = leader ]; then newleader="$n"; break 2; fi
-		done
-		now=$(date +%s); [ $(( now - t0 )) -ge "${ELECT_TIMEOUT_S}" ] && break
+	until newleader="$(other_leader "${L}")" || [ $(($(date +%s) - t0)) -ge "${ELECT_TIMEOUT_S}" ]; do
 		sleep "${POLL_S}"
 	done
 	begin_check

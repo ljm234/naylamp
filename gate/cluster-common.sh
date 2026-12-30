@@ -76,6 +76,34 @@ wait_for_leader() {
 	return 1
 }
 
+# leader_name prints the node that leads, or a question mark when none is found,
+# for a line that only says where it is.
+leader_name() { find_leader || printf '?'; }
+
+# other_leader <node id> prints the node that runs and leads among the others,
+# and returns 1 when none does.
+other_leader() {
+	local n
+	for n in "${NODE_IDS[@]}"; do
+		if [ "$n" != "$1" ] && alive_on "$n" && [ "$(role_of "$n")" = leader ]; then printf '%s' "$n"; return 0; fi
+	done
+	return 1
+}
+
+# led_until_now <node id>: whether a node that was just killed or cut off led
+# until then. It hears of no leader after that, so the last one that its log
+# names since it was started has to be itself. The lead can move between the look
+# that finds the leader and the cut, and then the node that leads afterwards took
+# nobody's place.
+led_until_now() {
+	local last
+	if ! last="$(read_on "$1" "0 1" 'grep -E "listening on|leader=[1-9]" naylamp/logs/node.log 2>/dev/null | tail -1')"; then
+		note "the log of node $1 could not be read"
+		return 1
+	fi
+	[[ ${last} == *"leader=$1 "* ]]
+}
+
 # move_leader_to <node id>...: restarts the cluster until one of those nodes
 # leads, RESTART_TRIES times at most.
 move_leader_to() {
@@ -97,7 +125,8 @@ move_leader_to() {
 		fi
 		"${GATE_DIR}/cluster.sh" stop >/dev/null 2>&1 || true
 		"${GATE_DIR}/cluster.sh" start >/dev/null 2>&1 || true
-		wait_for_leader || return 1
+		# An election that takes longer is one try more, and not the end.
+		wait_for_leader || true
 		sleep "${RELOCATE_SETTLE_S}"
 		rc=0
 		L="$(find_leader)" || rc=$?

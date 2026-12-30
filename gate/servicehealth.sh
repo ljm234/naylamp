@@ -233,7 +233,7 @@ prepare_phase() {
 	"${GATE_DIR}/cluster.sh" stop >/dev/null 2>&1 || true
 	wipe_hosts
 	"${GATE_DIR}/cluster.sh" start >/dev/null 2>&1 || true
-	wait_for_leader || return 1
+	wait_for_leader || true # and move_leader_to starts it again
 	move_leader_to 2 3 || return 1
 	return 0
 }
@@ -254,7 +254,7 @@ pre() {
 	if ! prepare_phase ""; then
 		stop "SH.pre: the leader was not on node 2 or 3 after ${RESTART_TRIES} tries; move it by hand and run this again"
 	fi
-	note "SH.pre: ready, leader is node $(find_leader)"
+	note "SH.pre: ready, leader is node $(leader_name)"
 }
 
 # bite checks that the mute drops real traffic before a later verdict relies on

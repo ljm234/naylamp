@@ -250,13 +250,13 @@ trap 'exit 143' TERM
 
 # ---- what is read from the hosts ----
 
-# count_leaders prints two lines: how many nodes say they are the leader, and
-# the nodes that could not be read. It returns 2 when there are any.
+# all_leaders prints two lines: the nodes that say they are the leader, and the
+# ones that could not be read. It returns 2 when there are any of those.
 # find_leader stops at the first leader and would not see a second one. A node
 # that cannot be read is named and not taken for dead, because it could be that
 # second leader.
-count_leaders() {
-	local n c=0 ar log role unreadable=""
+all_leaders() {
+	local n ar log role leads="" unreadable=""
 	for n in "${NODE_IDS[@]}"; do
 		# The process first. The log is appended to, so a node that did not come
 		# back up keeps its last role line, and if that line says leader it
@@ -270,15 +270,12 @@ count_leaders() {
 		[ "${ar}" -eq 1 ] && continue
 		if log="$(read_on "$n" 0 'cat naylamp/logs/node.log')"; then
 			role="$(printf '%s' "${log}" | grep -oE 'role=(follower|candidate|leader)' | tail -1 | cut -d= -f2 || true)"
-			[ "${role}" = leader ] && c=$((c + 1))
+			[ "${role}" = leader ] && leads="${leads} ${n}"
 		else
 			unreadable="${unreadable} ${n}(log)"
 		fi
 	done
-	# The count goes to stdout because the caller captures it in a subshell,
-	# where a variable would be lost. The nodes that could not be read go in the
-	# second line.
-	printf '%s\n%s\n' "${c}" "${unreadable}"
+	printf '%s\n%s\n' "${leads# }" "${unreadable# }"
 	if [ -n "${unreadable}" ]; then
 		return 2
 	fi
@@ -286,6 +283,16 @@ count_leaders() {
 }
 
 # Whether a node is running is alive_on, from common.sh.
+
+# wait_for_other <node id>: waits until one of the other nodes leads, FAILOVER_S
+# seconds at most. OTHER is that node, or nothing, and WAITED the seconds.
+wait_for_other() {
+	WAITED=0
+	until OTHER="$(other_leader "$1")" || [ "${WAITED}" -ge "${FAILOVER_S}" ]; do
+		sleep "${POLL_S}"
+		WAITED=$((WAITED + POLL_S))
+	done
+}
 
 # ---- client wrappers ---------------------------------------------------------
 
@@ -430,7 +437,7 @@ phase_serve() {
 	if ! move_leader_to 2 3; then
 		stop "OM.serve: the leader was not on node 2 or 3 after ${RESTART_TRIES} tries. The client runs on node 1, so that one cannot be cut off; move the leader by hand and run this again"
 	fi
-	note "OM.serve: leader is node $(find_leader)"
+	note "OM.serve: leader is node $(leader_name)"
 
 	local id ok=1
 	for id in "${BASE_IDS[@]}"; do
@@ -452,68 +459,22 @@ phase_kill() {
 	note "OM.kill: kill -9 the leader; a survivor takes office and the API serves the same data"
 	begin_check
 
-	local L newl waited
+	local L rl rlrc=0 role=""
 	L="$(find_leader || true)"
 	if [ -z "${L}" ]; then
-		fail "OM.kill: no leader to kill"
+		fail "OM.kill: no leader was found to kill"
 		end_check OM.kill
 		return
 	fi
 	note "OM.kill: leader before the kill is node ${L}"
+	kill_leader "${L}"
 
-	run_on "${L}" 'kill -9 "$(cat naylamp/naylampd.pid)" 2>/dev/null; echo killed' || true
-	local alive_rc=0
-	alive_on "${L}" || alive_rc=$?
-	if [ "${alive_rc}" -eq 0 ]; then
-		fail "OM.kill: node ${L} is still running after the kill"
-		end_check OM.kill
-		return
-	fi
-	if [ "${alive_rc}" -eq 2 ]; then
-		fail "OM.kill: node ${L} could not be read after the kill, so it is not known whether it died"
-		end_check OM.kill
-		return
-	fi
-
-	waited=0
-	newl=""
-	while [ "${waited}" -lt "${FAILOVER_S}" ]; do
-		local c
-		for c in "${NODE_IDS[@]}"; do
-			[ "$c" = "${L}" ] && continue
-			if [ "$(role_of "$c")" = leader ]; then newl="$c"; break; fi
-		done
-		[ -n "${newl}" ] && break
-		sleep "${POLL_S}"
-		waited=$((waited + POLL_S))
-	done
-
-	if [ -z "${newl}" ]; then
-		fail "OM.kill: no survivor took office within ${FAILOVER_S}s of the leader being killed"
-		end_check OM.kill
-		return
-	fi
-	note "OM.kill: node ${newl} took office ${waited}s after the kill"
-
-	# These ids may or may not be answered while the cluster recovers, so they
-	# have a range of their own.
-	local id
-	for id in "${KILL_IDS[@]}"; do
-		manifest_put "${id}" "$(vec_for "${id}")" || note "OM.kill: id=${id} was not answered during the failover; recorded as uncertain"
-	done
-
-	if search_ok "${SURVIVOR_ID}"; then
-		pass "OM.kill: node ${newl} took office after the leader was killed and the API still served id=${SURVIVOR_ID}, which was written before"
-	else
-		fail "OM.kill: the API did not serve id=${SURVIVOR_ID} after the failover, and it was acknowledged before the kill"
-	fi
-
+	# Whatever came of it, the checks after this one need the three nodes.
 	note "OM.kill: reintegrating node ${L}"
 	"${GATE_DIR}/cluster.sh" start-node "${L}" >/dev/null 2>&1 || true
 	sleep "${HEAL_SETTLE_S}"
 	# If node L cannot be read, the note says so. "It rejoined as a follower"
 	# would be a false line in the record of a run that passed.
-	local rl rlrc=0 role=""
 	rl="$(leader_role "${L}")" || rlrc=$?
 	role="$(printf '%s' "${rl}" | grep -oE 'role=(follower|candidate|leader)' | tail -1 | cut -d= -f2 || true)"
 	if [ "${rlrc}" -ne 0 ]; then
@@ -527,6 +488,45 @@ phase_kill() {
 	end_check OM.kill
 }
 
+# kill_leader <node id>: what OM.kill asks for when that node ends.
+kill_leader() {
+	local L="$1" id alive_rc=0
+
+	run_on "${L}" 'kill -9 "$(cat naylamp/naylampd.pid)" 2>/dev/null; echo killed' || true
+	alive_on "${L}" || alive_rc=$?
+	if [ "${alive_rc}" -eq 0 ]; then
+		fail "OM.kill: node ${L} is still running after the kill"
+		return
+	fi
+	if [ "${alive_rc}" -eq 2 ]; then
+		fail "OM.kill: node ${L} could not be read after the kill, so it is not known whether it died"
+		return
+	fi
+	if ! led_until_now "${L}"; then
+		fail "OM.kill: the log of node ${L} does not say that it led until the kill, so a leader among the others says nothing; run this again"
+		return
+	fi
+
+	wait_for_other "${L}"
+	if [ -z "${OTHER}" ]; then
+		fail "OM.kill: no survivor took office within ${FAILOVER_S}s of the leader being killed"
+		return
+	fi
+	note "OM.kill: node ${OTHER} took office ${WAITED}s after the kill"
+
+	# These ids may or may not be answered while the cluster recovers, so they
+	# have a range of their own.
+	for id in "${KILL_IDS[@]}"; do
+		manifest_put "${id}" "$(vec_for "${id}")" || note "OM.kill: id=${id} was not answered during the failover; recorded as uncertain"
+	done
+
+	if search_ok "${SURVIVOR_ID}"; then
+		pass "OM.kill: node ${OTHER} took office after the leader was killed and the API still served id=${SURVIVOR_ID}, which was written before"
+	else
+		fail "OM.kill: the API did not serve id=${SURVIVOR_ID} after the failover, and it was acknowledged before the kill"
+	fi
+}
+
 phase_partition() {
 	note "OM.partition: the leader is cut off with firewall rules, another node takes its place, and the cut heals"
 	begin_check
@@ -534,30 +534,29 @@ phase_partition() {
 	if ! move_leader_to 2 3; then
 		stop "OM.partition: the leader was not on node 2 or 3 after ${RESTART_TRIES} tries, and node 1 cannot be cut off because the client runs there"
 	fi
-	local L newl waited
+	local L
 	L="$(find_leader || true)"
+	if [ -z "${L}" ] || [ "${L}" = 1 ]; then
+		fail "OM.partition: no leader was found on node 2 or 3 to cut off"
+		end_check OM.partition
+		return
+	fi
 	note "OM.partition: partitioning the leader, node ${L}"
 
 	local cut="${SECONDS}"
 	"${GATE_DIR}/partition.sh" apply "${L}" || { fail "OM.partition: the partition rules did not apply"; end_check OM.partition; return; }
+	if ! led_until_now "${L}"; then
+		fail "OM.partition: the log of node ${L} does not say that it led until the cut, so a leader among the others says nothing; run this again"
+		"${GATE_DIR}/partition.sh" heal "${L}" || true
+		end_check OM.partition
+		return
+	fi
 
-	waited=0
-	newl=""
-	while [ "${waited}" -lt "${FAILOVER_S}" ]; do
-		local c
-		for c in "${NODE_IDS[@]}"; do
-			[ "$c" = "${L}" ] && continue
-			if [ "$(role_of "$c")" = leader ]; then newl="$c"; break; fi
-		done
-		[ -n "${newl}" ] && break
-		sleep "${POLL_S}"
-		waited=$((waited + POLL_S))
-	done
-
-	if [ -z "${newl}" ]; then
+	wait_for_other "${L}"
+	if [ -z "${OTHER}" ]; then
 		fail "OM.partition: the majority elected no leader within ${FAILOVER_S}s while node ${L} was isolated"
 	else
-		note "OM.partition: the majority elected node ${newl} while node ${L} stayed isolated"
+		note "OM.partition: the majority elected node ${OTHER} while node ${L} stayed isolated"
 	fi
 
 	local id
@@ -575,28 +574,30 @@ phase_partition() {
 	# some seconds every link is soon of use, and only a long one shows a link
 	# that is still waiting when the network is back.
 	while [ $((SECONDS - cut)) -lt "${PARTITION_S}" ]; do sleep "${POLL_S}"; done
+	# The lead can have moved between the other two since then.
+	wait_for_other "${L}"
 	"${GATE_DIR}/partition.sh" heal "${L}" || fail "OM.partition: the partition rules did not clear"
-	[ -z "${newl}" ] || check_back "${L}" "${newl}"
+	if [ -n "${OTHER}" ]; then
+		check_back "${L}" "${OTHER}"
+	else
+		fail "OM.partition: neither of the other two led when the cut healed, so whether node ${L} counts for the majority again was not seen"
+	fi
 	sleep "${HEAL_SETTLE_S}"
 
 	# The cluster has settled when exactly one node says it is the leader. None
 	# means that it did not, and two that the healed node did not accept that it
 	# lost the lead.
-	local lead_after n_leaders cl_out cl_rc=0
-	lead_after="$(find_leader || true)"
-	cl_out="$(count_leaders)" || cl_rc=$?
-	n_leaders="$(printf '%s\n' "${cl_out}" | sed -n '1p')"
-	if [ "${cl_rc}" -eq 2 ]; then
-		fail "OM.partition: the leaders could not be counted; unreadable:$(printf '%s\n' "${cl_out}" | sed -n '2p')"
-		end_check OM.partition
-		return
-	fi
-	if [ "${n_leaders}" -eq 1 ] && [ -n "${lead_after}" ]; then
-		pass "OM.partition: another node took office while the rules were in place, the one that was cut off counts for the majority again, and only node ${lead_after} reports the leader role"
-	elif [ "${n_leaders}" -eq 0 ]; then
+	local lead said rc=0
+	said="$(all_leaders)" || rc=$?
+	lead="$(printf '%s\n' "${said}" | sed -n '1p')"
+	if [ "${rc}" -eq 2 ]; then
+		fail "OM.partition: the leaders could not be counted; unreadable: $(printf '%s\n' "${said}" | sed -n '2p')"
+	elif [ -z "${lead}" ]; then
 		fail "OM.partition: no node reports the leader role after the heal; the cluster did not reconverge"
-	else
-		fail "OM.partition: ${n_leaders} nodes report the leader role after the heal; the healed node did not accept that it lost the term"
+	elif [[ ${lead} == *" "* ]]; then
+		fail "OM.partition: nodes ${lead// / and } report the leader role after the heal; the healed node did not accept that it lost the term"
+	elif [ "${CHECK_FAILED}" -eq 0 ]; then
+		pass "OM.partition: another node took office while the rules were in place, the one that was cut off counts for the majority again, and only node ${lead} reports the leader role"
 	fi
 
 	end_check OM.partition

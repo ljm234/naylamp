@@ -513,7 +513,7 @@ runs_on 3 naylampd "$$"
 # the answer is a plain no.
 printf "${FOLLOWER_LINES}" > "${RED}/home/2/naylamp/logs/node.log"
 rc=0; out="$(find_leader 2>/dev/null)" || rc=$?
-row "F5" "1/" "${rc}/${out}" "find_leader: none leads and the three are read: 1"
+row "F5" "1//?" "${rc}/${out}/$(leader_name)" "find_leader: none leads and the three are read: 1, and leader_name gives a question mark"
 
 # A leader that is found is a leader even when another host cannot be read.
 # The unreadable one comes before the leader; after it, the function would
@@ -537,6 +537,7 @@ mkdir -p "${RED}/fakegate"
 cat > "${RED}/fakegate/cluster.sh" <<'FAKE'
 #!/usr/bin/env bash
 [ "${1:-}" = start ] && : > "${NAYLAMP_RED_DIR}/state/2.mode"
+echo "$*" >> "${NAYLAMP_RED_DIR}/state/cluster-was-told"
 exit 0
 FAKE
 chmod +x "${RED}/fakegate/cluster.sh"
@@ -555,10 +556,11 @@ moved() {
 	GATE_DIR="${RED}/fakegate"
 	RESTART_TRIES=3
 	RELOCATE_SETTLE_S=0
-	wait_for_leader() { return 0; }
+	wait_for_leader() { return "${in_time}"; }
 	move_leader_to "$@"
 	echo "rc=$?"
 }
+in_time=0
 note_out="$(moved 2 3)"
 says="$(printf '%s\n' "${note_out}" | grep -c 'could not be named' || true)"
 names_it="$(printf '%s\n' "${note_out}" | grep -c 'find_leader: node 2 .*could not be read' || true)"
@@ -568,15 +570,19 @@ row "F7" "1/1/0/1" "${says}/${names_it}/${lies}/${green}" "move_leader_to says t
 printf '' > "${RED}/state/2.mode"
 
 # F8: node 2 leads and goes on leading after each restart, and node 1 is wanted.
-note_out="$(moved 1)"
-tried="$(printf '%s\n' "${note_out}" | grep -c 'the leader is on node 2; trying again (attempt [123] of 3) to have it on node 1$' || true)"
-row "F8" "3/rc=1" "${tried}/$(printf '%s\n' "${note_out}" | tail -1)" "move_leader_to gives up after its number of tries"
+# The second time each election takes longer than the limit.
+tried=""
+for in_time in 0 1; do
+	note_out="$(moved 1)"
+	tried="${tried}$(printf '%s\n' "${note_out}" | grep -c 'the leader is on node 2; trying again (attempt [123] of 3) to have it on node 1$' || true)/$(printf '%s\n' "${note_out}" | tail -1) "
+done
+row "F8" "3/rc=1 3/rc=1 " "${tried}" "move_leader_to gives up after its number of tries, and not at an election that takes long"
 cp "${RED}/state/node1.log.f" "${RED}/home/1/naylamp/logs/node.log"
 cp "${RED}/state/node2.log.f" "${RED}/home/2/naylamp/logs/node.log"
 cp "${RED}/state/node3.log.f" "${RED}/home/3/naylamp/logs/node.log"
 cp "${RED}/state/node1.pid.f" "${RED}/home/1/naylamp/naylampd.pid"
 
-# ---- F9 to F16: a run on clean hosts, and the benchmark of omnibus.sh ----
+# ---- F9 to F31: a run on clean hosts, the benchmark, and who leads ----
 
 # F9: a run starts on clean hosts or does not start. Here the removal fails on
 # node 3.
@@ -662,6 +668,101 @@ row "F13" "fail: OM.bench: 3 of the 4 writes of new clients were acknowledged" "
 row "F14" "fail: OM.bench: 0 of the 4 writes of new clients were acknowledged at the first attempt, so the nodes lose the first answer to a client" "$(benched attempt)" "OM.bench fails when the first answers are lost"
 row "F15" "fail: OM.bench: a client that stays had 4 of its 5 writes acknowledged" "$(benched stays)" "OM.bench fails when one write of the client that stays is not answered"
 row "F16" "fail: OM.bench: the benchmark of the engine did not run on host 1: " "$(benched engine)" "OM.bench fails when the engine by itself was not measured"
+
+# F17 to F27: what a check says when the lead moved, or when nobody leads. The
+# hosts, the client and the firewall are functions here.
+printf '#!/usr/bin/env bash\necho "$1 $2"\n' > "${RED}/fakegate/partition.sh"
+chmod +x "${RED}/fakegate/partition.sh"
+# said <file> <functions> <node that leads> <nodes that lead at the end> <what
+# goes wrong>: what the first of those functions of a gate says, and what it
+# asks of cluster.sh.
+said() (
+	leads="$3" after="$4" wrong="${5:-}"
+	for f in $2; do
+		fl_take "${GATE_DIR}/$1" "$f" 5 '' || exit 1
+		eval "${fl_src}"
+	done
+	GATE_DIR="${RED}/fakegate"
+	LEADER="${leads}" FAILOVER_S=1 POLL_S=1 PARTITION_S=0 HEAL_SETTLE_S=0 SURVIVOR_ID=7 PART_IDS=(31) KILL_IDS=(21)
+	CHECK_FAILED=0
+	: > "${RED}/state/asked"
+	: > "${RED}/state/cluster-was-told"
+	begin_check() { :; }
+	end_check() { echo "end"; }
+	note() { :; }
+	pass() { echo "pass"; }
+	fail() { CHECK_FAILED=1; echo "fail: $1"; }
+	stop() { echo "stop: $1"; exit 1; }
+	run_on() { :; }
+	alive_on() { return 1; }
+	move_leader_to() { :; }
+	find_leader() { [ -n "${leads}" ] && echo "${leads}"; }
+	role_of() { :; }
+	leader_role() { :; }
+	led_until_now() { [ "${wrong}" != moved ]; }
+	# Node 3 leads from the second look on, or up to the first one when it is late.
+	other_leader() {
+		echo x >> "${RED}/state/asked"
+		look="$(grep -c x "${RED}/state/asked")"
+		if [ "${wrong}" = late ]; then [ "${look}" -eq 1 ] || return 1; else [ "${look}" -gt 1 ] || return 1; fi
+		echo 3
+	}
+	all_leaders() {
+		printf '%s\n' "${after}"
+		if [ "${wrong}" = unread ]; then echo "3(log)"; return 2; fi
+	}
+	partition_installed() { :; }
+	clear_cuts() { echo "clear"; }
+	manifest_put() { :; }
+	vec_for() { :; }
+	search_ok() { :; }
+	check_back() { :; }
+	{ "${2%% *}"; cat "${RED}/state/cluster-was-told"; } | tr '\n' '|'
+)
+partition="phase_partition wait_for_other"
+until_then="so a leader among the others says nothing; run this again"
+row "F17" "fail: OM.partition: no leader was found on node 2 or 3 to cut off|end|" "$(said omnibus.sh "${partition}" "" "")" "OM.partition says that no node leads, and cuts nobody off"
+row "F18" "fail: OM.partition: no leader was found on node 2 or 3 to cut off|end|" "$(said omnibus.sh "${partition}" 1 1)" "OM.partition does not cut off node 1, where the client runs"
+row "F19" "apply 2|heal 2|pass|end|" "$(said omnibus.sh "${partition}" 2 3)" "OM.partition passes with one leader at the end"
+row "F20" "apply 2|heal 2|fail: OM.partition: no node reports the leader role after the heal; the cluster did not reconverge|end|" "$(said omnibus.sh "${partition}" 2 "")" "OM.partition fails with none"
+row "F21" "apply 2|heal 2|fail: OM.partition: nodes 2 and 3 report the leader role after the heal; the healed node did not accept that it lost the term|end|" "$(said omnibus.sh "${partition}" 2 "2 3")" "OM.partition fails with two"
+row "F22" "apply 2|heal 2|fail: OM.partition: the leaders could not be counted; unreadable: 3(log)|end|" "$(said omnibus.sh "${partition}" 2 3 unread)" "OM.partition fails when a log cannot be read at the end"
+row "F23" "apply 2|heal 2|fail: OM.partition: neither of the other two led when the cut healed, so whether node 2 counts for the majority again was not seen|end|" "$(said omnibus.sh "${partition}" 2 3 late)" "OM.partition does not pass after something of it failed"
+row "F24" "apply 2|fail: OM.partition: the log of node 2 does not say that it led until the cut, ${until_then}|heal 2|end|" "$(said omnibus.sh "${partition}" 2 3 moved)" "OM.partition fails when the lead had moved before the cut"
+row "F25" "fail: OM.kill: the log of node 2 does not say that it led until the kill, ${until_then}|end|start-node 2|" "$(said omnibus.sh "phase_kill kill_leader wait_for_other" 2 3 moved)" "OM.kill fails when the lead had moved before the kill, and starts the node again"
+row "F26" "apply 2|stop: F3: the log of node 2 does not say that it led until the cut, so what comes now says nothing; run this again|" "$(said checkquorum.sh f3_green 2 3 moved)" "checkquorum.sh stops then too"
+row "F27" "apply 1|fail: RI.red: the log of node 1 does not say that it led until the cut, so a read that is withheld says nothing; run this again|clear|end|" "$(said readindex.sh red 1 1 moved)" "RI.red fails then too"
+
+# F28 to F30: who leads, as the three logs say it. Node 1 is dead, and its log
+# ends where it led.
+fl_take "${GATE_DIR}/omnibus.sh" all_leaders 20 'unreadable' || exit 1
+eval "${fl_src}"
+printf '%s' "${dead}" > "${RED}/home/1/naylamp/naylampd.pid"
+for n in 1 2 3; do printf "${LEADER_LINES}" "$n" > "${RED}/home/${n}/naylamp/logs/node.log"; done
+two="$(all_leaders | tr '\n' '|')"
+printf 'nolog' > "${RED}/state/3.mode"
+rc=0; one="$(all_leaders 2>/dev/null)" || rc=$?
+row "F28" "2 3||/2/2|3(log)|" "${two}/${rc}/$(printf '%s\n' "${one}" | tr '\n' '|')" "all_leaders of omnibus.sh: the nodes that run and lead, and the ones that cannot be read"
+# led <node>: 0 when led_until_now says yes, and 1 when it says no.
+led() { rc=0; led_until_now "$1" >/dev/null 2>&1 || rc=$?; printf '%s' "${rc}"; }
+unread="$(led 3)/$(led_until_now 3 2>/dev/null | grep -c 'the log of node 3 could not be read' || true)"
+printf '' > "${RED}/state/3.mode"
+printf '2026-08-25T00:00:14Z role=follower leader=0 term=2\n' >> "${RED}/home/2/naylamp/logs/node.log"
+printf '2026-08-25T00:00:14Z role=follower leader=1 term=3\n2026-08-25T00:00:15Z role=candidate leader=0 term=4\n' >> "${RED}/home/3/naylamp/logs/node.log"
+three="$(led 1)/$(led 2)/$(led 3)"
+printf '2026-08-25T00:01:00Z listening on 10.0.0.2:9401\n2026-08-25T00:01:00Z role=follower leader=0 term=2\n' >> "${RED}/home/2/naylamp/logs/node.log"
+row "F29" "0/0/1/1/1/1" "${three}/$(led 2)/${unread}" "led_until_now: a node that ended as the leader, one that let go of the lead by itself, one that had followed another, one that has not led since it was started, and a log that cannot be read"
+printf "${LEADER_LINES}" 3 > "${RED}/home/3/naylamp/logs/node.log"
+rc=0; nobody="$(other_leader 3)" || rc=$?
+row "F30" "3/1/" "$(other_leader 2)/${rc}/${nobody}" "other_leader: the node that runs and leads and is not that one, or nothing"
+for n in 1 2 3; do cp "${RED}/state/node${n}.log.f" "${RED}/home/${n}/naylamp/logs/node.log"; done
+cp "${RED}/state/node1.pid.f" "${RED}/home/1/naylamp/naylampd.pid"
+
+# F31: servicehealth.sh also goes on after an election that takes long.
+fl_take "${GATE_DIR}/servicehealth.sh" prepare_phase 8 'wait_for_leader' || exit 1
+eval "${fl_src}"
+got="$(GATE_DIR="${RED}/fakegate"; wipe_hosts() { :; }; wait_for_leader() { return 1; }; move_leader_to() { echo "moves it to $*"; }; rc=0; prepare_phase "" || rc=$?; echo "rc=${rc}")"
+row "F31" "moves it to 2 3 rc=0" "$(printf '%s\n' "${got}" | tr '\n' ' ' | sed 's/ $//')" "prepare_phase of servicehealth.sh leaves to move_leader_to what comes after"
 
 # ---- G: the third answer of wait_converged ----
 #
