@@ -43,9 +43,10 @@ is bash over `ssh` and `scp`, with a little Python.
 | `p2.sh` | every acknowledged write is there after the three hosts lose power at once | a build that does not call fsync, which has to lose writes |
 | `persist.sh` | the same of the single-node engine of `engine/persist`, with checkpoints under way: what it opens is the state of the operations it had acknowledged and no other | the engine without its barrier, which has to lose operations |
 
-`p2.sh` and `persist.sh` have not run on real hosts yet. What the gates print is
-not in the repository. Each one begins with its time, its commit and what each
-host is and runs, and ends with its verdicts.
+All of them run every week over three virtual machines of one computer. `p2.sh` and
+`persist.sh` have run nowhere else yet; the others have also run over three machines
+of a cloud. What the gates print is not in the repository. Each one begins with its
+time, its commit and what each host is and runs, and ends with its verdicts.
 
 Eleven files are loaded by the others. `common.sh` has the hosts and the
 functions that ask them something, `for-hosts.sh` how a program is built for
@@ -74,7 +75,7 @@ without a password. On the hosts, `p2.sh` also needs `python3`, and `tls.sh` nee
 
 The two lists go in the order of the node ids: 1, 2 and 3. Then, from the root
 of the repository, this runs every gate, one after another, and prints a table at
-the end. It takes some two hours, and `p1.sh` is one of them:
+the end. It takes about an hour and a half, and `p1.sh` is an hour of it:
 
     ./gate/session.sh
 
