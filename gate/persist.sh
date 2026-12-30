@@ -373,6 +373,12 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 RUN_STARTED=1
 say_run "persist.sh ${1:-all}"
+echo "gate: what this run cuts:"
+cat <<'WHAT'
+    What the single-node engine of engine/persist writes. No command starts that
+    engine yet, so the program that writes on the hosts is the test binary of its
+    package. The log of naylampd, which a cluster has, is cut by gate/p2.sh.
+WHAT
 echo "gate: what this run does not test:"
 say_limits | sed 's/^/    /'
 pre
