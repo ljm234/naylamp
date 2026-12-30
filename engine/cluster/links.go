@@ -30,10 +30,15 @@ type Links struct {
 	// minute for each address, and n counts the connections from there that
 	// ended like this since the last time.
 	Refused func(from string, err error, n int)
+
+	// Deaf runs when no connection can be taken, for example because the process
+	// has as many files open as it may. It runs at most once a minute.
+	Deaf func(err error)
 }
 
 const (
-	// refusedEvery is the time between two calls of Refused for one address.
+	// refusedEvery is the time between two calls of Refused for one address, and
+	// between two of Deaf.
 	refusedEvery = time.Minute
 
 	// maxRefusals is how many addresses are remembered for that. Past it, the
@@ -94,6 +99,24 @@ func (t *TCPTransport) dialed(to NodeID, ob *peerOutbox, err error) {
 		err = op.Err
 	}
 	l.Down(to, addr, err)
+}
+
+// deaf tells Links that the listener takes no connection. It returns false when
+// that is because Close ran.
+func (t *TCPTransport) deaf(err error) bool {
+	now := time.Now()
+	t.mu.Lock()
+	tell, closed := t.links.Deaf, t.closed
+	if now.Sub(t.deafAt) < refusedEvery {
+		tell = nil
+	} else {
+		t.deafAt = now
+	}
+	t.mu.Unlock()
+	if !closed && tell != nil {
+		tell(err)
+	}
+	return !closed
 }
 
 // reasonOf is the text of an error without its digits. Two dials that fail for

@@ -51,7 +51,9 @@ type TCPTransport struct {
 	inbound  map[net.Conn]bool
 	links    Links
 	refusals map[string]*refusal
+	deafAt   time.Time // when Links.Deaf last ran
 	closed   bool
+	done     chan struct{} // closed by Close
 	wg       sync.WaitGroup
 
 	// timeout bounds the I/O of an already connected socket, guarded by mu: a read
@@ -261,23 +263,29 @@ func NewTCPTransport(self NodeID, listenAddr string, h Handler, mat TLSMaterial)
 	if err != nil {
 		return nil, fmt.Errorf("cluster: tcp listen: %w", err)
 	}
+	return serveTCP(self, tls.NewListener(rawLn, serverCfg), h, mat), nil
+}
+
+// serveTCP starts a transport over a listener that speaks TLS.
+func serveTCP(self NodeID, ln net.Listener, h Handler, mat TLSMaterial) *TCPTransport {
 	t := &TCPTransport{
 		self:        self,
 		h:           h,
-		ln:          tls.NewListener(rawLn, serverCfg),
+		ln:          ln,
 		cert:        mat.Cert,
 		ca:          mat.CA,
 		peers:       make(map[NodeID]string),
 		outboxes:    make(map[NodeID]*peerOutbox),
 		inbound:     make(map[net.Conn]bool),
 		refusals:    make(map[string]*refusal),
+		done:        make(chan struct{}),
 		timeout:     defaultSocketTimeout,
 		dialTimeout: defaultDialTimeout,
 		ackTimeout:  defaultAckTimeout,
 	}
 	t.wg.Add(1)
 	go t.acceptLoop()
-	return t, nil
+	return t
 }
 
 // Addr returns the bound listen address (useful with ":0").
@@ -507,14 +515,36 @@ func nodeIDFromCN(cn string) (NodeID, error) {
 	return id, nil
 }
 
-// acceptLoop admits inbound connections until the listener closes.
+const (
+	// firstAcceptWait is how long to wait after an error of Accept. While the
+	// errors follow one another the wait is twice as long each time, up to
+	// lastAcceptWait.
+	firstAcceptWait = 5 * time.Millisecond
+	lastAcceptWait  = time.Second
+)
+
+// acceptLoop admits inbound connections until Close. Any other error of Accept
+// is of a moment, such as a process that has no file left to open. A node that
+// gave up there would go on running with nobody able to reach it, so it waits a
+// little and asks again.
 func (t *TCPTransport) acceptLoop() {
 	defer t.wg.Done()
+	var wait time.Duration
 	for {
 		conn, err := t.ln.Accept()
 		if err != nil {
-			return
+			if !t.deaf(err) {
+				return
+			}
+			wait = min(max(firstAcceptWait, 2*wait), lastAcceptWait)
+			select {
+			case <-t.done:
+				return
+			case <-time.After(wait):
+			}
+			continue
 		}
+		wait = 0
 		t.mu.Lock()
 		if t.closed {
 			t.mu.Unlock()
@@ -593,6 +623,7 @@ func (t *TCPTransport) Close() error {
 		return nil
 	}
 	t.closed = true
+	close(t.done)
 	_ = t.ln.Close()
 	for _, ob := range t.outboxes {
 		ob.cancel()

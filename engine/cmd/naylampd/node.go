@@ -130,6 +130,9 @@ func runNode(args []string) {
 		Refused: func(from string, err error, n int) {
 			logger.Printf("refused a connection from %s, %d since the last of these lines: %v", from, n, err)
 		},
+		Deaf: func(err error) {
+			logger.Printf("cannot take any connection for now: %v", err)
+		},
 	})
 	for _, p := range peerList {
 		transport.AddPeer(p.id, p.addr)

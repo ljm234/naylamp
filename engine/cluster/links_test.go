@@ -7,6 +7,7 @@ import (
 	"net"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -21,6 +22,7 @@ func (e linkEvents) links() Links {
 			e <- fmt.Sprintf("up %d %s %t", peer, addr, away > 0)
 		},
 		Refused: func(from string, err error, n int) { e <- fmt.Sprintf("refused %s %d: %v", from, n, err) },
+		Deaf:    func(err error) { e <- fmt.Sprintf("deaf: %v", err) },
 	}
 }
 
@@ -289,5 +291,81 @@ func waitFor(t *testing.T, what string, holds func() bool) {
 		if time.Now().After(end) {
 			t.Fatalf("not in 10 s: %s", what)
 		}
+	}
+}
+
+// failingListener is a listener whose next calls of Accept give an error, like
+// the ones of a process that has no file left to open.
+type failingListener struct {
+	net.Listener
+	fails atomic.Int64
+}
+
+func (l *failingListener) Accept() (net.Conn, error) {
+	if l.fails.Add(-1) >= 0 {
+		return nil, &net.OpError{Op: "accept", Net: "tcp", Err: syscall.EMFILE}
+	}
+	return l.Listener.Accept()
+}
+
+// TestLinks_ANodeGoesOnAcceptingAfterAnError gives the listener of a node a row
+// of errors, twice, a minute apart. Each row is told once, and after it the node
+// takes connections again.
+func TestLinks_ANodeGoesOnAcceptingAfterAnError(t *testing.T) {
+	ca := mustCA(t)
+	raw, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	mat := mustMaterial(t, ca, 1)
+	ln := &failingListener{Listener: tls.NewListener(raw, &tls.Config{
+		Certificates: []tls.Certificate{mat.Cert}, ClientCAs: mat.CA, ClientAuth: tls.RequireAndVerifyClientCert, MinVersion: tls.VersionTLS13})}
+	take, in := inbox()
+	node := serveTCP(1, ln, take, mat)
+	defer func() { _ = node.Close() }()
+	events := make(linkEvents, 10)
+	node.WatchLinks(events.links())
+
+	for _, peer := range []NodeID{2, 3} {
+		// The node waits inside Accept, so this connection is taken, and then
+		// come the errors.
+		ln.fails.Store(4)
+		knock, derr := net.Dial("tcp", node.Addr())
+		if derr != nil {
+			t.Fatalf("dial: %v", derr)
+		}
+		if got := events.next(t); got != "deaf: accept tcp: too many open files" {
+			t.Fatalf("told %q", got)
+		}
+		tr, terr := NewTCPTransport(peer, "127.0.0.1:0", func(NodeID, []byte) {}, mustMaterial(t, ca, peer))
+		if terr != nil {
+			t.Fatalf("new transport: %v", terr)
+		}
+		tr.AddPeer(1, node.Addr())
+		arrives(t, tr, 1, in, fmt.Sprintf("of node %d", peer))
+		_ = tr.Close()
+		events.quiet(t)
+		_ = knock.Close()
+		if got := events.next(t); !strings.HasPrefix(got, "refused 127.0.0.1 1: ") {
+			t.Fatalf("told %q", got)
+		}
+		node.mu.Lock()
+		clear(node.refusals)
+		node.deafAt = time.Time{}
+		node.mu.Unlock()
+	}
+
+	// Close ends the wait after an error, however long it is. The ninth error in a
+	// row is the first with the longest one.
+	const errs = 1 << 40
+	ln.fails.Store(errs)
+	if c, derr := net.Dial("tcp", node.Addr()); derr == nil {
+		defer func() { _ = c.Close() }()
+	}
+	waitFor(t, "nine errors of Accept", func() bool { return errs-ln.fails.Load() >= 9 })
+	began := time.Now()
+	_ = node.Close()
+	if d := time.Since(began); d > lastAcceptWait/2 {
+		t.Fatalf("Close waited %v", d)
 	}
 }

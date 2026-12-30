@@ -225,7 +225,7 @@ func TestNaylampdClient_LateAnswer(t *testing.T) {
 	clientAddr := freePort(t)
 	open := make(chan struct{})
 	link, back := relay(t, clientAddr, open)
-	bin, env, nodeAddr := startOneNode(t, link)
+	bin, env, nodeAddr, _ := startOneNode(t, link)
 	put := func(group, id, deadline string) (string, string, error) {
 		return runNaylampdClient(t, bin, env, "-listen", clientAddr, "-group", "1="+group, "-op", "put", "-id", id, "-vec", "1,0,0", "-deadline", deadline)
 	}
@@ -363,11 +363,40 @@ func TestNaylampdNode_SaysWhyItCannotReachAPeer(t *testing.T) {
 	}
 }
 
+// TestNaylampdNode_RunsOutOfFiles takes every file that a node may open, with
+// connections that say nothing, and then lets them go. The node has to say that
+// it takes no connection, and after that a client has to get its answer.
+func TestNaylampdNode_RunsOutOfFiles(t *testing.T) {
+	clientAddr := freePort(t)
+	bin, env, addr, log := startOneNode(t, clientAddr, "ulimit -n 20")
+	var held []net.Conn
+	for range 60 {
+		conn, err := net.Dial("tcp", addr)
+		if err != nil {
+			t.Fatalf("dial: %v", err)
+		}
+		held = append(held, conn)
+	}
+	for end := time.Now().Add(20 * time.Second); !strings.Contains(log.String(), "cannot take any connection for now: "); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("the node does not say that it has no files left:\n%s", log.String())
+		}
+	}
+	for _, conn := range held {
+		_ = conn.Close()
+	}
+	stdout, stderr, err := runNaylampdClient(t, bin, env, "-listen", clientAddr, "-group", "1="+addr, "-op", "put", "-id", "1", "-vec", "1,0,0", "-deadline", "20s")
+	if err != nil || !strings.HasPrefix(stdout, "ok index=") {
+		t.Fatalf("a client is not answered after that: %v, %q and %q\n%s", err, stdout, stderr, log.String())
+	}
+}
+
 // startOneNode builds the daemon and starts a node that leads a group of its
 // own, with its data and the certificates in a temporary folder. It returns the
-// binary, the environment of a client, and the address of the node. client is
-// where the node sends its answers.
-func startOneNode(t *testing.T, client string) (string, []string, string) {
+// binary, the environment of a client, the address of the node and its log.
+// client is where the node sends its answers. before are commands that the shell
+// runs in the process of the node before it becomes one.
+func startOneNode(t *testing.T, client string, before ...string) (string, []string, string, *safeBuf) {
 	t.Helper()
 	bin := buildNaylampd(t)
 	ca, err := tlstest.NewCA()
@@ -385,7 +414,8 @@ func startOneNode(t *testing.T, client string) (string, []string, string) {
 			"NAYLAMP_TLS_CA="+filepath.Join(dir, "ca.pem"))
 	}
 	addr, buf := freePort(t), &safeBuf{}
-	node := exec.Command(bin, "node", "-id", "1", "-listen", addr, //nolint:gosec // bin is the binary under test built into a temp dir; every arg is test-controlled
+	script := strings.Join(append(before, `exec "$0" "$@"`), " && ")
+	node := exec.Command("sh", "-c", script, bin, "node", "-id", "1", "-listen", addr, //nolint:gosec // bin is the binary under test built into a temp dir; every arg is test-controlled
 		"-client", fmt.Sprintf("%d=%s", clientID, client), "-dir", filepath.Join(dir, "data"))
 	node.Env = env(1)
 	node.Stderr = buf
@@ -396,7 +426,7 @@ func startOneNode(t *testing.T, client string) (string, []string, string) {
 	if !waitForLeader([]*safeBuf{buf}, 15*time.Second) {
 		t.Fatalf("the node does not lead its group of one:\n%s", buf.String())
 	}
-	return bin, env(uint64(clientID)), addr
+	return bin, env(uint64(clientID)), addr, buf
 }
 
 // byteCount is a writer that only counts.
