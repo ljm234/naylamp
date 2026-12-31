@@ -189,6 +189,15 @@ for the key.
   only when its peer has opened eight more.
 - A node says that it `cannot take any connection for now`: the line ends with the
   error of the system. The computer may have no file left to open.
+- The lead moves and nobody killed a node or cut it off: when a node stops leading,
+  its log says why. `lost=quorum` is that a majority did not answer it, `lost=term`
+  that the others had elected another one, and `lost=client` that clients hear
+  another node and not it, which only nodes with `-service-health` look at. The
+  first two can be a disk: the others wait for their leader for ten to twenty
+  ticks, which are one or two tenths of a second with the `-tick` that a node has by
+  itself, and when a sync takes longer they elect another. No write is lost. Where
+  the disks are slow, or somebody else uses them, give every node a longer `-tick`,
+  and the client the same one.
 - `ssh` says permission denied: the file of the key needs `chmod 600`.
 - The hosts do not answer after a restart: many providers give them another
   public address. The private ones stay.

@@ -39,6 +39,34 @@ func (r Role) String() string {
 	return "unknown"
 }
 
+// Lost says why a node that led does not lead any more.
+type Lost int
+
+// The reasons: a majority did not answer it, clients hear a peer and not it, or
+// another node is at a higher term. The first one is for a node that leads, or
+// that has not led.
+const (
+	LostNothing Lost = iota
+	LostQuorum
+	LostClient
+	LostTerm
+)
+
+// String is the word for it in the log of a node.
+func (l Lost) String() string {
+	switch l {
+	case LostNothing:
+		return "nothing"
+	case LostQuorum:
+		return "quorum"
+	case LostClient:
+		return "client"
+	case LostTerm:
+		return "term"
+	}
+	return "unknown"
+}
+
 // Options are the timing knobs of the core, measured in logical ticks so the
 // simulation owns time completely. The election timeout is randomized per
 // reset in [ElectionTicks, 2*ElectionTicks), the paper's mechanism for
@@ -153,6 +181,7 @@ type Raft struct {
 	rng  *rand.Rand
 
 	role   Role
+	lost   Lost
 	hs     HardState
 	log    *Log
 	leader cluster.NodeID
@@ -345,6 +374,9 @@ func (r *Raft) ID() cluster.NodeID { return r.id }
 // Role returns the current consensus role.
 func (r *Raft) Role() Role { return r.role }
 
+// Lost returns why this node lost the lead the last time that it had it.
+func (r *Raft) Lost() Lost { return r.lost }
+
 // Term returns the current term.
 func (r *Raft) Term() uint64 { return r.hs.Term }
 
@@ -423,7 +455,7 @@ func (r *Raft) Tick() Ready {
 						// known leader, and emit nothing this tick so no late
 						// heartbeat re-pins a follower's lease and blocks the
 						// election that must now happen.
-						r.becomeFollower(r.hs.Term, cluster.None)
+						r.stepDown(LostQuorum)
 						return r.ready(nil)
 					}
 				}
@@ -446,7 +478,7 @@ func (r *Raft) Tick() Ready {
 						// byte the CheckQuorum branch above, so a late heartbeat does
 						// not re-pin a follower's lease and block the election that
 						// must now happen.
-						r.becomeFollower(r.hs.Term, cluster.None)
+						r.stepDown(LostClient)
 						return r.ready(nil)
 					}
 				} else {
@@ -638,6 +670,9 @@ func (r *Raft) Step(m Message) Ready {
 // the one-vote-per-term rule. Outbound transfer state belongs to leadership
 // and is dropped with it.
 func (r *Raft) becomeFollower(term uint64, leader cluster.NodeID) {
+	if r.role == RoleLeader {
+		r.lost = LostTerm // stepDown is for the other two reasons
+	}
 	if term > r.hs.Term {
 		r.hs.Term = term
 		r.hs.Vote = cluster.None
@@ -657,6 +692,13 @@ func (r *Raft) becomeFollower(term uint64, leader cluster.NodeID) {
 	r.reachElapsed = 0
 	r.reachFailedWindows = 0
 	r.resetElectionTimer()
+}
+
+// stepDown ends the leadership of this node at its own term, and it knows of no
+// other leader.
+func (r *Raft) stepDown(why Lost) {
+	r.becomeFollower(r.hs.Term, cluster.None)
+	r.lost = why
 }
 
 // preCampaign runs the pre-vote round: before incrementing its term, a node
@@ -752,6 +794,7 @@ func (r *Raft) campaign() []Message {
 // uncommitted until the first client proposal; the no-op commits it now.
 func (r *Raft) becomeLeader() []Message {
 	r.role = RoleLeader
+	r.lost = LostNothing
 	r.leader = r.id
 	r.heartbeatElapsed = 0
 	r.prevotes = nil

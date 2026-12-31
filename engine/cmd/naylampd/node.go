@@ -15,6 +15,7 @@ import (
 	"naylamp/engine/cluster"
 	"naylamp/engine/faultio"
 	"naylamp/engine/naylamp"
+	"naylamp/engine/raft"
 )
 
 // runNode runs one replica of a shard group over a real TCP transport secured
@@ -197,9 +198,14 @@ func runNode(args []string) {
 				// campaigning moves the role first, so every acquisition of
 				// leadership still prints the term it was won at, which is what an
 				// after-the-fact audit needs.
+				// The line of a node that leads no more says why.
 				if cur := host.Consensus(); cur.Role != last.Role || cur.Leader != last.Leader {
+					why := ""
+					if last.Role == raft.RoleLeader {
+						why = fmt.Sprintf(" lost=%v", cur.Lost)
+					}
 					last = cur
-					logger.Printf("role=%v leader=%v term=%d", cur.Role, cur.Leader, cur.Term)
+					logger.Printf("role=%v leader=%v term=%d%s", cur.Role, cur.Leader, cur.Term, why)
 				}
 				// A read index confirms only after a majority answered its round,
 				// so this line, logged when the context rises, is the observable

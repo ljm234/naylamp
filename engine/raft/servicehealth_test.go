@@ -85,6 +85,40 @@ func TestRaft_ServiceHealth_MuteLeaderCedes(t *testing.T) {
 	}
 }
 
+// TestRaft_SaysWhyItLostTheLead has a leader with both of its own checks on lose
+// the lead in each of the three ways. It has to name that one, and none when it
+// leads again.
+func TestRaft_SaysWhyItLostTheLead(t *testing.T) {
+	opts := serviceHealthOptions()
+	opts.CheckQuorum = true
+	cfg := cluster.Config{Nodes: []cluster.NodeAddr{{ID: 1}, {ID: 2}, {ID: 3}}}
+	for _, tc := range []struct {
+		why  string
+		tick func(r *Raft)
+	}{
+		{"quorum", func(r *Raft) { r.Tick() }},
+		{"client", func(r *Raft) { peerReached(r); r.Tick() }},
+		{"term", func(r *Raft) { r.Step(Message{Kind: MsgApp, From: 2, To: r.id, Term: r.Term() + 1}) }},
+	} {
+		r, err := New(1, cfg, testRNG(1), opts)
+		if err != nil {
+			t.Fatalf("new: %v", err)
+		}
+		for range 2 {
+			driveToLeader(t, r)
+			if got := r.Lost().String(); got != "nothing" {
+				t.Fatalf("it leads, and says that it lost the lead for %s", got)
+			}
+			for i := 0; i < 6*opts.ElectionTicks && r.Role() == RoleLeader; i++ {
+				tc.tick(r)
+			}
+			if got := r.Lost().String(); r.Role() == RoleLeader || got != tc.why {
+				t.Fatalf("it is %v and says that it lost the lead for %s, want %s", r.Role(), got, tc.why)
+			}
+		}
+	}
+}
+
 // TestRaft_ServiceHealth_HealthyLeaderHolds is the negative control: a leader
 // that keeps answering clients itself never cedes, even while a peer also
 // reports reaching them. The leader's own bit clears the cede condition every

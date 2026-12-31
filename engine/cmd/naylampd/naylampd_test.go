@@ -475,62 +475,108 @@ func TestNaylampd_SaysItsCommit(t *testing.T) {
 	}
 }
 
+// pair is a group of two nodes. Each of the two folders of certs has certificates
+// for both, of a CA of its own.
+type pair struct {
+	bin, dir string
+	addrs    map[uint64]string
+}
+
+func newPair(t *testing.T) pair {
+	t.Helper()
+	p := pair{bin: buildNaylampd(t), dir: t.TempDir(), addrs: map[uint64]string{1: freePort(t), 2: freePort(t)}}
+	for _, certs := range []string{"ours", "other"} {
+		ca, err := tlstest.NewCA()
+		if err != nil {
+			t.Fatalf("new ca: %v", err)
+		}
+		if werr := ca.WritePEM(filepath.Join(p.dir, certs), 1, 2); werr != nil {
+			t.Fatalf("write certs: %v", werr)
+		}
+	}
+	return p
+}
+
+// start starts one of the two, with more flags if there are any, and returns its
+// log. It ends with the test.
+func (p pair) start(t *testing.T, id uint64, certs string, more ...string) (*exec.Cmd, *safeBuf) {
+	t.Helper()
+	peer := 3 - id
+	args := append([]string{"node", "-id", strconv.FormatUint(id, 10), "-listen", p.addrs[id],
+		"-peers", fmt.Sprintf("%d=%s", peer, p.addrs[peer]), "-dir", filepath.Join(p.dir, fmt.Sprintf("data-%d", id))}, more...)
+	node := exec.Command(p.bin, args...) //nolint:gosec // bin is the binary under test built into a temp dir; every arg is test-controlled
+	node.Env = append(os.Environ(),
+		"NAYLAMP_TLS_CERT="+filepath.Join(p.dir, certs, fmt.Sprintf("node-%d.pem", id)),
+		"NAYLAMP_TLS_KEY="+filepath.Join(p.dir, certs, fmt.Sprintf("node-%d-key.pem", id)),
+		"NAYLAMP_TLS_CA="+filepath.Join(p.dir, certs, "ca.pem"))
+	buf := &safeBuf{}
+	node.Stderr = buf
+	if err := node.Start(); err != nil {
+		t.Fatalf("start node %d: %v", id, err)
+	}
+	t.Cleanup(func() { stopAll([]*exec.Cmd{node}) })
+	return node, buf
+}
+
+// says waits until the log has that text.
+func says(t *testing.T, log *safeBuf, text string) {
+	t.Helper()
+	for end := time.Now().Add(20 * time.Second); !strings.Contains(log.String(), text); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("the log does not say %q:\n%s", text, log.String())
+		}
+	}
+}
+
 // TestNaylampdNode_SaysWhyItCannotReachAPeer starts a node whose only peer is not
 // there. A node with a certificate of another CA then takes the place of that
 // peer, and at the end the right one does. The log of the first node has to say
 // each of these things once.
 func TestNaylampdNode_SaysWhyItCannotReachAPeer(t *testing.T) {
-	bin := buildNaylampd(t)
-	dir := t.TempDir()
-	addrs := map[uint64]string{1: freePort(t), 2: freePort(t)}
-	for _, name := range []string{"ours", "other"} {
-		ca, err := tlstest.NewCA()
-		if err != nil {
-			t.Fatalf("new ca: %v", err)
-		}
-		if werr := ca.WritePEM(filepath.Join(dir, name), 1, 2); werr != nil {
-			t.Fatalf("write certs: %v", werr)
-		}
-	}
-	start := func(id uint64, certs string) (*exec.Cmd, *safeBuf) {
-		t.Helper()
-		peer := 3 - id
-		node := exec.Command(bin, "node", "-id", strconv.FormatUint(id, 10), "-listen", addrs[id], //nolint:gosec // bin is the binary under test built into a temp dir; every arg is test-controlled
-			"-peers", fmt.Sprintf("%d=%s", peer, addrs[peer]), "-dir", filepath.Join(dir, fmt.Sprintf("data-%d", id)))
-		node.Env = append(os.Environ(),
-			"NAYLAMP_TLS_CERT="+filepath.Join(dir, certs, fmt.Sprintf("node-%d.pem", id)),
-			"NAYLAMP_TLS_KEY="+filepath.Join(dir, certs, fmt.Sprintf("node-%d-key.pem", id)),
-			"NAYLAMP_TLS_CA="+filepath.Join(dir, certs, "ca.pem"))
-		buf := &safeBuf{}
-		node.Stderr = buf
-		if err := node.Start(); err != nil {
-			t.Fatalf("start node %d: %v", id, err)
-		}
-		return node, buf
-	}
-	node, log := start(1, "ours")
-	t.Cleanup(func() { stopAll([]*exec.Cmd{node}) })
-	says := func(line string) {
-		t.Helper()
-		for end := time.Now().Add(20 * time.Second); !strings.Contains(log.String(), line); time.Sleep(20 * time.Millisecond) {
-			if time.Now().After(end) {
-				t.Fatalf("the log does not say %q:\n%s", line, log.String())
-			}
-		}
-	}
-
-	away := "cannot reach node 2 at " + addrs[2] + ": "
-	says(away + "connect: connection refused")
-	stranger, _ := start(2, "other")
-	says(away + "cluster: tls peer certificate not signed by the trusted CA: x509: ")
-	says("refused a connection from 127.0.0.1, 1 since the last of these lines: remote error: tls: ")
+	p := newPair(t)
+	_, log := p.start(t, 1, "ours")
+	away := "cannot reach node 2 at " + p.addrs[2] + ": "
+	says(t, log, away+"connect: connection refused")
+	stranger, _ := p.start(t, 2, "other")
+	says(t, log, away+"cluster: tls peer certificate not signed by the trusted CA: x509: ")
+	says(t, log, "refused a connection from 127.0.0.1, 1 since the last of these lines: remote error: tls: ")
 	stopAll([]*exec.Cmd{stranger})
-	peer, _ := start(2, "ours")
-	t.Cleanup(func() { stopAll([]*exec.Cmd{peer}) })
-	says("reached node 2 at " + addrs[2] + " after ")
+	p.start(t, 2, "ours")
+	says(t, log, "reached node 2 at "+p.addrs[2]+" after ")
 
 	if got := strings.Count(log.String(), away+"connect: connection refused"); got != 1 {
 		t.Fatalf("one reason is told %d times, want 1:\n%s", got, log.String())
+	}
+}
+
+// TestNaylampdNode_SaysWhyItLostTheLead ends the node that does not lead. The one
+// that leads has no majority then, and its line that it is a follower says so. A
+// tick of 50 ms leaves time for a machine that is busy with other tests.
+func TestNaylampdNode_SaysWhyItLostTheLead(t *testing.T) {
+	p := newPair(t)
+	nodes, logs := map[uint64]*exec.Cmd{}, map[uint64]*safeBuf{}
+	for id := range p.addrs {
+		nodes[id], logs[id] = p.start(t, id, "ours", "-tick", "50ms")
+	}
+	leader := uint64(0)
+	for end := time.Now().Add(20 * time.Second); leader == 0; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("no node leads:\n%s%s", logs[1], logs[2])
+		}
+		for id, log := range logs {
+			if strings.Contains(log.String(), "role=leader") {
+				leader = id
+			}
+		}
+	}
+	stopAll([]*exec.Cmd{nodes[3-leader]})
+	says(t, logs[leader], "lost=")
+
+	roles := regexp.MustCompile("role=.*").FindAllString(logs[leader].String(), -1)
+	led, after := roles[len(roles)-2], roles[len(roles)-1]
+	term := strings.TrimPrefix(led, fmt.Sprintf("role=leader leader=%d ", leader))
+	if term == led || after != "role=follower leader=0 "+term+" lost=quorum" {
+		t.Fatalf("the last lines of the node that led are %q and %q", led, after)
 	}
 }
 

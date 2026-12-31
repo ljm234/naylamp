@@ -547,21 +547,23 @@ func (n *Node) Leader() cluster.NodeID { return n.core.Leader() }
 func (n *Node) Role() raft.Role { return n.core.Role() }
 
 // ConsensusState is one replica's standing in consensus: the role it plays, the
-// node it believes leads, and the term it is in. The three travel as
-// one value because reading them one at a time can straddle a transition and
-// report a combination that never existed, for example the role sampled while
-// this node still led and the term sampled after a higher one deposed it.
+// node it believes leads, the term it is in, and why it lost the lead when it had
+// it. They travel as one value because reading them one at a time can straddle a
+// transition and report a combination that never existed, for example the role
+// sampled while this node still led and the term sampled after a higher one
+// deposed it.
 type ConsensusState struct {
 	Role   raft.Role
 	Leader cluster.NodeID
 	Term   uint64
+	Lost   raft.Lost
 }
 
-// Consensus returns this replica's role, leader and term as one value. The core
-// is single threaded and its caller holds the owner's mutex, so the three reads
-// here cannot interleave with a transition.
+// Consensus returns this replica's role, leader and term, and why it lost the
+// lead when it had it, as one value. The core is single threaded and its caller
+// holds the owner's mutex, so the reads here cannot interleave with a transition.
 func (n *Node) Consensus() ConsensusState {
-	return ConsensusState{Role: n.core.Role(), Leader: n.core.Leader(), Term: n.core.Term()}
+	return ConsensusState{Role: n.core.Role(), Leader: n.core.Leader(), Term: n.core.Term(), Lost: n.core.Lost()}
 }
 
 // LastIndex returns the last log index the core holds.
