@@ -1,1080 +1,929 @@
 package naylamp
 
 import (
+	"fmt"
+	"math/rand/v2"
 	"os"
+	"path/filepath"
+	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"naylamp/engine/cluster"
+	"naylamp/engine/faultio"
 	"naylamp/engine/raft"
 )
 
-// This file is the deterministic-simulation net for the service-health recovery:
-// a leader that has gone mute toward a client, while still holding quorum with its
-// peers, steps down so a peer that can reach the client takes over. The signal and
-// the client router's timeout rotation are one feature, so every arm that stands
-// for a deployment drives them together, the rotation being what keeps a redirect
-// hint from bouncing a stuck client straight back to the mute leader. Three arms
-// drive them apart on purpose and each says why where it does it: the multi-shard
-// probe test, which needs both muted leaders to hold office, and the targeting
-// grid and the aim-placement measurement, which need the client's target to stop
-// moving on a timeout. The harness has its own pump that ticks the
-// RouterHost, as the silent-target test does, so the seeded sweep in
-// cluster_dst_test.go does not change.
+// This file is the simulation of the service-health signal: a leader that its
+// clients do not hear, while it keeps its majority, has to give its place to a
+// node that they hear, and a leader that is healthy has to stay.
+//
+// Between the machines of one room a message takes much less than a tick. So
+// the client, the leader and its peers can be in the same moment of their
+// clocks in every round of the client, and what falls badly in one falls badly
+// in all of them. That is why a message takes one millisecond here and a tick
+// ten of them, and why a client begins at any millisecond of an election
+// timeout.
 
-// reachParams are the tunable knobs of the recovery. windows is the leader-side
-// hysteresis H; rotateK is the router's consecutive-timeout threshold K before it
-// abandons a target; retransmit is the unanswered-attempt timeout R_rot; probe is
-// the paced peer-probe cadence; cooldown is how long a hint back to an abandoned
-// target is ignored.
-type reachParams struct {
-	windows    int
-	rotateK    int
-	retransmit cluster.Tick
-	probe      cluster.Tick
-	cooldown   cluster.Tick
+// timeoutMillis is the election timeout of a node, in milliseconds.
+const timeoutMillis = 100
+
+// clock says when a process ticks: every so many milliseconds, from an offset.
+type clock struct{ every, offset cluster.Tick }
+
+func (c clock) ticks(now cluster.Tick) bool { return now%c.every == c.offset }
+
+// caller runs one operation of a client again and again, each one so many
+// milliseconds after the last one was served.
+type caller struct {
+	begin func() (uint64, error)
+	pause cluster.Tick
+	off   bool // it begins no other one
+	op    uint64
+	next  cluster.Tick
+	first cluster.Tick // when it was served for the first time, or zero
+	last  cluster.Tick // and for the last time
+	times int
 }
 
-// defaultReachParams is the triple the parameter sweep selected, with the two
-// derived cadences: hysteresis two windows, rotate after two silent timeouts, a fifty-tick
-// retransmit, a ten-tick (about one election window) probe cadence, and a cooldown
-// scaled to the retransmit budget.
-func defaultReachParams() reachParams {
-	return reachParams{windows: 2, rotateK: 2, retransmit: 50, probe: 10, cooldown: 50}
+// client is a router and its callers.
+type client struct {
+	id      cluster.NodeID
+	host    *RouterHost
+	clock   clock
+	callers []*caller
+
+	// late is how many milliseconds more an answer takes, or nil when it is none.
+	// The answers can pass one another.
+	late  func(from cluster.NodeID, resp ClientResponse) cluster.Tick
+	onWay []lateFrame
 }
 
-// reachLayers selects which of the two halves a run drives: signal is the core's
-// client-reach step-down, rotate is the client router's timeout rotation and hint
-// suppression. A deployment gets both or neither, and the option comments in the
-// node and the router say so, because the signal alone deadlocks the recovery and
-// the rotation alone reopens the redirect bounce. featureOn and featureOff are
-// those two configurations. A mismatched pair is not a supported deployment; it is
-// an isolation instrument. The pairing the grid uses, signal on and rotation off,
-// stops a timeout from moving the client's target, though a redirect the client
-// can still hear moves it anyway, so it pins the aim only where no answer reaches
-// the client; the grid says where. The multi-shard probe uses the other pairing.
-type reachLayers struct {
-	signal bool
-	rotate bool
+type lateFrame struct {
+	at   cluster.Tick
+	from cluster.NodeID
+	data []byte
 }
 
-func featureOn() reachLayers  { return reachLayers{signal: true, rotate: true} }
-func featureOff() reachLayers { return reachLayers{} }
-
-func nodeOptsReach(on bool, p reachParams) NodeOptions {
-	if !on {
-		return NodeOptions{}
-	}
-	return NodeOptions{ServiceHealth: true, ServiceHealthWindows: p.windows}
+func (c *client) writes(id uint64, pause cluster.Tick) *caller {
+	return c.calls(pause, func() (uint64, error) { return c.host.Upsert(id, []float32{1, 0, 0}) })
 }
 
-// routerOptsReach builds the client router's options. With the rotation off it
-// returns the zero value, so the coordinator falls back to its constructor
-// defaults, and those happen to be defaultReachParams: an arm that toggles the
-// rotation alone does not also move the cadence. That only holds while p is the
-// default one, which is the only p any arm uses with the rotation off.
-func routerOptsReach(on bool, p reachParams) RouterOptions {
-	if !on {
-		return RouterOptions{}
-	}
-	return RouterOptions{
-		RotateOnTimeout:     true,
-		RotateAfterTimeouts: p.rotateK,
-		RetransmitTicks:     p.retransmit,
-		ProbeTicks:          p.probe,
-		SuppressCooldown:    p.cooldown,
-	}
+func (c *client) searches(pause cluster.Tick) *caller {
+	return c.calls(pause, func() (uint64, error) { return c.host.Search([]float32{1, 0, 0}, 1) })
 }
 
-// openReachHosts opens a shard of hosts wired to net, each with the reach signal
-// on or off. Node election generators are seeded apart from the fabric, the
-// discipline the whole harness family uses.
-func openReachHosts(t *testing.T, net *cluster.SimNet, cfg cluster.Config, ids []cluster.NodeID, seed uint64, on bool, p reachParams) map[cluster.NodeID]*Host {
+func (c *client) calls(pause cluster.Tick, begin func() (uint64, error)) *caller {
+	j := &caller{begin: begin, pause: pause}
+	c.callers = append(c.callers, j)
+	return j
+}
+
+// plan is what a room is like. Its zero value is a group of three nodes with
+// one clock for all, and the signal on in the nodes and in the clients.
+type plan struct {
+	size     int          // the nodes of each group
+	shards   int          // the groups
+	more     int          // the milliseconds that pass once there are leaders
+	delay    cluster.Tick // the milliseconds that a message takes at most
+	paces    bool         // whether each clock ticks every 8 to 12 ms, and not every 10
+	noNodes  bool         // whether the nodes have the signal off
+	noClient bool         // whether the clients have it off
+}
+
+// room is some groups that have a leader, and their clients.
+type room struct {
+	t       *testing.T
+	seed    uint64
+	plan    plan
+	rng     *rand.Rand
+	dir     string
+	net     *cluster.SimNet // one tick of it is a millisecond
+	groups  []cluster.Config
+	nodes   []cluster.NodeID // of the first group
+	clocks  map[cluster.NodeID]clock
+	hosts   map[cluster.NodeID]*Host
+	stopped map[cluster.NodeID]bool
+	lead    cluster.NodeID // of the first group, when the room was opened
+	clients []*client
+	lastID  cluster.NodeID // of a client
+	now     cluster.Tick
+}
+
+func openRoom(t *testing.T, seed uint64, p plan) *room {
 	t.Helper()
-	hosts := map[cluster.NodeID]*Host{}
-	for _, id := range ids {
-		node, err := OpenNode(t.TempDir(), id, cfg, 3, testRNG(seed*0x9E3779B97F4A7C15+uint64(id)*0x100000001B3), nodeOptsReach(on, p))
-		if err != nil {
-			t.Fatalf("seed %d: open %d: %v", seed, id, err)
+	if p.size == 0 {
+		p.size = 3
+	}
+	p.shards, p.delay = max(p.shards, 1), max(p.delay, 1)
+	r := &room{t: t, seed: seed, plan: p, rng: testRNG(seed), dir: t.TempDir(), lastID: routerID,
+		net:    cluster.NewSimNet(seed, cluster.SimConfig{MinLatency: 1, MaxLatency: p.delay}),
+		clocks: map[cluster.NodeID]clock{}, hosts: map[cluster.NodeID]*Host{}, stopped: map[cluster.NodeID]bool{}}
+	id := cluster.NodeID(0)
+	for range p.shards {
+		var g cluster.Config
+		for range p.size {
+			id++
+			g.Nodes = append(g.Nodes, cluster.NodeAddr{ID: id})
 		}
-		hid := id
-		host, err := NewHost(node, func(h cluster.Handler) cluster.Transport {
-			tr, terr := net.Endpoint(hid, h)
-			if terr != nil {
-				t.Fatalf("seed %d: endpoint %d: %v", seed, hid, terr)
+		r.groups = append(r.groups, g)
+	}
+	r.nodes = r.groups[0].IDs()
+	for _, g := range r.groups {
+		for _, id := range g.IDs() {
+			r.clocks[id] = r.clock()
+			disk := faultio.NewDisk()
+			disk.SkipRealSync()
+			node, err := OpenNode(filepath.Join(r.dir, fmt.Sprint(id)), id, g, 3, testRNG(r.rng.Uint64()), NodeOptions{ServiceHealth: !p.noNodes, Opener: disk.Opener()})
+			if err != nil {
+				t.Fatalf("seed %d: open %d: %v", seed, id, err)
 			}
-			return tr
-		})
-		if err != nil {
-			t.Fatalf("seed %d: host %d: %v", seed, id, err)
+			if r.hosts[id], err = NewHost(node, r.endpoint(id)); err != nil {
+				t.Fatalf("seed %d: host %d: %v", seed, id, err)
+			}
 		}
-		hosts[id] = host
 	}
-	return hosts
+	for shard := range r.groups {
+		r.until(60_000, fmt.Sprintf("shard %d has a leader", shard), func() bool { return r.leader(shard) != cluster.None })
+	}
+	r.lead = r.leader(0)
+	r.pass(10*timeoutMillis + p.more)
+	return r
 }
 
-func newReachRouterHost(t *testing.T, net *cluster.SimNet, sm cluster.ShardMap, seed uint64, on bool, p reachParams) *RouterHost {
-	t.Helper()
-	router, err := NewRouterWithOptions(routerID, sm, routerOptsReach(on, p))
-	if err != nil {
-		t.Fatalf("seed %d: new router: %v", seed, err)
+// clock draws one for a process.
+func (r *room) clock() clock {
+	every := cluster.Tick(10)
+	if r.plan.paces {
+		every = cluster.Tick(8 + r.rng.Uint64N(5))
 	}
-	rh, err := NewRouterHost(router, func(h cluster.Handler) cluster.Transport {
-		tr, terr := net.Endpoint(routerID, h)
-		if terr != nil {
-			t.Fatalf("seed %d: router endpoint: %v", seed, terr)
+	return clock{every, cluster.Tick(r.rng.Uint64N(uint64(every)))}
+}
+
+func (r *room) endpoint(id cluster.NodeID) func(cluster.Handler) cluster.Transport {
+	return func(h cluster.Handler) cluster.Transport {
+		tr, err := r.net.Endpoint(id, h)
+		if err != nil {
+			r.t.Fatalf("seed %d: endpoint %d: %v", r.seed, id, err)
 		}
 		return tr
-	})
+	}
+}
+
+// client begins a client now, which has no callers yet.
+func (r *room) client() *client {
+	r.t.Helper()
+	r.lastID++
+	c := &client{id: r.lastID, clock: r.clock()}
+	router, err := NewRouterWithOptions(c.id, cluster.ShardMap{Groups: r.groups}, RouterOptions{ServiceHealth: !r.plan.noClient})
 	if err != nil {
-		t.Fatalf("seed %d: router host: %v", seed, err)
+		r.t.Fatalf("seed %d: router: %v", r.seed, err)
 	}
-	return rh
-}
-
-// muteScope selects which client edges a recovery run drops. The four scopes are
-// different faults, not degrees of one fault, and the signal is meant to tell them
-// apart: it can only hand a client to a node that is still able to answer it.
-type muteScope int
-
-const (
-	// muteLeaderAnswers drops the leader's answers to the client and leaves the
-	// client's requests to the leader flowing. The leader keeps framing answers it
-	// cannot deliver, so its own bit stays lit until the router stops feeding it.
-	muteLeaderAnswers muteScope = iota
-	// muteLeaderBothWays drops both directions between the leader and the client.
-	// Every peer keeps its client edge, so the client is still reachable by a node
-	// other than the leader: one node is cut off, and the rest can take over. This
-	// is the deadlock the hint suppression was built for, not a client that nobody
-	// can reach.
-	muteLeaderBothWays
-	// muteEveryNodeAnswersOnly drops the answers of every node to the client
-	// while the client keeps sending. No node can complete a request, so a
-	// step-down gains nothing: the next leader cannot serve that client either,
-	// and the other clients pay for the change. It is not the same as cutting
-	// the client off, because every node still receives requests and frames
-	// answers it cannot deliver.
-	muteEveryNodeAnswersOnly
-	// muteEveryNodeBothWays isolates the client from every node in both
-	// directions, so nothing it sends arrives and nothing sent to it lands.
-	muteEveryNodeBothWays
-)
-
-// clientEdges lists the node ends of the client edges a scope drops.
-func (m muteScope) clientEdges(lead cluster.NodeID, ids []cluster.NodeID) []cluster.NodeID {
-	if m == muteEveryNodeAnswersOnly || m == muteEveryNodeBothWays {
-		return ids
-	}
-	return []cluster.NodeID{lead}
-}
-
-// bothWays reports whether the scope also drops the client's requests to a node,
-// rather than only that node's answers.
-func (m muteScope) bothWays() bool {
-	return m == muteLeaderBothWays || m == muteEveryNodeBothWays
-}
-
-// reachOutcome is one recovery run's measured conclusion. firstTarget is the
-// member the client's first attempt aims at, index 0 of the write's shard group,
-// recorded because whether the leader sits there decides who ever frames an
-// answer once the client is stuck aiming at one member.
-type reachOutcome struct {
-	leader        cluster.NodeID
-	firstTarget   cluster.NodeID
-	newLeader     cluster.NodeID
-	ceded         bool
-	sameTermCede  bool
-	cedeRound     int
-	served        bool
-	servedRound   int
-	reWins        int
-	droppedByEdge uint64
-}
-
-// reachRecoverBudget bounds the rounds a signal-on run drives before giving up. It
-// sits far above the cede horizon so the slow tail resolves: because the aggregate
-// signal lets a mute leader re-win the election it just released, recovery can take
-// several re-win cycles, each stretched by the pre-existing metastable pre-vote
-// case that sustained client probing aggravates. Recovery is eventually live, not
-// bounded fast, and this budget is generous enough for the worst observed tail.
-// reachHoldBudget is the shorter budget a signal-off control needs: with the signal
-// off the leader never cedes, a deterministic outcome that a few windows confirm.
-const (
-	reachRecoverBudget = 8000
-	reachHoldBudget    = 400
-)
-
-// naturalOrder leaves the client's view of the group in configuration order, so
-// where the leader sits in that view is whatever the election decided. Every arm
-// that drives a recovery wants that except the aim-placement one; the healthy
-// control reorders its own view for a different reason, and says so there.
-const naturalOrder = -1
-
-// runReachRecovery drives one mute-leader recovery with the client seeing the
-// group in configuration order. It elects a leader, drops the client edges the
-// scope names, issues one client write and re-issues a fresh one whenever the
-// current attempt exhausts, and measures whether the leader ceded at its own term
-// and whether the client was served without any edge being healed. It then heals
-// and reconverges, asserting the durability and equality invariants, so safety is
-// checked whatever the cede decision was.
-func runReachRecovery(t *testing.T, seed uint64, p reachParams, mute muteScope, layers reachLayers, budget int) reachOutcome {
-	t.Helper()
-	return runReachRecoveryAt(t, seed, p, mute, layers, naturalOrder, budget)
-}
-
-// runReachRecoveryAt is the same run with the client's view of the group rotated
-// so the leader sits at leaderAt, which is how the aim-placement arm sets what
-// the grid could only observe. Only the client's view moves; the replicas keep
-// their configuration order.
-func runReachRecoveryAt(t *testing.T, seed uint64, p reachParams, mute muteScope, layers reachLayers, leaderAt, budget int) reachOutcome {
-	t.Helper()
-	net := cluster.NewSimNet(seed, cluster.SimConfig{MinLatency: 1, MaxLatency: 2 + cluster.Tick(seed%4)})
-	cfg := cluster.Config{Nodes: []cluster.NodeAddr{{ID: 1}, {ID: 2}, {ID: 3}}}
-	ids := []cluster.NodeID{1, 2, 3}
-	hosts := openReachHosts(t, net, cfg, ids, seed, layers.signal, p)
-	var rh *RouterHost
-	defer func() {
-		if rh != nil {
-			_ = rh.Close()
-		}
-		for _, id := range ids {
-			if h := hosts[id]; h != nil {
-				_ = h.Close()
+	var deliver cluster.Handler
+	c.host, err = NewRouterHost(router, func(h cluster.Handler) cluster.Transport {
+		deliver = h
+		return r.endpoint(c.id)(func(from cluster.NodeID, data []byte) {
+			if c.late != nil {
+				env, _ := cluster.DecodeMessage(data)
+				if resp, derr := DecodeClientResponse(env); derr == nil {
+					c.onWay = append(c.onWay, lateFrame{r.now + c.late(from, resp), from, data})
+				}
+				return
 			}
-		}
-		net.Close()
-	}()
-
-	lead := driveHostsUntilLeader(t, net, hosts, ids, 600)
-	leadTerm := hosts[lead].node.core.Term()
-
-	// Drop the client edges this scope names. DropsByEdge, not Partition, so the
-	// drops land in DroppedByEdge and prove a client edge fired, distinct from any
-	// peer partition.
-	muted := mute.clientEdges(lead, ids)
-	for _, id := range muted {
-		net.DropsByEdge(id, routerID)
-		if mute.bothWays() {
-			net.DropsByEdge(routerID, id)
-		}
+			deliver(from, data)
+		})
+	})
+	if err == nil {
+		err = c.host.Tick(1 + r.now/c.clock.every)
 	}
-
-	view := cfg.Nodes
-	if leaderAt != naturalOrder {
-		view = leaderAtIndex(cfg.Nodes, lead, leaderAt)
-	}
-	sm := cluster.ShardMap{Groups: []cluster.Config{{Nodes: view}}}
-	rh = newReachRouterHost(t, net, sm, seed, layers.rotate, p)
-
-	advance := func() {
-		tickHosts(t, hosts, ids)
-		net.Tick()
-		if err := rh.Tick(net.Clock().Now()); err != nil {
-			t.Fatalf("seed %d: router host tick: %v", seed, err)
-		}
-	}
-
-	const writeID uint64 = 7
-	// The first attempt of every operation aims at index 0 of the write's own
-	// shard group, so the member that sits there is read off the map the same way
-	// the router reads it rather than assumed to be the first node.
-	out := reachOutcome{leader: lead, firstTarget: sm.Groups[sm.ShardFor(writeID)].Nodes[0].ID}
-	vec := vecFor(writeID)
-	opID, err := rh.Upsert(writeID, vec)
 	if err != nil {
-		t.Fatalf("seed %d: upsert: %v", seed, err)
+		r.t.Fatalf("seed %d: client %d: %v", r.seed, c.id, err)
 	}
+	r.clients = append(r.clients, c)
+	return c
+}
 
-	leaderNow := true // the tracked leader starts in office
-	for i := 0; i < budget && !out.served; i++ {
-		advance()
-		isLead := hosts[lead].Role() == raft.RoleLeader
-		if !out.ceded && !isLead {
-			out.ceded = true
-			out.cedeRound = i
-			// The step-down keeps the term: the moment the leader is no longer a
-			// leader, no higher-term leader exists yet (the election it releases has
-			// not run), so its term still reads leadTerm on a clean cede.
-			out.sameTermCede = hosts[lead].node.core.Term() == leadTerm
+// pass lets some milliseconds pass. In each, the messages that are due arrive,
+// then the clocks that are due tick, and then each caller has its turn.
+func (r *room) pass(millis int) {
+	r.t.Helper()
+	fail := func(who cluster.NodeID, err error) {
+		if err != nil {
+			r.t.Fatalf("seed %d, at %d ms: process %d: %v", r.seed, r.now, who, err)
 		}
-		if isLead && !leaderNow {
-			out.reWins++ // the mute leader took office again: aggregate-signal churn
-		}
-		leaderNow = isLead
-		if out.newLeader == cluster.None {
-			for _, id := range ids {
-				if id != lead && hosts[id].Role() == raft.RoleLeader {
-					out.newLeader = id
+	}
+	for range millis {
+		r.now++
+		r.net.Tick()
+		for _, g := range r.groups {
+			for _, id := range g.IDs() {
+				if !r.stopped[id] && r.clocks[id].ticks(r.now) {
+					fail(id, r.hosts[id].Tick())
 				}
 			}
 		}
-		if res, ok := rh.Result(opID); ok {
-			if res.Status == StatusOK && !res.Exhausted && res.Index != 0 {
-				out.served = true
-				out.servedRound = i
-				break
+		for _, c := range r.clients {
+			for i := 0; i < len(c.onWay); {
+				if f := c.onWay[i]; f.at <= r.now {
+					c.onWay = slices.Delete(c.onWay, i, i+1)
+					c.host.deliver(f.from, f.data)
+				} else {
+					i++
+				}
 			}
-			// Exhausted (or any non-terminal answer): re-issue a fresh operation,
-			// exactly as the RouterHost contract expects of a caller past a budget.
-			opID, err = rh.Upsert(writeID, vec)
-			if err != nil {
-				t.Fatalf("seed %d: re-issue upsert: %v", seed, err)
+			if c.clock.ticks(r.now) {
+				fail(c.id, c.host.Tick(1+r.now/c.clock.every))
+			}
+			for _, j := range c.callers {
+				if j.op != 0 {
+					res, ended := c.host.Result(j.op)
+					if !ended {
+						continue
+					}
+					j.op = 0
+					if res.Status == StatusOK && !res.Exhausted {
+						j.last, j.next, j.times = r.now, r.now+j.pause, j.times+1
+						if j.first == 0 {
+							j.first = r.now
+						}
+					}
+				}
+				if !j.off && r.now >= j.next {
+					var err error
+					j.op, err = j.begin()
+					fail(c.id, err)
+				}
 			}
 		}
 	}
-	out.droppedByEdge = net.Stats().DroppedByEdge
-
-	// Safety: heal the edge and drive to convergence, so every replica holds the
-	// same committed state and the write is durable, whatever the cede decision.
-	for _, id := range muted {
-		net.RestoreEdge(id, routerID)
-		if mute.bothWays() {
-			net.RestoreEdge(routerID, id)
-		}
-	}
-	converged := false
-	for range 1000 {
-		advance()
-		if hostsConverged(hosts, ids) {
-			converged = true
-			break
-		}
-	}
-	if !converged {
-		t.Fatalf("seed %d: cluster did not reconverge after healing the edge", seed)
-	}
-	for _, id := range ids {
-		if herr := hosts[id].Err(); herr != nil {
-			t.Fatalf("seed %d: host %d poisoned: %v", seed, id, herr)
-		}
-	}
-	if herr := rh.Err(); herr != nil {
-		t.Fatalf("seed %d: router host poisoned: %v", seed, herr)
-	}
-	return out
 }
 
-// measureHealthyCedes runs a healthy, actively served cluster where every client
-// op's first attempt lands on group[0], a follower, which frames a redirect and
-// turns its reach bit on: the first-contact burst the hysteresis must absorb. It
-// returns whether the tracked leader ever ceded (or left its term), which a
-// healthy leader must never do.
-func measureHealthyCedes(t *testing.T, seed uint64, p reachParams, layers reachLayers) bool {
-	t.Helper()
-	net := cluster.NewSimNet(seed, cluster.SimConfig{MinLatency: 1, MaxLatency: 2 + cluster.Tick(seed%4)})
-	cfg := cluster.Config{Nodes: []cluster.NodeAddr{{ID: 1}, {ID: 2}, {ID: 3}}}
-	ids := []cluster.NodeID{1, 2, 3}
-	hosts := openReachHosts(t, net, cfg, ids, seed, layers.signal, p)
-	var rh *RouterHost
-	defer func() {
-		if rh != nil {
-			_ = rh.Close()
+// until lets the time pass until something is so, and returns how many
+// milliseconds it took. The test fails when it is not so within that many.
+func (r *room) until(millis int, what string, so func() bool) int {
+	r.t.Helper()
+	for took := 0; ; took++ {
+		if so() {
+			return took
 		}
-		for _, id := range ids {
-			if h := hosts[id]; h != nil {
-				_ = h.Close()
+		if took == millis {
+			r.t.Fatalf("seed %d: in %d ms it is not so that %s", r.seed, millis, what)
+		}
+		r.pass(1)
+	}
+}
+
+// leader is the node that leads a shard, at the highest term if there are two,
+// or none.
+func (r *room) leader(shard int) cluster.NodeID {
+	lead, term := cluster.None, uint64(0)
+	for _, id := range r.groups[shard].IDs() {
+		if st := r.hosts[id].Consensus(); !r.stopped[id] && st.Role == raft.RoleLeader && st.Term > term {
+			lead, term = id, st.Term
+		}
+	}
+	return lead
+}
+
+// leads reports whether the leader that the room was opened with still leads.
+func (r *room) leads() bool { return r.hosts[r.lead].Role() == raft.RoleLeader }
+
+// cutOff drops what a node sends to its peers, what they send to it, or both.
+func (r *room) cutOff(id cluster.NodeID, out, in bool) {
+	for _, peer := range r.nodes {
+		if peer != id && out {
+			r.net.DropsByEdge(id, peer)
+		}
+		if peer != id && in {
+			r.net.DropsByEdge(peer, id)
+		}
+	}
+}
+
+// stop stops a node, and nothing that it sent arrives any more.
+func (r *room) stop(id cluster.NodeID) {
+	r.stopped[id] = true
+	r.cutOff(id, true, true)
+	for _, c := range r.clients {
+		r.net.DropsByEdge(id, c.id)
+		r.net.DropsByEdge(c.id, id)
+	}
+}
+
+// heal has every link of the first group work, and every node of it run.
+func (r *room) heal() {
+	for _, a := range r.nodes {
+		r.stopped[a] = false
+		for _, b := range r.nodes {
+			r.net.RestoreEdge(a, b)
+		}
+		for _, c := range r.clients {
+			r.net.RestoreEdge(a, c.id)
+			r.net.RestoreEdge(c.id, a)
+		}
+	}
+}
+
+// close ends a room. Before, it mends what is broken and no client writes any
+// more, and the replicas have to agree.
+func (r *room) close() {
+	r.t.Helper()
+	r.heal()
+	for _, c := range r.clients {
+		for _, j := range c.callers {
+			j.off = true
+		}
+	}
+	r.until(10_000, "the replicas agree", func() bool { return r.leader(0) != cluster.None && hostsConverged(r.hosts, r.nodes) })
+	for id, h := range r.hosts {
+		if err := h.Err(); err != nil {
+			r.t.Fatalf("seed %d: node %d: %v", r.seed, id, err)
+		}
+		_ = h.Close()
+	}
+	r.net.Close()
+	_ = os.RemoveAll(r.dir) // and not at the end of the test, which has many
+}
+
+// reachSeeds is how many seeds a test of this signal runs: whole, or short with
+// -short, or as many as NAYLAMP_REACH_SEEDS says.
+func reachSeeds(t *testing.T, whole, short uint64) uint64 {
+	t.Helper()
+	env := os.Getenv("NAYLAMP_REACH_SEEDS")
+	switch {
+	case env != "":
+		v, err := strconv.ParseUint(env, 10, 32)
+		if err != nil || v < 1 {
+			t.Fatalf("NAYLAMP_REACH_SEEDS=%q invalid", env)
+		}
+		return v
+	case testing.Short():
+		return short
+	}
+	return whole
+}
+
+// spread is some times in milliseconds, for a line that says how they are.
+type spread []int
+
+func (s spread) String() string {
+	if len(s) == 0 {
+		return "none"
+	}
+	slices.Sort(s)
+	return fmt.Sprintf("%d ms in half of them, %d in nine of ten and %d at most", s[len(s)/2], s[9*len(s)/10], s[len(s)-1])
+}
+
+// TestServiceHealthDST_MuteLeaderAtEveryMoment has a leader whose answers do
+// not reach the client. It has to step down at its own term because of that,
+// and soon, and one of the others has to serve the client.
+func TestServiceHealthDST_MuteLeaderAtEveryMoment(t *testing.T) {
+	const leavesIn, servedIn = 900, 1200 // milliseconds
+	var left, served spread
+	for seed := uint64(1); seed <= reachSeeds(t, 10, 1); seed++ {
+		for begins := range timeoutMillis {
+			r := openRoom(t, seed, plan{more: begins})
+			c := r.client()
+			r.net.DropsByEdge(r.lead, c.id)
+			w, began, term := c.writes(1, 0), int(r.now), r.hosts[r.lead].Consensus().Term //nolint:gosec // a time of the test
+			left = append(left, r.until(leavesIn, "the mute leader steps down", func() bool { return !r.leads() }))
+			if st := r.hosts[r.lead].Consensus(); st.Lost != raft.LostClient || st.Term != term {
+				t.Fatalf("seed %d, a client that begins at %d ms: the leader of term %d leaves for %v at term %d, want for client and at its own", seed, begins, term, st.Lost, st.Term)
+			}
+			r.until(servedIn, "the client is served", func() bool { return w.first != 0 })
+			served = append(served, int(w.first)-began) //nolint:gosec // a time of the test
+			r.close()
+		}
+	}
+	t.Logf("%d clients: the leader left in %v; the client was served in %v", len(left), left, served)
+}
+
+// TestServiceHealthDST_WhenAMuteLeaderLeaves has the four faults between a
+// client and the nodes, with both halves of the signal on, as in a deployment,
+// and then with one of them or none. A leader has to leave only when a peer can
+// serve the client in its place: it is the only node that the client does not
+// hear. A message takes from one to fifty milliseconds.
+func TestServiceHealthDST_WhenAMuteLeaderLeaves(t *testing.T) {
+	const leavesIn, staysFor = 1500, 10_000 // milliseconds
+	for _, tc := range []struct {
+		name     string
+		all      bool // the fault is between the client and every node, and not only the leader
+		bothWays bool // the nodes do not hear the client either
+		plan     plan
+		leaves   bool
+	}{
+		{"the client does not hear the leader", false, false, plan{}, true},
+		{"the client and the leader do not hear each other", false, true, plan{}, true},
+		{"the client hears no node", true, false, plan{}, false},
+		{"the client and the nodes do not hear each other", true, true, plan{}, false},
+		{"the client has the signal off", false, false, plan{noClient: true}, false},
+		{"the nodes have it off", false, false, plan{noNodes: true}, false},
+		{"nobody has it on", false, false, plan{noNodes: true, noClient: true}, false},
+	} {
+		var left, served spread
+		for seed := uint64(1); seed <= reachSeeds(t, 30, 3); seed++ {
+			p := tc.plan
+			p.delay, p.more = 50, int(seed%timeoutMillis)
+			r := openRoom(t, seed, p)
+			c := r.client()
+			for _, id := range r.nodes {
+				if id == r.lead || tc.all {
+					r.net.DropsByEdge(id, c.id)
+					if tc.bothWays {
+						r.net.DropsByEdge(c.id, id)
+					}
+				}
+			}
+			w := c.writes(1, 0)
+			if tc.leaves {
+				left = append(left, r.until(leavesIn, tc.name+", and the leader steps down", func() bool { return !r.leads() }))
+				served = append(served, left[len(left)-1]+r.until(leavesIn, tc.name+", and it is served", func() bool { return w.first != 0 }))
+			} else if r.pass(staysFor); !r.leads() || w.first != 0 {
+				t.Fatalf("%s, seed %d: the leader stays: %t, and the client is served: %t; want only the first", tc.name, seed, r.leads(), w.first != 0)
+			}
+			r.close()
+		}
+		if tc.leaves {
+			t.Logf("%s: the leader left in %v; the client was served in %v", tc.name, left, served)
+		} else {
+			t.Logf("%s: the leader stayed for %d ms", tc.name, staysFor)
+		}
+	}
+}
+
+// TestServiceHealthDST_ManyClients has many clients, which begin at moments of
+// their own. When none hears the leader it has to leave as soon as it does with
+// one. When some other client does hear it, and asks it three times a second,
+// it has to stay for that one, also when the clocks do not go at one pace. It
+// stays too when the ones that do not hear it hear no other node either,
+// because none could serve them.
+func TestServiceHealthDST_ManyClients(t *testing.T) {
+	const (
+		many     = 100
+		within   = 1500 // milliseconds in which they begin
+		leavesIn = 900  // after the first of them began
+		servedIn = 2000 // each of them, after it began
+		staysFor = 6000
+	)
+	for _, tc := range []struct {
+		name   string
+		muted  int          // clients that do not hear the leader
+		more   int          // clients that do
+		pause  cluster.Tick // of the ones that do
+		late   cluster.Tick // how long their writes take
+		deaf   bool         // the first ones hear no other node either
+		leaves bool
+	}{
+		{"nobody hears the leader", many, 0, 0, 0, false, true},
+		{"one client hears it, and asks it three times a second", many, 1, 330, 0, false, false},
+		{"one client hears it, and its writes take long", many, 1, 10, 1500, false, false},
+		{"one client does not", 1, many, 100, 0, false, false},
+		{"they hear no node", many, 0, 0, 0, true, false},
+	} {
+		var left, served spread
+		for seed := uint64(1); seed <= min(reachSeeds(t, 5, 1), 150); seed++ { // a hundred clients take long
+			r := openRoom(t, seed, plan{more: int(seed*37) % timeoutMillis, paces: !tc.leaves && seed%2 == 0})
+			for range tc.more {
+				c := r.client()
+				c.late = func(_ cluster.NodeID, resp ClientResponse) cluster.Tick {
+					if resp.Status == StatusOK {
+						return tc.late
+					}
+					return 0
+				}
+				c.writes(1, tc.pause)
+			}
+			r.pass(600)
+			begins := make([]int, staysFor) // how many begin in each millisecond
+			begins[0] = 1
+			for range tc.muted - 1 {
+				begins[r.rng.IntN(within)]++
+			}
+			type one struct {
+				began cluster.Tick
+				w     *caller
+			}
+			var muted []one
+			gone := -1
+			for ms, n := range begins {
+				for range n {
+					c := r.client()
+					for _, id := range r.nodes {
+						if id == r.lead || tc.deaf {
+							r.net.DropsByEdge(id, c.id)
+						}
+					}
+					muted = append(muted, one{r.now, c.writes(1, 100_000)})
+				}
+				r.pass(1)
+				if gone < 0 && !r.leads() {
+					gone = ms
+				}
+			}
+			if tc.leaves != (gone >= 0) || gone > leavesIn {
+				t.Fatalf("%s, seed %d: the leader leaves after %d ms, where less than zero is never; want that it leaves: %t, and in %d at most", tc.name, seed, gone, tc.leaves, leavesIn)
+			}
+			left = append(left, gone)
+			for _, m := range muted {
+				took := int(m.w.first) - int(m.began) //nolint:gosec // times of the test
+				if tc.leaves != (m.w.first != 0) || took > servedIn {
+					t.Fatalf("%s, seed %d: one that began at %d is served at %d, where 0 is never; want that it is served: %t, and in %d ms at most", tc.name, seed, m.began, m.w.first, tc.leaves, servedIn)
+				}
+				served = append(served, took)
+			}
+			r.close()
+		}
+		if tc.leaves {
+			t.Logf("%s: with %d of them the leader left in %v; they were served in %v", tc.name, many, left, served)
+		} else {
+			t.Logf("%s: the leader stayed for %d ms", tc.name, staysFor)
+		}
+	}
+}
+
+// breaks draws what a client and the nodes of its group hear of each other: the
+// answers of a node do not arrive, or the requests to it, or it is cut off from
+// its peers, or it is stopped. A majority always hears itself. It returns what
+// is broken, and whether some node of the majority hears a client that hears
+// it.
+func (r *room) breaks(rng *rand.Rand) (what string, can bool) {
+	var said []string
+	whole := map[cluster.NodeID]bool{}
+	left := len(r.nodes)
+	for _, id := range r.nodes {
+		luck := rng.IntN(12)
+		whole[id] = luck > 2 || 2*(left-1) <= len(r.nodes)
+		if whole[id] {
+			continue
+		}
+		left--
+		if luck == 0 {
+			r.stop(id)
+			said = append(said, fmt.Sprintf("node %d is stopped", id))
+			continue
+		}
+		out, in := luck == 1 || rng.IntN(2) == 0, luck == 1
+		in = in || !out
+		r.cutOff(id, out, in)
+		said = append(said, fmt.Sprintf("node %d is heard by its peers: %t, and hears them: %t", id, !out, !in))
+	}
+	for _, c := range r.clients {
+		for _, id := range r.nodes {
+			luck := rng.IntN(20)
+			if id == r.leader(0) {
+				luck = rng.IntN(10) // it is the one that is muted most
+			}
+			switch {
+			case luck < 6:
+				r.net.DropsByEdge(id, c.id)
+				said = append(said, fmt.Sprintf("client %d does not hear node %d", c.id, id))
+			case luck < 8:
+				r.net.DropsByEdge(c.id, id)
+				said = append(said, fmt.Sprintf("node %d does not hear client %d", id, c.id))
+			default:
+				can = can || whole[id]
 			}
 		}
-		net.Close()
-	}()
-
-	lead := driveHostsUntilLeader(t, net, hosts, ids, 600)
-	// Put the leader at index 1 so group[0] is a follower and every first attempt
-	// is a healthy first contact that redirects.
-	group := leaderAtIndex(cfg.Nodes, lead, 1)
-	sm := cluster.ShardMap{Groups: []cluster.Config{{Nodes: group}}}
-	rh = newReachRouterHost(t, net, sm, seed, layers.rotate, p)
-	leadTerm := hosts[lead].node.core.Term()
-
-	advance := func() {
-		tickHosts(t, hosts, ids)
-		net.Tick()
-		if err := rh.Tick(net.Clock().Now()); err != nil {
-			t.Fatalf("seed %d: router host tick: %v", seed, err)
-		}
 	}
+	return strings.Join(said, ", "), can
+}
 
-	const et = 10
-	windows := 12
-	if testing.Short() {
-		windows = 6
-	}
-	for round := range windows * et {
-		// A fresh search every round is the first-contact burst: its leg's first
-		// attempt lands on group[0], a follower, which frames a NotLeader and turns
-		// its bit on, while the leader serving the read keeps its own bit on. A read
-		// appends no log entry, so this stresses the signal without an fsync a round.
-		id := uint64(1) + uint64(round%clusterIDRange)
-		if _, err := rh.Search(vecFor(id), 1); err != nil {
-			t.Fatalf("seed %d: search: %v", seed, err)
+// TestServiceHealthDST_ServedWhileANodeCan breaks at random what a client and
+// the nodes of its group hear of each other, in groups of two, three and five.
+// While a node of the majority hears the client and the client hears that node,
+// the lead has to come to one like it, and the client is served.
+func TestServiceHealthDST_ServedWhileANodeCan(t *testing.T) {
+	const servedIn = 30_000 // milliseconds
+	var served spread
+	for seed := uint64(1); seed <= 10*reachSeeds(t, 60, 10); seed++ {
+		r := openRoom(t, seed, plan{size: []int{2, 3, 5}[seed%3], more: int(seed*37) % timeoutMillis})
+		c := r.client()
+		w := c.writes(1, cluster.Tick(20+r.rng.Uint64N(300)))
+		if seed%9 > 2 { // one client of three has not been served before
+			r.until(1000, "a healthy group serves", func() bool { return w.first != 0 })
 		}
-		advance()
-		if hosts[lead].Role() != raft.RoleLeader || hosts[lead].node.core.Term() != leadTerm {
+		broken, can := r.breaks(testRNG(seed + 1000))
+		if can {
+			from := r.now + 2 // what was on its way arrives in two milliseconds
+			served = append(served, r.until(servedIn, "the client is served, and "+broken, func() bool { return w.last > from }))
+		}
+		r.close()
+	}
+	t.Logf("%d clients: served in %v", len(served), served)
+}
+
+// TestServiceHealthDST_ServedAsFaultsChange is the same with one client or
+// several, which write or search, and faults that change several times, with
+// the clocks at a pace of their own in one room of two. In the end somebody has
+// to be served.
+func TestServiceHealthDST_ServedAsFaultsChange(t *testing.T) {
+	const servedIn = 30_000 // milliseconds
+	var served spread
+	for seed := uint64(1); seed <= 4*reachSeeds(t, 25, 4); seed++ {
+		r := openRoom(t, seed, plan{size: []int{2, 3, 5}[seed%3], paces: seed%2 == 0})
+		rng := testRNG(seed + 31_000)
+		for k := range 1 + rng.IntN(4) {
+			c := r.client()
+			c.writes(uint64(k+1), []cluster.Tick{20, 100, 300, 1500}[rng.IntN(4)])
+			if rng.IntN(2) == 0 {
+				c.searches([]cluster.Tick{50, 200, 900}[rng.IntN(3)])
+			}
+		}
+		for range rng.IntN(7) {
+			r.breaks(rng)
+			r.pass(rng.IntN(5000))
+			r.heal()
+			if rng.IntN(2) == 0 {
+				r.pass(rng.IntN(3000))
+			}
+		}
+		broken, can := r.breaks(rng)
+		for ; !can; broken, can = r.breaks(rng) {
+			r.heal()
+		}
+		from := r.now + 2
+		served = append(served, r.until(servedIn, "a client is served, and "+broken, func() bool {
+			return slices.ContainsFunc(r.clients, func(c *client) bool {
+				return slices.ContainsFunc(c.callers, func(j *caller) bool { return j.last > from })
+			})
+		}))
+		r.close()
+	}
+	t.Logf("%d rooms: the first client was served in %v", len(served), served)
+}
+
+// wroteTo reports whether a client has sent something to a node after that
+// request, and after the questions of that tick.
+func (c *client) wroteTo(id cluster.NodeID, last uint64, asked cluster.Tick) bool {
+	r := c.host.router
+	for reqID, ref := range r.pending {
+		if ref.target == id && reqID > last {
 			return true
 		}
 	}
-	return false
+	return r.health.groups[0].asked > asked
 }
 
-// TestClusterDST_HealthyLeaderNeverCedesByReach is the dedicated negative control:
-// a healthy leader serving clients, under a churn of first-contact bursts to a
-// follower at group[0], never cedes. A healthy leader must never be unseated by
-// this signal.
-func TestClusterDST_HealthyLeaderNeverCedesByReach(t *testing.T) {
-	p := defaultReachParams()
-	seeds := uint64(2)
-	if testing.Short() {
-		seeds = 1
-	}
-	for seed := uint64(1); seed <= seeds; seed++ {
-		if measureHealthyCedes(t, seed, p, featureOn()) {
-			t.Fatalf("seed %d: a healthy, actively served leader ceded by reach", seed)
-		}
-	}
-}
-
-// TestClusterDST_MuteLeaderCedesAndRecovers cuts one node off from the client in
-// both directions and leaves every peer's client edge intact, so the client is
-// still reachable by a node other than the leader. The leader cedes at its own
-// term, a peer takes over, and the client's write is served by the new leader
-// without the edge being healed, with the client-edge drops counted apart from any
-// peer partition. This is the arm the hint suppression was built for. It is not a
-// client that no node can reach; that case is measured separately below.
-func TestClusterDST_MuteLeaderCedesAndRecovers(t *testing.T) {
-	p := defaultReachParams()
-	seeds := uint64(2)
-	if testing.Short() {
-		seeds = 1
-	}
-	for seed := uint64(1); seed <= seeds; seed++ {
-		out := runReachRecovery(t, seed, p, muteLeaderBothWays, featureOn(), reachRecoverBudget)
-		if !out.ceded {
-			t.Fatalf("seed %d: the mute leader never ceded", seed)
-		}
-		if !out.sameTermCede {
-			t.Fatalf("seed %d: the leader ceded but did not keep its term", seed)
-		}
-		if out.newLeader == cluster.None {
-			t.Fatalf("seed %d: no peer took leadership after the cede", seed)
-		}
-		if !out.served {
-			t.Fatalf("seed %d: the client was never served by the new leader", seed)
-		}
-		if out.droppedByEdge == 0 {
-			t.Fatalf("seed %d: the client edge never dropped a frame; the mute was a no-op", seed)
-		}
-	}
-}
-
-// TestClusterDST_MuteLeaderAnswersOnlyIsMeasured runs the arm where only the
-// leader's answers are dropped and its inbound path stays open. It logs whether
-// the leader cedes, and asserts only safety: any cede keeps the term, the edge
-// really dropped, and the cluster reconverges.
-func TestClusterDST_MuteLeaderAnswersOnlyIsMeasured(t *testing.T) {
-	p := defaultReachParams()
-	seeds := uint64(2)
-	if testing.Short() {
-		seeds = 1
-	}
-	for seed := uint64(1); seed <= seeds; seed++ {
-		out := runReachRecovery(t, seed, p, muteLeaderAnswers, featureOn(), reachRecoverBudget)
-		t.Logf("seed %d answers-only: ceded=%v sameTerm=%v served=%v newLeader=%d cedeRound=%d servedRound=%d reWins=%d droppedByEdge=%d",
-			seed, out.ceded, out.sameTermCede, out.served, out.newLeader, out.cedeRound, out.servedRound, out.reWins, out.droppedByEdge)
-		if out.ceded && !out.sameTermCede {
-			t.Fatalf("seed %d: an answers-only cede inflated the term", seed)
-		}
-		if out.droppedByEdge == 0 {
-			t.Fatalf("seed %d: the answers-only mute never dropped a frame", seed)
-		}
-	}
-}
-
-// TestClusterDST_ServiceHealthSeeded sweeps the recovery from one node cut off
-// across many seeds, with the signal on and off. With it on, every seed cedes
-// at its own term and the client is served without a heal. With it off, the
-// leader holds and the mute is never recovered, which shows that the option
-// controls the whole behavior. NAYLAMP_REACH_SEEDS overrides the number of
-// seeds. Every seed logs the rounds of its cede and of its serve. The run with
-// the signal on has the larger budget, to leave room for the slow seeds.
-func TestClusterDST_ServiceHealthSeeded(t *testing.T) {
-	seeds := 4
-	if testing.Short() {
-		seeds = 2
-	}
-	if env := os.Getenv("NAYLAMP_REACH_SEEDS"); env != "" {
-		v, err := strconv.Atoi(env)
-		if err != nil || v < 1 {
-			t.Fatalf("NAYLAMP_REACH_SEEDS=%q invalid", env)
-		}
-		seeds = v
-	}
-	p := defaultReachParams()
-	cededOn, servedOn := 0, 0
-	worstCede, worstServe, worstReWins := 0, 0, 0
-	worstCedeSeed, worstServeSeed, worstReWinsSeed := uint64(0), uint64(0), uint64(0)
-	for s := 1; s <= seeds; s++ {
-		seed := uint64(s)
-		on := runReachRecovery(t, seed, p, muteLeaderBothWays, featureOn(), reachRecoverBudget)
-		if !on.ceded || !on.sameTermCede {
-			t.Fatalf("seed %d: signal on but the mute leader did not cede at term", seed)
-		}
-		if !on.served {
-			t.Fatalf("seed %d: signal on but the client was never served", seed)
-		}
-		if on.droppedByEdge == 0 {
-			t.Fatalf("seed %d: signal on but the client edge never dropped", seed)
-		}
-		cededOn++
-		servedOn++
-		if on.cedeRound > worstCede {
-			worstCede, worstCedeSeed = on.cedeRound, seed
-		}
-		if on.servedRound > worstServe {
-			worstServe, worstServeSeed = on.servedRound, seed
-		}
-		if on.reWins > worstReWins {
-			worstReWins, worstReWinsSeed = on.reWins, seed
-		}
-
-		off := runReachRecovery(t, seed, p, muteLeaderBothWays, featureOff(), reachHoldBudget)
-		if off.ceded {
-			t.Fatalf("seed %d: signal off but the leader ceded anyway", seed)
-		}
-		if off.served {
-			t.Fatalf("seed %d: signal off but the mute was recovered; the option did not gate the behavior", seed)
-		}
-		// One line per seed, so a tail figure quoted anywhere can be traced back to
-		// the seed that produced it and replayed.
-		t.Logf("seed %d on: cedeRound=%d servedRound=%d reWins=%d droppedByEdge=%d newLeader=%d | off: ceded=%v served=%v heldRounds=%d",
-			seed, on.cedeRound, on.servedRound, on.reWins, on.droppedByEdge, on.newLeader,
-			off.ceded, off.served, reachHoldBudget)
-	}
-	t.Logf("service-health seeded: seeds=%d cededOn=%d servedOn=%d onBudget=%d offBudget=%d (signal off: never ceded, never recovered)",
-		seeds, cededOn, servedOn, reachRecoverBudget, reachHoldBudget)
-	t.Logf("service-health tail: worstCedeRound=%d (seed %d) worstServedRound=%d (seed %d) worstReWins=%d (seed %d)",
-		worstCede, worstCedeSeed, worstServe, worstServeSeed, worstReWins, worstReWinsSeed)
-}
-
-// TestClusterDST_NoNodeAnswersClientIsMeasured drops the answers of every node
-// to the client while the client keeps sending, so no node can complete a
-// request and a step-down gains nothing.
+// TestServiceHealthDST_HealthyLeaderStays has a leader with nothing wrong. Its
+// clients hear no node for a while, or end, or are idle, or their answers take
+// long, and the clocks go at a pace of their own. The leader has to stay
+// through all of it, and a client that hears the nodes again is served soon: a
+// write that was lost just before that waits for twice RetransmitTicks, because
+// by then the leader answers who leads.
 //
-// The leader steps down here in nearly every seed, so the signal does not tell
-// this case from the one where a peer could take over. The bit is set when a
-// node frames an answer, not when one arrives. A follower that receives the
-// request frames a redirect it cannot deliver and sets its bit. The bit of the
-// leader goes dark because the router of the client stopped aiming at it. So
-// what the signal detects is that some node received a request of the client in
-// the window and the leader did not. In the test below the requests are dropped
-// too, no bit is set, and the leader holds.
-//
-// The cede is counted and logged, not asserted. Safety is asserted.
-func TestClusterDST_NoNodeAnswersClientIsMeasured(t *testing.T) {
-	p := defaultReachParams()
-	seeds := uint64(30)
-	if testing.Short() {
-		seeds = 3
-	}
-	if env := os.Getenv("NAYLAMP_REACH_SEEDS"); env != "" {
-		v, err := strconv.Atoi(env)
-		if err != nil || v < 1 {
-			t.Fatalf("NAYLAMP_REACH_SEEDS=%q invalid", env)
-		}
-		seeds = uint64(v) //nolint:gosec // v is checked positive above
-	}
-	cedes, serves, totalReWins := 0, 0, 0
-	worstReWins := 0
-	for seed := uint64(1); seed <= seeds; seed++ {
-		out := runReachRecovery(t, seed, p, muteEveryNodeAnswersOnly, featureOn(), reachRecoverBudget)
-		if out.ceded {
-			cedes++
-		}
-		if out.served {
-			serves++
-		}
-		totalReWins += out.reWins
-		if out.reWins > worstReWins {
-			worstReWins = out.reWins
-		}
-		// Safety is asserted; the cede decision is measured, never forced green.
-		if out.ceded && !out.sameTermCede {
-			t.Fatalf("seed %d: a cede in this regime inflated the term", seed)
-		}
-		if out.served {
-			t.Fatalf("seed %d: the client was served while every node's answers were dropped", seed)
-		}
-		if out.droppedByEdge == 0 {
-			t.Fatalf("seed %d: no client edge dropped a frame; the mute was a no-op", seed)
-		}
-		t.Logf("seed %d no-node-answers: ceded=%v sameTerm=%v served=%v cedeRound=%d reWins=%d droppedByEdge=%d budget=%d",
-			seed, out.ceded, out.sameTermCede, out.served, out.cedeRound, out.reWins, out.droppedByEdge, reachRecoverBudget)
-	}
-	t.Logf("no-node-answers: seeds=%d cedes=%d serves=%d totalReWins=%d worstReWins=%d budget=%d",
-		seeds, cedes, serves, totalReWins, worstReWins, reachRecoverBudget)
-}
-
-// TestClusterDST_NoNodeReachesClientIsMeasured cuts the client off from
-// every node in both directions, so nothing it sends arrives either. The
-// leader must hold. To cede it needs to see that some peer framed an
-// answer to the client in the window, and here no node receives a request,
-// so no bit is set anywhere.
-//
-// Together with the test above, it shows that the signal depends on a request
-// that arrives and not on an answer that reaches the client. It runs on the
-// budget of the recoverable case, so "did not cede" covers a window in which
-// that case cedes and recovers many times.
-func TestClusterDST_NoNodeReachesClientIsMeasured(t *testing.T) {
-	p := defaultReachParams()
-	seeds := uint64(30)
-	if testing.Short() {
-		seeds = 3
-	}
-	if env := os.Getenv("NAYLAMP_REACH_SEEDS"); env != "" {
-		v, err := strconv.Atoi(env)
-		if err != nil || v < 1 {
-			t.Fatalf("NAYLAMP_REACH_SEEDS=%q invalid", env)
-		}
-		seeds = uint64(v) //nolint:gosec // v is checked positive above
-	}
-	cedes, serves := 0, 0
-	for seed := uint64(1); seed <= seeds; seed++ {
-		out := runReachRecovery(t, seed, p, muteEveryNodeBothWays, featureOn(), reachRecoverBudget)
-		if out.ceded {
-			cedes++
-		}
-		if out.served {
-			serves++
-		}
-		if out.ceded {
-			t.Fatalf("seed %d: the leader ceded although no node could reach the client, so the term was spent on a successor that cannot serve it either", seed)
-		}
-		if out.served {
-			t.Fatalf("seed %d: the client was served while every node's client edge was dropped", seed)
-		}
-		if out.droppedByEdge == 0 {
-			t.Fatalf("seed %d: no client edge dropped a frame; the mute was a no-op", seed)
-		}
-		t.Logf("seed %d no-node-reaches: ceded=%v served=%v reWins=%d droppedByEdge=%d heldRounds=%d",
-			seed, out.ceded, out.served, out.reWins, out.droppedByEdge, reachRecoverBudget)
-	}
-	t.Logf("no-node-reaches: seeds=%d cedes=%d serves=%d budget=%d", seeds, cedes, serves, reachRecoverBudget)
-}
-
-// reachMeasurementSeeds gates the three tests that measure: the targeting grid
-// and its two controls. They run only when NAYLAMP_REACH_SEEDS gives a number
-// of seeds. They use their whole budget on every seed, and under the race
-// detector that would take this package past the ten minutes `go test` allows.
-// The driver they share is covered by the tests above.
-func reachMeasurementSeeds(t *testing.T) uint64 {
-	t.Helper()
-	env := os.Getenv("NAYLAMP_REACH_SEEDS")
-	if env == "" {
-		t.Skip("set NAYLAMP_REACH_SEEDS to a seed count to run this measurement")
-	}
-	v, err := strconv.Atoi(env)
-	if err != nil || v < 1 {
-		t.Fatalf("NAYLAMP_REACH_SEEDS=%q invalid", env)
-	}
-	return uint64(v) //nolint:gosec // v is checked positive above
-}
-
-// reachGridCell is one cell of the targeting grid: which client answers the fault
-// drops, crossed with how the client aims.
-type reachGridCell struct {
-	name   string
-	mute   muteScope
-	layers reachLayers
-}
-
-// TestClusterDST_ClientTargetingGridIsMeasured crosses the two faults that drop
-// answers with the timeout rotation of the router on and off. The step-down
-// depends on an asymmetry: a peer reports that it framed an answer to the
-// client in the window, and the leader framed none. This grid measures whether
-// the aim of the client is what produces it. Rotation off with the signal on is
-// not a supported deployment, as the comments of the option say. Here it is
-// part of the measurement.
-//
-// The two rows are read apart. When every node is mute, no answer reaches the
-// client, so it has no hint, and without rotation it aims at the same member
-// for the whole run: whether the leader is at group[0] decides who frames
-// answers. When only the leader is mute, the redirect of a peer arrives and
-// aims the client back at the leader, which keeps its bit set.
-//
-// Each seed records whether the leader was at the member the first attempt
-// targets, and each cell counts the cedes both ways. Safety is asserted. The
-// cedes are counted and logged. A cell stops when its client is served, so the
-// cedes can be compared across cells and the rounds cannot.
-func TestClusterDST_ClientTargetingGridIsMeasured(t *testing.T) {
-	seeds := reachMeasurementSeeds(t)
-	p := defaultReachParams()
-	cells := []reachGridCell{
-		{"leader-answers rotation-on", muteLeaderAnswers, featureOn()},
-		{"leader-answers rotation-off", muteLeaderAnswers, reachLayers{signal: true}},
-		{"every-node-answers rotation-on", muteEveryNodeAnswersOnly, featureOn()},
-		{"every-node-answers rotation-off", muteEveryNodeAnswersOnly, reachLayers{signal: true}},
-	}
-	for _, c := range cells {
-		cedes, sameTermCedes, serves := 0, 0, 0
-		leaderAimed, cedesAimed, cedesElsewhere, worstCede, totalReWins := 0, 0, 0, 0, 0
-		for seed := uint64(1); seed <= seeds; seed++ {
-			out := runReachRecovery(t, seed, p, c.mute, c.layers, reachRecoverBudget)
-			aimed := out.leader == out.firstTarget
-			if aimed {
-				leaderAimed++
+// When the link of a client is back, its connections are not back at the same
+// time: TCP sends again what was lost after a wait that doubles each time. So
+// here each one on which something was lost takes up to as long as that was
+// ago.
+func TestServiceHealthDST_HealthyLeaderStays(t *testing.T) {
+	const againIn = 1800 // milliseconds
+	var again spread
+	for seed := uint64(1); seed <= 4*reachSeeds(t, 25, 4); seed++ {
+		r := openRoom(t, seed, plan{size: []int{2, 3, 5}[seed%3], paces: seed%2 == 0})
+		rng := testRNG(seed + 51_000)
+		by := cluster.Tick(rng.Uint64N(451))
+		for k := range 1 + rng.IntN(4) {
+			c := r.client()
+			c.late = func(_ cluster.NodeID, resp ClientResponse) cluster.Tick {
+				if resp.Status == StatusOK {
+					return by
+				}
+				return 0
 			}
-			if out.ceded {
-				cedes++
-				if out.sameTermCede {
-					sameTermCedes++
-				}
-				if aimed {
-					cedesAimed++
-				} else {
-					cedesElsewhere++
-				}
-				if out.cedeRound > worstCede {
-					worstCede = out.cedeRound
+			c.writes(uint64(k+1), []cluster.Tick{20, 100, 900, 5000}[rng.IntN(4)])
+			c.searches([]cluster.Tick{20, 100, 900, 5000}[rng.IntN(4)])
+		}
+		stays := func(millis int) {
+			for range millis {
+				if r.pass(1); !r.leads() {
+					t.Fatalf("seed %d, at %d ms: a healthy leader left, for %v", seed, r.now, r.hosts[r.lead].Consensus().Lost)
 				}
 			}
-			if out.served {
-				serves++
-			}
-			totalReWins += out.reWins
-			if out.ceded && !out.sameTermCede {
-				t.Fatalf("cell %s seed %d: the leader left office without keeping its term", c.name, seed)
-			}
-			if c.mute == muteEveryNodeAnswersOnly && out.served {
-				// No node can deliver an answer in this regime, so a serve would mean
-				// the fault did not bite, not that the client recovered.
-				t.Fatalf("cell %s seed %d: the client was served while every node's answers were dropped", c.name, seed)
-			}
-			if out.droppedByEdge == 0 {
-				t.Fatalf("cell %s seed %d: no client edge dropped a frame; the mute was a no-op", c.name, seed)
-			}
-			t.Logf("cell %s seed %d: leader=%d firstTarget=%d leaderAimedAt=%v ceded=%v sameTerm=%v served=%v cedeRound=%d servedRound=%d reWins=%d droppedByEdge=%d",
-				c.name, seed, out.leader, out.firstTarget, aimed, out.ceded, out.sameTermCede, out.served,
-				out.cedeRound, out.servedRound, out.reWins, out.droppedByEdge)
 		}
-		t.Logf("grid cell %s: seeds=%d cedes=%d sameTermCedes=%d serves=%d leaderAtFirstTarget=%d cedesWithLeaderAimedAt=%d cedesWithLeaderElsewhere=%d worstCedeRound=%d totalReWins=%d budget=%d",
-			c.name, seeds, cedes, sameTermCedes, serves, leaderAimed, cedesAimed, cedesElsewhere, worstCede, totalReWins, reachRecoverBudget)
-	}
-}
-
-// TestClusterDST_LeaderHoldsUnderAnswerDropsWithFeatureOff is the baseline of
-// the grid. It drives both faults with the whole feature off, over the same
-// budget, and the leader must hold office throughout. Without it, a cede in the
-// grid could come from CheckQuorum, which the node always turns on, or from an
-// election of the schedule, because the harness reads it from the role. If this
-// test fails, the counts of the grid have to be read again.
-func TestClusterDST_LeaderHoldsUnderAnswerDropsWithFeatureOff(t *testing.T) {
-	seeds := reachMeasurementSeeds(t)
-	p := defaultReachParams()
-	faults := []struct {
-		name string
-		mute muteScope
-	}{
-		{"leader-answers", muteLeaderAnswers},
-		{"every-node-answers", muteEveryNodeAnswersOnly},
-	}
-	for _, f := range faults {
-		serves := 0
-		for seed := uint64(1); seed <= seeds; seed++ {
-			out := runReachRecovery(t, seed, p, f.mute, featureOff(), reachRecoverBudget)
-			if out.ceded {
-				t.Fatalf("baseline %s seed %d: the leader left office in %d rounds with the feature off, so a role change under this fault is not the signal's alone",
-					f.name, seed, out.cedeRound)
+		for range 10 {
+			stays(rng.IntN(3000))
+			c := r.clients[rng.IntN(len(r.clients))]
+			if c.callers[0].op == 0 || rng.IntN(3) == 0 {
+				for _, j := range c.callers { // it is idle from now on, or not any more
+					j.off = !j.off
+				}
+				continue
 			}
-			if out.served {
-				serves++
+			both, down := rng.IntN(2) == 0, 200+rng.IntN(5000) // its own link is down, one way or both
+			for _, id := range r.nodes {
+				r.net.DropsByEdge(id, c.id)
+				if both {
+					r.net.DropsByEdge(c.id, id)
+				}
 			}
-			if out.droppedByEdge == 0 {
-				t.Fatalf("baseline %s seed %d: no client edge dropped a frame; the mute was a no-op", f.name, seed)
+			last, asked := c.host.router.reqSeq, c.host.router.health.groups[0].asked
+			lost := map[cluster.NodeID]int{} // how long ago something was lost first
+			for ms := range down {
+				for _, id := range r.nodes {
+					if lost[id] == 0 && c.wroteTo(id, last, asked) {
+						lost[id] = down - ms
+					}
+				}
+				stays(1)
+			}
+			back := map[cluster.NodeID][2]int{} // in how many milliseconds each connection is
+			longest := 0
+			for _, id := range r.nodes {
+				most := min(lost[id], 4000) + 1
+				back[id] = [2]int{rng.IntN(most), rng.IntN(most)}
+				longest = max(longest, back[id][0], back[id][1])
+			}
+			for ms := range longest + 1 {
+				for _, id := range r.nodes {
+					if back[id][0] == ms {
+						r.net.RestoreEdge(id, c.id)
+					}
+					if back[id][1] == ms {
+						r.net.RestoreEdge(c.id, id)
+					}
+				}
+				stays(1)
+			}
+			w, from := c.callers[0], r.now
+			if w.op != 0 && !w.off {
+				again = append(again, r.until(againIn, "the client is served when it hears the nodes again", func() bool { return w.last > from }))
 			}
 		}
-		t.Logf("baseline %s with the feature off: seeds=%d cedes=0 serves=%d heldRounds=%d", f.name, seeds, serves, reachRecoverBudget)
+		stays(2000)
+		r.close()
 	}
+	t.Logf("%d times a client heard no node and then all of them: it was served in %v", len(again), again)
 }
 
-// TestClusterDST_ClientAimPlacementIsMeasured sets what the grid only
-// observes. There the election decides whether the leader is at the member the
-// first attempt targets. Here the view the client has of the group is rotated
-// so that it is, and then so that it is not, on the same seeds, with the same
-// fault and the same budget.
-//
-// The fault is the one that drops the answers of every node: no redirect
-// reaches the client, so the first attempt fixes the aim for the whole run.
-// When only the leader is mute, the redirect of a peer aims the client back at
-// the leader whatever the order, so that case is not run. The rotation of the
-// router is off, as in the grid, and what is asserted and what is only counted
-// are the same as there.
-func TestClusterDST_ClientAimPlacementIsMeasured(t *testing.T) {
-	seeds := reachMeasurementSeeds(t)
-	p := defaultReachParams()
-	arms := []struct {
+// TestServiceHealthDST_SlowLeaderIsNotMute has a leader whose answers to a
+// write take long, as when the disks of the others are slow, while it answers a
+// search at once. It has to stay, and every write is served. One that is
+// answered in less than twice RetransmitTicks is sent only once.
+func TestServiceHealthDST_SlowLeaderIsNotMute(t *testing.T) {
+	const writes = 5
+	for _, tc := range []struct {
 		name     string
-		leaderAt int
+		takes    []int // the milliseconds of each answer to a write, in turns
+		everyone bool  // whether every answer of every node takes them
+		once     bool
 	}{
-		{"leader placed at the first target", 0},
-		{"leader placed off the first target", 1},
-	}
-	for _, a := range arms {
-		cedes, sameTermCedes, serves, worstCede := 0, 0, 0, 0
-		for seed := uint64(1); seed <= seeds; seed++ {
-			out := runReachRecoveryAt(t, seed, p, muteEveryNodeAnswersOnly, reachLayers{signal: true}, a.leaderAt, reachRecoverBudget)
-			if out.ceded {
-				cedes++
-				if out.sameTermCede {
-					sameTermCedes++
+		{"all of them take 300 ms", []int{300}, false, true},
+		{"all of them take 600 ms", []int{600}, false, true},
+		{"all of them take 950 ms", []int{950}, false, true},
+		{"all of them take 1500 ms", []int{1500}, false, false},
+		{"all of them take 1900 ms", []int{1900}, false, false},
+		{"one of three takes 1500 ms", []int{5, 5, 1500}, false, false},
+		{"everything that a node says takes 600 ms", []int{600}, true, false},
+	} {
+		for _, busy := range []bool{false, true} {
+			var took spread
+			for seed := uint64(1); seed <= reachSeeds(t, 10, 2); seed++ {
+				r := openRoom(t, seed, plan{more: int(seed*37) % timeoutMillis})
+				c := r.client()
+				w := c.writes(1, 10)
+				c.late = func(_ cluster.NodeID, resp ClientResponse) cluster.Tick {
+					if tc.everyone || resp.Status == StatusOK && resp.Index > 0 {
+						return cluster.Tick(tc.takes[w.times%len(tc.takes)]) //nolint:gosec // it is one of the ones above
+					}
+					return 0
 				}
-				if out.cedeRound > worstCede {
-					worstCede = out.cedeRound
+				if busy {
+					c.searches(100)
+				}
+				r.until(6000, tc.name+", and a write is served", func() bool { return w.first != 0 })
+				before := r.hosts[r.lead].node.LastIndex()
+				for range writes {
+					last := w.times
+					took = append(took, r.until(6000, tc.name+", and a write is served", func() bool { return w.times > last }))
+				}
+				if sent := r.hosts[r.lead].node.LastIndex() - before; tc.once && sent != writes {
+					t.Fatalf("%s, seed %d: %d writes are %d entries of the log", tc.name, seed, writes, sent)
+				}
+				if !r.leads() {
+					t.Fatalf("%s, seed %d: the leader left, for %v", tc.name, seed, r.hosts[r.lead].Consensus().Lost)
+				}
+				r.close()
+			}
+			t.Logf("%s, with searches: %t; a write was served in %v", tc.name, busy, took)
+		}
+	}
+}
+
+// TestServiceHealthDST_StoppedLeader has a leader that stops, after answers
+// that were quick or slow, with one caller or twenty that wait for it. The
+// clients ask for the next leader before their attempts are due, so all of them
+// are served as soon as there is one.
+func TestServiceHealthDST_StoppedLeader(t *testing.T) {
+	const servedIn = 1000 // milliseconds
+	for _, late := range []cluster.Tick{0, 1000} {
+		for _, callers := range []int{1, 20} {
+			var served spread
+			for seed := uint64(1); seed <= reachSeeds(t, 20, 3); seed++ {
+				r := openRoom(t, seed, plan{size: []int{3, 5}[seed%2]})
+				c := r.client()
+				c.late = func(from cluster.NodeID, resp ClientResponse) cluster.Tick {
+					if from == r.lead && resp.Status == StatusOK {
+						return late
+					}
+					return 0
+				}
+				for k := range callers {
+					c.writes(uint64(k+1), 50)
+				}
+				r.pass(1000 + int(late)*2 + r.rng.IntN(1000)) //nolint:gosec // it is one of the two above
+				r.stop(r.lead)
+				c.onWay = nil // it is lost too
+				at := r.now
+				served = append(served, r.until(servedIn, "every caller is served by another node", func() bool {
+					return !slices.ContainsFunc(c.callers, func(j *caller) bool { return j.last <= at })
+				}))
+				r.close()
+			}
+			t.Logf("answers of %d ms, %d callers: all of them served in %v", late, callers, served)
+		}
+	}
+}
+
+// TestServiceHealthDST_OneFaultAtATime has each leader but one stop for three
+// seconds, ten seconds apart, and then it cuts the next one off from its peers.
+// The client has found each of them silent before, and has to go on past the
+// last one.
+func TestServiceHealthDST_OneFaultAtATime(t *testing.T) {
+	const servedIn = 1000 // milliseconds
+	var served spread
+	for seed := uint64(1); seed <= reachSeeds(t, 20, 3); seed++ {
+		r := openRoom(t, seed, plan{size: []int{3, 5}[seed%2]})
+		w := r.client().writes(1, 100)
+		r.pass(1000)
+		for range r.nodes[1:] {
+			r.stop(r.leader(0))
+			r.pass(3000)
+			r.heal()
+			r.pass(10_000)
+		}
+		r.cutOff(r.leader(0), true, true)
+		r.pass(300) // what it had begun, until it steps down
+		at := r.now
+		served = append(served, r.until(servedIn, "the client is served by the majority", func() bool { return w.last > at }))
+		r.close()
+	}
+	t.Logf("%d clients: served in %v", len(served), served)
+}
+
+// TestServiceHealthDST_MuteLeadersOfTwoShards has the leader of one shard mute,
+// or of the other, or of both. The client writes to both and searches them, and
+// all of it has to be served.
+func TestServiceHealthDST_MuteLeadersOfTwoShards(t *testing.T) {
+	const servedIn = 1500 // milliseconds
+	for _, muted := range [][]int{{0}, {1}, {0, 1}} {
+		var served spread
+		for seed := uint64(1); seed <= reachSeeds(t, 10, 2); seed++ {
+			r := openRoom(t, seed, plan{shards: 2, more: int(seed*37) % timeoutMillis})
+			c := r.client()
+			for _, shard := range muted {
+				r.net.DropsByEdge(r.leader(shard), c.id)
+			}
+			shards := cluster.ShardMap{Groups: r.groups}
+			for id, left := uint64(1), 2; left > 0; id++ {
+				if shards.ShardFor(id) == left-1 {
+					c.writes(id, 100_000)
+					left--
 				}
 			}
-			if out.served {
-				serves++
-			}
-			if out.ceded && !out.sameTermCede {
-				t.Fatalf("placement %s seed %d: the leader left office without keeping its term", a.name, seed)
-			}
-			if out.served {
-				t.Fatalf("placement %s seed %d: the client was served while every node's answers were dropped", a.name, seed)
-			}
-			if out.droppedByEdge == 0 {
-				t.Fatalf("placement %s seed %d: no client edge dropped a frame; the mute was a no-op", a.name, seed)
-			}
-			t.Logf("placement %s seed %d: leader=%d firstTarget=%d ceded=%v sameTerm=%v cedeRound=%d reWins=%d droppedByEdge=%d",
-				a.name, seed, out.leader, out.firstTarget, out.ceded, out.sameTermCede, out.cedeRound, out.reWins, out.droppedByEdge)
+			c.searches(100_000)
+			served = append(served, r.until(servedIn, fmt.Sprintf("the leaders of %v are mute, and everything is served", muted), func() bool {
+				return !slices.ContainsFunc(c.callers, func(j *caller) bool { return j.first == 0 })
+			}))
+			r.close()
 		}
-		t.Logf("placement %s: seeds=%d cedes=%d sameTermCedes=%d serves=%d worstCedeRound=%d budget=%d",
-			a.name, seeds, cedes, sameTermCedes, serves, worstCede, reachRecoverBudget)
+		t.Logf("the leaders of %v are mute: a write to each shard and a search were served in %v", muted, served)
 	}
 }
 
-// TestClusterDST_MultiShardSearchProbeNoPanic exercises the paced probe with a
-// search over several shards, which the harnesses of one group never do. A
-// search has one leg per shard, and two legs of the same operation can be
-// parked and probed together, so when one leg uses up its budget and retires
-// the operation, the other must not reach for it. Both leaders are mute toward
-// the client, with the rotation on and the cede signal off, so both legs probe
-// until they are exhausted. The test asserts that no probe panics or poisons
-// the host, and that the cluster stays healthy.
-func TestClusterDST_MultiShardSearchProbeNoPanic(t *testing.T) {
-	p := defaultReachParams()
-	seeds := uint64(4)
-	if testing.Short() {
-		seeds = 2
-	}
-	for seed := uint64(1); seed <= seeds; seed++ {
-		runMultiShardSearchProbe(t, seed, p)
-	}
-}
-
-func runMultiShardSearchProbe(t *testing.T, seed uint64, p reachParams) {
-	t.Helper()
-	net := cluster.NewSimNet(seed, cluster.SimConfig{MinLatency: 1, MaxLatency: 2 + cluster.Tick(seed%3)})
-	cfg0 := cluster.Config{Nodes: []cluster.NodeAddr{{ID: 1}, {ID: 2}, {ID: 3}}}
-	cfg1 := cluster.Config{Nodes: []cluster.NodeAddr{{ID: 4}, {ID: 5}, {ID: 6}}}
-	sm := cluster.ShardMap{Groups: []cluster.Config{cfg0, cfg1}}
-	shardIDs := [][]cluster.NodeID{{1, 2, 3}, {4, 5, 6}}
-	allIDs := []cluster.NodeID{1, 2, 3, 4, 5, 6}
-	groupCfg := map[cluster.NodeID]cluster.Config{1: cfg0, 2: cfg0, 3: cfg0, 4: cfg1, 5: cfg1, 6: cfg1}
-
-	hosts := map[cluster.NodeID]*Host{}
-	for _, id := range allIDs {
-		node, err := OpenNode(t.TempDir(), id, groupCfg[id], 3, testRNG(seed*0x9E3779B97F4A7C15+uint64(id)*0x100000001B3), nodeOptsReach(false, p))
-		if err != nil {
-			t.Fatalf("seed %d: open %d: %v", seed, id, err)
-		}
-		hid := id
-		host, err := NewHost(node, func(h cluster.Handler) cluster.Transport {
-			tr, terr := net.Endpoint(hid, h)
-			if terr != nil {
-				t.Fatalf("seed %d: endpoint %d: %v", seed, hid, terr)
+// TestServiceHealthDST_LoneWordAtEveryMoment has a healthy leader that no
+// client asks, and a client that says to one of the others, once, that it does
+// not hear the leader, and ends. The leader has to stay, also when the clocks
+// do not go at one pace.
+func TestServiceHealthDST_LoneWordAtEveryMoment(t *testing.T) {
+	for seed := uint64(1); seed <= reachSeeds(t, 10, 5); seed++ {
+		for begins := range timeoutMillis {
+			r := openRoom(t, seed, plan{more: begins, paces: true})
+			other := r.nodes[0]
+			if other == r.lead {
+				other = r.nodes[1]
 			}
-			return tr
-		})
-		if err != nil {
-			t.Fatalf("seed %d: host %d: %v", seed, id, err)
-		}
-		hosts[id] = host
-	}
-	var rh *RouterHost
-	defer func() {
-		if rh != nil {
-			_ = rh.Close()
-		}
-		for _, id := range allIDs {
-			if h := hosts[id]; h != nil {
-				_ = h.Close()
+			frame, err := EncodeClientRequest(routerID, other, ClientRequest{Op: ReqLeader, ID: uint64(r.lead)})
+			if err != nil {
+				t.Fatalf("seed %d: encode: %v", seed, err)
 			}
-		}
-		net.Close()
-	}()
-
-	l0 := driveHostsUntilLeader(t, net, hosts, shardIDs[0], 600)
-	l1 := driveHostsUntilLeader(t, net, hosts, shardIDs[1], 600)
-	for _, l := range []cluster.NodeID{l0, l1} {
-		net.DropsByEdge(l, routerID)
-		net.DropsByEdge(routerID, l)
-	}
-	// The router runs with rotation on; the nodes run with the cede signal off, so
-	// both muted leaders hold office and both search legs probe to exhaustion.
-	rh = newReachRouterHost(t, net, sm, seed, true, p)
-
-	advance := func() {
-		tickHosts(t, hosts, allIDs)
-		net.Tick()
-		if err := rh.Tick(net.Clock().Now()); err != nil {
-			t.Fatalf("seed %d: router host tick: %v", seed, err)
-		}
-	}
-
-	opID, err := rh.Search(vecFor(7), 3)
-	if err != nil {
-		t.Fatalf("seed %d: search: %v", seed, err)
-	}
-	resolved := false
-	for i := 0; i < 3000 && !resolved; i++ {
-		advance()
-		if herr := rh.Err(); herr != nil {
-			t.Fatalf("seed %d: router host poisoned during a multi-shard probe: %v", seed, herr)
-		}
-		if _, ok := rh.Result(opID); ok {
-			resolved = true
-		}
-	}
-	if !resolved {
-		t.Fatalf("seed %d: the multi-shard search never resolved (expected an exhaust under the persistent mute)", seed)
-	}
-
-	net.RestoreEdge(l0, routerID)
-	net.RestoreEdge(routerID, l0)
-	net.RestoreEdge(l1, routerID)
-	net.RestoreEdge(routerID, l1)
-	for sh := range shardIDs {
-		converged := false
-		for range 800 {
-			advance()
-			if hostsConverged(hosts, shardIDs[sh]) {
-				converged = true
-				break
+			if err := r.endpoint(routerID)(func(cluster.NodeID, []byte) {}).Send(other, frame); err != nil {
+				t.Fatalf("seed %d: send: %v", seed, err)
 			}
-		}
-		if !converged {
-			t.Fatalf("seed %d: shard %d did not reconverge after healing", seed, sh)
-		}
-	}
-	for _, id := range allIDs {
-		if herr := hosts[id].Err(); herr != nil {
-			t.Fatalf("seed %d: host %d poisoned: %v", seed, id, herr)
-		}
-	}
-}
-
-// TestRouter_ProbeHeldSiblingLegExhaust pins the sibling-leg guard in the paced
-// probe by driving the exact concurrence by hand: a search fans one leg per shard
-// under a single op id, and when a re-probe of one held leg exhausts its budget and
-// retires the whole search, the sibling leg re-probed in the same tick must not be
-// dereferenced through the now-absent op. The multi-shard recovery test above only
-// exercises this path incidentally; this one forces it.
-func TestRouter_ProbeHeldSiblingLegExhaust(t *testing.T) {
-	g0 := cluster.Config{Nodes: []cluster.NodeAddr{{ID: 1}, {ID: 2}}}
-	g1 := cluster.Config{Nodes: []cluster.NodeAddr{{ID: 3}, {ID: 4}}}
-	sm := cluster.ShardMap{Groups: []cluster.Config{g0, g1}}
-	router, err := NewRouterWithOptions(routerID, sm, RouterOptions{
-		RotateOnTimeout: true, RotateAfterTimeouts: 1, RetransmitTicks: 5, ProbeTicks: 5, SuppressCooldown: 1000,
-	})
-	if err != nil {
-		t.Fatalf("new router: %v", err)
-	}
-
-	opID, frames, err := router.Search([]float32{1, 0, 0}, 1)
-	if err != nil {
-		t.Fatalf("search: %v", err)
-	}
-	if len(frames) != 2 {
-		t.Fatalf("expected one first attempt per shard, got %d frames", len(frames))
-	}
-	origin0, _ := decodeReq(t, frames[0]) // leg 0 -> shard 0 group[0]
-	origin1, _ := decodeReq(t, frames[1]) // leg 1 -> shard 1 group[0]
-
-	// Time both first attempts out. With a one-timeout threshold each leg abandons
-	// and suppresses its first target and rotates to its group's other member.
-	out, err := router.Tick(5)
-	if err != nil {
-		t.Fatalf("tick: %v", err)
-	}
-	if len(out) != 2 {
-		t.Fatalf("expected two rotated re-emits, got %d", len(out))
-	}
-	rot0, req0 := decodeReq(t, out[0])
-	rot1, req1 := decodeReq(t, out[1])
-
-	// Answer each rotated attempt NotLeader with a hint back to the suppressed first
-	// target, so each leg parks for a paced probe rather than obeying the bounce.
-	if _, err := router.HandleMessage(mustEncodeRespFrom(t, rot0, ClientResponse{ReqID: req0, Status: StatusNotLeader, Leader: origin0})); err != nil {
-		t.Fatalf("leg 0 not-leader: %v", err)
-	}
-	if _, err := router.HandleMessage(mustEncodeRespFrom(t, rot1, ClientResponse{ReqID: req1, Status: StatusNotLeader, Leader: origin1})); err != nil {
-		t.Fatalf("leg 1 not-leader: %v", err)
-	}
-	op := router.searchOps[opID]
-	if op == nil || op.legs[0].rot.holdUntil == 0 || op.legs[1].rot.holdUntil == 0 {
-		t.Fatalf("both legs should be parked for a probe: %+v", op)
-	}
-
-	// Spend leg 0's budget so its re-probe retires the whole search and deletes the
-	// op before the sibling leg 1 is re-probed in the same tick.
-	op.legs[0].attemptsLeft = 0
-
-	// The paced probe of both legs fires at this tick. The sibling guard is what
-	// keeps leg 1 from dereferencing the op leg 0 just deleted.
-	if _, err := router.Tick(10); err != nil {
-		t.Fatalf("probe tick: %v", err)
-	}
-	if _, retired := router.results[opID]; !retired {
-		t.Fatalf("the exhausting leg should have retired the search into results")
-	}
-}
-
-// TestClusterDST_ServiceHealthSweep measures the recovery across a bounded grid of
-// (K, H, R_rot), the three named parameters, with the probe cadence and cooldown
-// derived. For each triple it logs how many times a healthy leader ceded, which
-// should be none, how many times a leader that was cut off ceded and the client was
-// served, which should be all, and the worst-case cede round. It asserts nothing
-// about them: it is a measurement, for choosing the triple, and not a pass/fail
-// gate, and that is why it is env-gated.
-func TestClusterDST_ServiceHealthSweep(t *testing.T) {
-	if os.Getenv("NAYLAMP_REACH_SWEEP") == "" {
-		t.Skip("set NAYLAMP_REACH_SWEEP=1 to run the (K,H,R_rot) parameter sweep")
-	}
-	ks := []int{2, 3}
-	hs := []int{2, 3}
-	rs := []cluster.Tick{30, 50}
-	const perCombo = 4
-	for _, k := range ks {
-		for _, h := range hs {
-			for _, rrot := range rs {
-				p := reachParams{windows: h, rotateK: k, retransmit: rrot, probe: 10, cooldown: rrot}
-				falseCedes, cedes, served, maxCede := 0, 0, 0, 0
-				for s := uint64(1); s <= perCombo; s++ {
-					if measureHealthyCedes(t, s, p, featureOn()) {
-						falseCedes++
-					}
-					out := runReachRecovery(t, s, p, muteLeaderBothWays, featureOn(), 2000)
-					if out.ceded {
-						cedes++
-					}
-					if out.served {
-						served++
-					}
-					if out.cedeRound > maxCede {
-						maxCede = out.cedeRound
-					}
-				}
-				t.Logf("K=%d H=%d R_rot=%d (probe=%d cooldown=%d) :: healthy falseCedes=%d/%d  mute cedes=%d/%d served=%d/%d maxCedeRound=%d",
-					k, h, rrot, p.probe, p.cooldown, falseCedes, perCombo, cedes, perCombo, served, perCombo, maxCede)
+			if r.pass(10 * timeoutMillis); !r.leads() {
+				t.Fatalf("seed %d, a client that says it to node %d at %d ms: the leader left, for %v", seed, other, begins, r.hosts[r.lead].Consensus().Lost)
 			}
+			r.close()
 		}
 	}
 }

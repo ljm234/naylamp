@@ -24,8 +24,8 @@ const EnvelopeKind cluster.Kind = 1
 //	lastIndex uint64
 //	offset    uint64
 //	readCtx   uint64
-//	flags     uint8 (bit 0 granted, bit 1 done, bit 2 reached; bit 3 and up
-//	          are invalid)
+//	flags     uint8 (bit 0 granted, bit 1 done, bit 3 unheard; any other is
+//	          invalid)
 //	nEntries  uint32
 //	chunkLen  uint32
 //	entries   nEntries times: index uint64, term uint64, dataLen uint32, data
@@ -36,16 +36,16 @@ const (
 
 	flagGranted = 1 << 0
 	flagDone    = 1 << 1
-	// flagReached rides in the same flags byte, no field added to the wire. A
-	// responder sets it when it framed an answer to a client within the current
-	// window, so a leader can tell a peer that is reaching clients from one that
-	// is not. Only a sender with the service-health option enabled ever sets it;
-	// with the option off the bit stays zero. The decoder accepts it
+	// flagUnheard rides in the same flags byte, no field added to the wire. A
+	// responder sets it when a client has told it not long ago that it does not
+	// hear the leader. Only a sender with the service-health option enabled ever
+	// sets it; with the option off the bit stays zero. The decoder accepts it
 	// unconditionally so both option settings interoperate on one node, but a node
 	// whose build does not know this bit rejects the whole frame as an invalid
 	// flag (see DecodeMsgEnvelope), so enabling the option across a fleet of mixed
-	// builds is not supported.
-	flagReached = 1 << 2
+	// builds is not supported. Bit 2 is not used again, because there are builds
+	// in which it says something else.
+	flagUnheard = 1 << 3
 )
 
 var (
@@ -80,8 +80,8 @@ func EncodeMsg(m Message) ([]byte, error) {
 	if m.Done {
 		flags |= flagDone
 	}
-	if m.Reached {
-		flags |= flagReached
+	if m.Unheard {
+		flags |= flagUnheard
 	}
 	body = append(body, flags)
 	binary.LittleEndian.PutUint32(scratch[:4], uint32(len(m.Entries))) //nolint:gosec // bounded by the envelope payload cap at wrap time
@@ -134,12 +134,12 @@ func DecodeMsgEnvelope(env cluster.Envelope) (Message, error) {
 	m.Offset = binary.LittleEndian.Uint64(b[42:50])
 	m.ReadCtx = binary.LittleEndian.Uint64(b[50:58])
 	flags := b[58]
-	if flags&^(byte(flagGranted)|byte(flagDone)|byte(flagReached)) != 0 {
+	if flags&^(byte(flagGranted)|byte(flagDone)|byte(flagUnheard)) != 0 {
 		return Message{}, fmt.Errorf("%w: invalid flags %#x", ErrMalformedMessage, flags)
 	}
 	m.Granted = flags&flagGranted != 0
 	m.Done = flags&flagDone != 0
-	m.Reached = flags&flagReached != 0
+	m.Unheard = flags&flagUnheard != 0
 	n := binary.LittleEndian.Uint32(b[59:63])
 	chunkLen := binary.LittleEndian.Uint32(b[63:67])
 	rest := len(b) - msgHeaderSize

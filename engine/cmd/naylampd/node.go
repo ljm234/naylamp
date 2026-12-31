@@ -38,8 +38,8 @@ func runNode(args []string) {
 	fs.StringVar(&dir, "dir", "", "data directory (required)")
 	fs.IntVar(&dim, "dim", 3, "vector dimension")
 	fs.DurationVar(&tick, "tick", 10*time.Millisecond, "logical tick period")
-	fs.BoolVar(&serviceHealth, "service-health", false, "step down when a peer reaches this client and this leader does not; off by default, one feature with the client -service-health, so enable both or neither")
-	fs.IntVar(&serviceHealthWindows, "service-health-windows", 0, "reach step-down hysteresis windows; 0 uses the built-in default")
+	fs.BoolVar(&serviceHealth, "service-health", false, "as the leader, step down when clients say that they do not hear this node and that they hear a peer; off by default, one feature with the client -service-health, so give it to every node and every client of the group, or to none")
+	fs.IntVar(&serviceHealthWindows, "service-health-windows", 0, "for how many election timeouts clients go on saying so before it steps down; 0 is the default, 2")
 	fs.Usage = func() {
 		fmt.Fprintln(os.Stderr, "usage: naylampd node [flags]")
 		fs.PrintDefaults()
@@ -93,8 +93,8 @@ func runNode(args []string) {
 	// A seed unique per process: the id fixes one coordinate and the wall clock
 	// the other, so two nodes never draw the same randomized election timeout.
 	rng := rand.New(rand.NewPCG(uint64(id), uint64(time.Now().UnixNano()))) //nolint:gosec // a node seed for randomized election timeouts, not cryptographic
-	// The service-health flags turn on the step-down of a leader that does not
-	// reach a client while a peer does. They are off by default.
+	// The service-health flags turn on the step-down of a leader that clients do
+	// not hear while they hear a peer. They are off by default.
 	node, err := naylamp.OpenNode(dir, nid, cfg, dim, rng, naylamp.NodeOptions{
 		ServiceHealth:        serviceHealth,
 		ServiceHealthWindows: serviceHealthWindows,

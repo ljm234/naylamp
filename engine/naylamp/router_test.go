@@ -1261,17 +1261,16 @@ func routeAlone(t *testing.T, write bool, answer func(cluster.NodeID, cluster.Ti
 	return RouteResult{}, 0, 0
 }
 
-// TestRouter_AsksTheLastLeaderFirst serves a write and a search from a member that
-// is not the first of its group. The next operation has to go straight to it, on
-// that shard and on no other. When it falls silent and the router moves on, the
-// ones after that start at another member.
+// TestRouter_AsksTheLastLeaderFirst serves a write and a search from a member
+// that is not the first of its group. The next operation has to go straight to
+// it, on that shard and on no other.
 func TestRouter_AsksTheLastLeaderFirst(t *testing.T) {
 	groups := []cluster.Config{
 		{Nodes: []cluster.NodeAddr{{ID: 1}, {ID: 2}, {ID: 3}}},
 		{Nodes: []cluster.NodeAddr{{ID: 4}, {ID: 5}, {ID: 6}}},
 	}
 	leaders := map[cluster.NodeID]cluster.NodeID{1: 3, 2: 3, 3: 3, 4: 5, 5: 5, 6: 5}
-	router, err := NewRouterWithOptions(routerID, cluster.ShardMap{Groups: groups}, RouterOptions{RotateOnTimeout: true})
+	router, err := NewRouter(routerID, cluster.ShardMap{Groups: groups})
 	if err != nil {
 		t.Fatalf("new router: %v", err)
 	}
@@ -1320,21 +1319,38 @@ func TestRouter_AsksTheLastLeaderFirst(t *testing.T) {
 	want("the second write", run(upsert(first)), 3)
 	want("the first search", run(search()), 3, 4, 5)
 	want("the second search", run(search()), 3, 5)
+}
 
-	// Member 3 falls silent. The operation that finds out asks it twice.
-	if _, _, err := router.Upsert(first, []float32{1, 0, 0}); err != nil {
-		t.Fatalf("upsert: %v", err)
+// TestRouter_HeldLegsOfOneSearch parks both legs of a search until the same
+// tick, and has the first one find that it has no attempts left. It retires the
+// search then, and the other leg has to be left alone.
+func TestRouter_HeldLegsOfOneSearch(t *testing.T) {
+	router, err := NewRouter(routerID, cluster.ShardMap{Groups: []cluster.Config{{Nodes: []cluster.NodeAddr{{ID: 1}}}, {Nodes: []cluster.NodeAddr{{ID: 2}}}}})
+	if err != nil {
+		t.Fatalf("new router: %v", err)
 	}
-	for i := cluster.Tick(1); i <= defaultRotateAfterTimeouts; i++ {
-		if _, err := router.Tick(i * retransmitTimeout); err != nil {
-			t.Fatalf("tick: %v", err)
+	if _, err := router.Tick(1); err != nil {
+		t.Fatalf("tick: %v", err)
+	}
+	opID, frames, err := router.Search([]float32{1, 0, 0}, 1)
+	if err != nil {
+		t.Fatalf("search: %v", err)
+	}
+	for _, frame := range frames {
+		target, reqID := decodeReq(t, frame)
+		if _, err := router.HandleMessage(mustEncodeRespFrom(t, target, ClientResponse{ReqID: reqID, Status: StatusNotReady})); err != nil {
+			t.Fatalf("the answer of %d: %v", target, err)
 		}
 	}
-	for id := range leaders {
-		if id <= 3 {
-			leaders[id] = 2
-		}
+	legs := router.searchOps[opID].legs
+	if len(legs) != 2 || legs[0].holdUntil != 2 || legs[1].holdUntil != 2 {
+		t.Fatalf("the legs are %+v, want two that are parked until tick 2", legs)
 	}
-	want("the write after the silence", run(upsert(first)), 1, 2)
-	want("the one after it", run(upsert(first)), 2)
+	legs[0].attemptsLeft = 0
+	if frames, err := router.Tick(2); err != nil || len(frames) != 0 {
+		t.Fatalf("tick: %d frames, %v; want none", len(frames), err)
+	}
+	if res, ok := router.Result(opID); !ok || !res.Exhausted {
+		t.Errorf("the result is %+v (%t), want a search that is given up", res, ok)
+	}
 }

@@ -24,8 +24,8 @@ func TestCodec_RoundTripAllKinds(t *testing.T) {
 		{Kind: MsgApp, From: 1, To: 3, Term: 7, LogIndex: 45, LogTerm: 7, Commit: 45, ReadCtx: 7}, // read-carrying heartbeat
 		{Kind: MsgAppResp, From: 3, To: 1, Term: 7, Granted: true, LastIndex: 45},
 		{Kind: MsgAppResp, From: 3, To: 1, Term: 7, Granted: true, LastIndex: 45, ReadCtx: 7},
-		{Kind: MsgAppResp, From: 3, To: 1, Term: 7, Granted: true, LastIndex: 45, Reached: true},
-		{Kind: MsgAppResp, From: 3, To: 1, Term: 7, Granted: true, LastIndex: 45, ReadCtx: 7, Reached: true},
+		{Kind: MsgAppResp, From: 3, To: 1, Term: 7, Granted: true, LastIndex: 45, Unheard: true},
+		{Kind: MsgAppResp, From: 3, To: 1, Term: 7, Granted: true, LastIndex: 45, ReadCtx: 7, Unheard: true},
 	}
 	for _, want := range msgs {
 		raw, err := EncodeMsg(want)
@@ -67,8 +67,8 @@ func TestCodec_SnapshotRoundTripAndBounds(t *testing.T) {
 		}
 	}
 
-	// The reached bit (bit 2) decodes as a valid flag; a bit above it still
-	// fails loudly instead of being silently ignored.
+	// The unheard bit (bit 3) decodes as a valid flag. A bit with no meaning
+	// still fails loudly instead of being silently ignored.
 	raw, err := EncodeMsg(msgs[0])
 	if err != nil {
 		t.Fatalf("encode: %v", err)
@@ -77,19 +77,22 @@ func TestCodec_SnapshotRoundTripAndBounds(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decode envelope: %v", err)
 	}
-	env.Payload[58] |= 1 << 2
+	env.Payload[58] |= 1 << 3
 	got, derr := DecodeMsgEnvelope(env)
 	if derr != nil {
-		t.Fatalf("reached bit rejected as invalid: %v", derr)
+		t.Fatalf("unheard bit rejected as invalid: %v", derr)
 	}
-	if !got.Reached {
-		t.Fatalf("reached bit did not decode: %+v", got)
+	if !got.Unheard {
+		t.Fatalf("unheard bit did not decode: %+v", got)
 	}
-	env.Payload[58] |= 1 << 3
-	if _, derr := DecodeMsgEnvelope(env); !errors.Is(derr, ErrMalformedMessage) {
-		t.Fatalf("flag bit above the reached bit accepted: %v", derr)
+	for _, bit := range []int{2, 4, 5, 6, 7} {
+		env.Payload[58] |= 1 << bit
+		if _, derr := DecodeMsgEnvelope(env); !errors.Is(derr, ErrMalformedMessage) {
+			t.Fatalf("flag bit %d accepted: %v", bit, derr)
+		}
+		env.Payload[58] &^= 1 << bit
 	}
-	env.Payload[58] &^= (1 << 2) | (1 << 3) // restore valid flags before reusing the payload
+	env.Payload[58] &^= 1 << 3 // restore valid flags before reusing the payload
 
 	// A chunk length lying beyond the payload is rejected before any
 	// allocation sized by it.
@@ -146,10 +149,11 @@ func TestCodec_MalformedBodies(t *testing.T) {
 		t.Fatalf("impossible entry count accepted: %v", err)
 	}
 
-	// A flag bit above the defined ones (bit 3 here) is invalid. The reached bit
-	// (bit 2) is exercised as a valid flag in TestCodec_SnapshotRoundTripAndBounds.
+	// A flag bit that has no meaning (bit 4 here) is invalid. The unheard bit
+	// (bit 3) is exercised as a valid flag in
+	// TestCodec_SnapshotRoundTripAndBounds.
 	badFlag := make([]byte, msgHeaderSize)
-	badFlag[58] = 1 << 3
+	badFlag[58] = 1 << 4
 	if _, err := DecodeMsgEnvelope(cluster.Envelope{From: 1, To: 2, Kind: EnvelopeKind,
 		Payload: badFlag}); !errors.Is(err, ErrMalformedMessage) {
 		t.Fatalf("invalid flag accepted: %v", err)

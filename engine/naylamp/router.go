@@ -23,8 +23,9 @@ import (
 //
 // Determinism rule: no path that emits a frame ranges a map. A target is chosen
 // by slice index and a redirect hint by linear scan; each HandleMessage
-// processes exactly one response and emits at most one frame; and Tick collects
-// the due attempts out of its pending map but sorts them by request id before
+// processes exactly one response and emits at most one frame, or one for each
+// operation that follows a new leader, sorted by op id; and Tick collects the
+// due attempts out of its pending map but sorts them by request id before
 // emitting a single frame, so a seeded simulation replays a router's traffic
 // identically.
 type Router struct {
@@ -50,32 +51,30 @@ type Router struct {
 	// leader is sent on.
 	leaders []int
 
-	// Timeout-rotation tuning. The third and the last are inert unless
-	// rotateOnTimeout is set.
-	rotateOnTimeout     bool
-	retransmitTicks     cluster.Tick // unanswered-attempt timeout before a resend or rotation
-	rotateAfterTimeouts int          // consecutive timeouts against a target before abandoning it
-	probeTicks          cluster.Tick // the longest wait between two attempts, and the one while a mute hint is suppressed
-	suppressCooldown    cluster.Tick // how long a redirect hint back to an abandoned target is ignored
+	// health is the client's half of the service-health signal, or nil when it is
+	// off.
+	health *health
+
+	retransmitTicks cluster.Tick // how long an attempt may go unanswered before it is sent again
+	probeTicks      cluster.Tick // the longest wait between two attempts, and the one between two rounds of questions
 }
 
-// rotState is what a routeOp or a searchLeg remembers of the members it has
-// asked. timeouts counts consecutive retransmit timeouts against the current
-// target; on the rotateAfterTimeouts-th the target is abandoned. suppressedTarget
-// and suppressUntil hold a bounded cooldown during which a redirect hint back to
-// that abandoned target is ignored, so a leader that has gone mute toward this
-// client cannot bounce the operation straight back to itself; the cooldown
-// auto-heals on expiry, so a leader whose egress recovered is reachable again.
-// These three are used only when rotateOnTimeout is set. holdUntil parks the
-// operation until a tick, when its next attempt goes out: a peer is probed at a
-// paced cadence while the hint is suppressed, and an election is waited for,
-// without a tight re-emit loop spending the whole retry budget at once.
-type rotState struct {
-	timeouts         int
-	suppressedTarget cluster.NodeID
-	suppressUntil    cluster.Tick
-	holdUntil        cluster.Tick
-	pace             pace
+// course is how a routeOp or a searchLeg goes about its shard: which target
+// within the group it aims at, how many attempts it has made and how many
+// remain, and the last retryable status that it saw, so an exhausted operation
+// can report why it gave up. reqID is the request id of its last attempt.
+// holdUntil parks it until a tick, when its next attempt goes out: an election
+// is waited for, without a tight re-emit loop spending the whole retry budget
+// at once.
+type course struct {
+	shard         int
+	targetIdx     int
+	attempts      cluster.Tick // as many ticks as attempts, which is what waited needs
+	attemptsLeft  int
+	lastRetryable ClientStatus
+	reqID         uint64
+	holdUntil     cluster.Tick
+	pace          pace
 }
 
 // pace spreads the attempts of an operation over the ticks that an election
@@ -109,41 +108,32 @@ func (p *pace) next(from, to int, hinted bool, longest cluster.Tick) cluster.Tic
 // pendingRef correlates a response to the attempt that provoked it, by attempt
 // and by leg: a search has independent legs, and a response must find its own.
 // Leg -1 marks a write. emittedAt records the tick the attempt went out on, so
-// that Tick can send again a frame that was lost. target is the node the
-// attempt was aimed at, so a reply with this reqID from any other node is
-// dropped as stale and never resolves the operation.
+// that Tick can send again a frame that was lost, and nth says which attempt of
+// its operation it is, from one. target is the node the attempt was aimed at,
+// so a reply with this reqID from any other node is dropped as stale and never
+// resolves the operation.
 type pendingRef struct {
 	opID      uint64
 	leg       int
 	emittedAt cluster.Tick
+	nth       cluster.Tick
 	target    cluster.NodeID
 }
 
-// routeOp is one write operation in flight: which command, which shard, which
-// target within the shard's group, how many attempts remain, and the last
-// retryable status seen so an exhausted op can report why it gave up.
+// routeOp is one write operation in flight: which command, and its course.
 type routeOp struct {
-	op            ClientOp
-	vecID         uint64
-	vec           []float32
-	shard         int
-	targetIdx     int
-	attemptsLeft  int
-	lastRetryable ClientStatus
-	rot           rotState
+	op    ClientOp
+	vecID uint64
+	vec   []float32
+	course
 }
 
-// searchLeg is one shard's fan-out of a search: which shard, which target in
-// its group, how many attempts remain, the last retryable status it saw, the
-// neighbors it returned, and whether it has answered.
+// searchLeg is one shard's fan-out of a search: its course, the neighbors it
+// returned, and whether it has answered.
 type searchLeg struct {
-	shard         int
-	targetIdx     int
-	attemptsLeft  int
-	lastRetryable ClientStatus
-	result        []vector.Neighbor
-	done          bool
-	rot           rotState
+	course
+	result []vector.Neighbor
+	done   bool
 }
 
 // searchOp is one scatter-gather search in flight: the query, k, one leg per
@@ -167,13 +157,9 @@ type RouteResult struct {
 	Exhausted bool
 }
 
-// RouterOptions tunes a coordinator's retry behavior. Its zero value means no
-// target rotation on timeout and the default retransmit budget. RotateOnTimeout
-// turns on the timeout-driven target rotation and the redirect-hint suppression
-// that pair with the core's service-health signal; the two are one feature and
-// must be enabled together, since rotating without the signal reopens the
-// mute-leader hint bounce and the signal without rotating deadlocks the recovery.
-// The tuning fields fall back to their defaults when left zero.
+// RouterOptions tunes a coordinator's retry behavior. Its zero value is without
+// the service-health signal and with the default times. The tuning fields fall
+// back to their defaults when left zero.
 type RouterOptions struct {
 	// FirstRequest is the request id of the first attempt, and each later one
 	// counts up from it. Zero begins at one.
@@ -185,42 +171,32 @@ type RouterOptions struct {
 	// that never ran would be reported as committed. A real client begins at a
 	// random number. A simulation, where one router lives through the whole run,
 	// can leave it at zero.
-	FirstRequest    uint64
-	RotateOnTimeout bool
-	// RotateAfterTimeouts is how many consecutive timeouts against one target the
-	// coordinator tolerates before abandoning it; below it a retransmit re-aims at
-	// the same target, exactly as it did before rotation existed, so a single lost
-	// frame never moves the target. Zero uses defaultRotateAfterTimeouts.
-	RotateAfterTimeouts int
-	// RetransmitTicks is how long an attempt may go unanswered before a Tick
-	// resends or rotates it. Zero uses retransmitTimeout.
+	FirstRequest uint64
+	// ServiceHealth turns on the client's half of the service-health signal: when
+	// the leader does not answer, the router asks the members of the group who
+	// leads, goes to the one that says that it does, and tells the others when it
+	// does not hear the one that they name. The other half is the option of the
+	// same name of a node. It takes both, in every node and in every client of a
+	// group, because only the clients know whether they hear a leader. A node
+	// whose build does not know the signal refuses what such a client sends, so
+	// the nodes have to be upgraded before it.
+	ServiceHealth bool
+	// RetransmitTicks is how long an attempt may go unanswered before a Tick sends
+	// it again. With ServiceHealth it is twice or four times that while its target
+	// answers something else. Zero uses retransmitTimeout.
 	RetransmitTicks cluster.Tick
-	// ProbeTicks is the cadence at which a parked operation probes a peer while a
-	// mute leader's hint is suppressed, kept near one election window so a peer is
-	// reached every window without burning the retry budget in a tight loop. It is
-	// also the longest wait between two attempts while a group has no leader.
+	// ProbeTicks is the longest wait between two attempts while a group has no
+	// leader, and the one between two rounds of the questions of ServiceHealth.
 	// Zero uses defaultProbeTicks.
 	ProbeTicks cluster.Tick
-	// SuppressCooldown is how long a redirect hint back to an abandoned target is
-	// ignored. It is bounded and auto-healing: once it elapses the target is
-	// eligible again, so a leader whose egress recovered is not stranded. Zero uses
-	// RetransmitTicks, so the cooldown scales with the retransmit budget.
-	SuppressCooldown cluster.Tick
 }
 
-// defaultRotateAfterTimeouts keeps a lost frame from moving the target: the first
-// timeout re-aims at the same node, exactly as the plain retransmit does, and only
-// a second consecutive silence abandons it. defaultProbeTicks is the paced peer
-// probe cadence, near one default election window so a peer is reached every
-// window while a mute leader's hint is suppressed.
-const (
-	defaultRotateAfterTimeouts              = 2
-	defaultProbeTicks          cluster.Tick = 10
-)
+// defaultProbeTicks is one default election timeout.
+const defaultProbeTicks cluster.Tick = 10
 
-// NewRouter builds a write coordinator over a shard map with the default options:
-// without timeout rotation, and with request ids that begin at one, which is only
-// right for a node id that no other router had before.
+// NewRouter builds a write coordinator over a shard map with the default
+// options: without the service-health signal, and with request ids that begin
+// at one, which is only right for a node id that no other router had before.
 func NewRouter(id cluster.NodeID, m cluster.ShardMap) (*Router, error) {
 	return NewRouterWithOptions(id, m, RouterOptions{})
 }
@@ -243,31 +219,25 @@ func NewRouterWithOptions(id cluster.NodeID, m cluster.ShardMap, opts RouterOpti
 		}
 	}
 	r := &Router{
-		id:                  id,
-		shards:              m,
-		pending:             make(map[uint64]pendingRef),
-		ops:                 make(map[uint64]*routeOp),
-		searchOps:           make(map[uint64]*searchOp),
-		results:             make(map[uint64]RouteResult),
-		leaders:             make([]int, m.K()),
-		rotateOnTimeout:     opts.RotateOnTimeout,
-		rotateAfterTimeouts: defaultRotateAfterTimeouts,
-		retransmitTicks:     retransmitTimeout,
-		probeTicks:          defaultProbeTicks,
+		id:              id,
+		shards:          m,
+		pending:         make(map[uint64]pendingRef),
+		ops:             make(map[uint64]*routeOp),
+		searchOps:       make(map[uint64]*searchOp),
+		results:         make(map[uint64]RouteResult),
+		leaders:         make([]int, m.K()),
+		retransmitTicks: retransmitTimeout,
+		probeTicks:      defaultProbeTicks,
+	}
+	if opts.ServiceHealth {
+		r.health = newHealth(m)
 	}
 	r.NumberFrom(opts.FirstRequest)
-	if opts.RotateAfterTimeouts > 0 {
-		r.rotateAfterTimeouts = opts.RotateAfterTimeouts
-	}
 	if opts.RetransmitTicks > 0 {
 		r.retransmitTicks = opts.RetransmitTicks
 	}
 	if opts.ProbeTicks > 0 {
 		r.probeTicks = opts.ProbeTicks
-	}
-	r.suppressCooldown = r.retransmitTicks
-	if opts.SuppressCooldown > 0 {
-		r.suppressCooldown = opts.SuppressCooldown
 	}
 	return r, nil
 }
@@ -280,6 +250,9 @@ func NewRouterWithOptions(id cluster.NodeID, m cluster.ShardMap, opts RouterOpti
 func (r *Router) NumberFrom(first uint64) {
 	if first > 0 {
 		r.reqSeq = first - 1
+		if r.health != nil {
+			r.health = newHealth(r.shards) // it has request ids of the ones before
+		}
 	}
 }
 
@@ -336,7 +309,7 @@ func (r *Router) Search(query []float32, k int) (uint64, [][]byte, error) {
 		remaining: r.shards.K(),
 	}
 	for i := range o.legs {
-		o.legs[i] = searchLeg{shard: i, targetIdx: r.leaders[i], attemptsLeft: 3 * len(r.shards.Groups[i].Nodes)}
+		o.legs[i].course = r.newCourse(i)
 	}
 	r.searchOps[opID] = o
 	// The first attempt of every leg goes out in a fixed order, shard 0 to K-1,
@@ -352,23 +325,19 @@ func (r *Router) Search(query []float32, k int) (uint64, [][]byte, error) {
 	return opID, out, nil
 }
 
-// begin registers a write operation and emits its first attempt, to the member
+// newCourse is the course of an operation that begins: it aims at the member
 // that served last. The retry budget is three attempts for each member of the
 // shard's group. Spread as pace says, they are enough to ride out one election
 // without permitting an infinite loop.
+func (r *Router) newCourse(shard int) course {
+	return course{shard: shard, targetIdx: r.leaders[shard], attemptsLeft: 3 * len(r.shards.Groups[shard].Nodes)}
+}
+
+// begin registers a write operation and emits its first attempt.
 func (r *Router) begin(op ClientOp, id uint64, vec []float32) (uint64, [][]byte, error) {
-	shard := r.shards.ShardFor(id)
-	group := r.shards.Groups[shard].Nodes
 	r.opSeq++
 	opID := r.opSeq
-	o := &routeOp{
-		op:           op,
-		vecID:        id,
-		vec:          vec,
-		shard:        shard,
-		targetIdx:    r.leaders[shard],
-		attemptsLeft: 3 * len(group),
-	}
+	o := &routeOp{op: op, vecID: id, vec: vec, course: r.newCourse(r.shards.ShardFor(id))}
 	r.ops[opID] = o
 	frames, err := r.emitAttempt(opID, o)
 	if err != nil {
@@ -387,6 +356,17 @@ func (r *Router) end(opID uint64, res RouteResult) {
 	}
 }
 
+// attempt registers the next attempt of a course and returns its request id.
+func (r *Router) attempt(c *course, ref pendingRef) uint64 {
+	r.reqSeq++
+	c.reqID = r.reqSeq
+	c.attempts++
+	c.attemptsLeft--
+	ref.emittedAt, ref.nth = r.now, c.attempts
+	r.pending[c.reqID] = ref
+	return c.reqID
+}
+
 // emitAttempt sends the op's current attempt to its current target, or retires
 // the op as exhausted when the retry budget is spent. It emits at most one
 // frame. A retired op keeps the last retryable status it saw, so the caller
@@ -398,16 +378,11 @@ func (r *Router) emitAttempt(opID uint64, o *routeOp) ([][]byte, error) {
 	}
 	group := r.shards.Groups[o.shard].Nodes
 	target := group[o.targetIdx].ID
-	r.reqSeq++
-	reqID := r.reqSeq
-	// emittedAt is for the retransmit timeout, and target for dropping a
-	// reply from another node.
-	r.pending[reqID] = pendingRef{opID: opID, leg: -1, emittedAt: r.now, target: target}
-	o.attemptsLeft--
+	reqID := r.attempt(&o.course, pendingRef{opID: opID, leg: -1, target: target})
 	// A write coordinator only carries upsert and delete, so the record id
 	// always travels and k stays zero; a delete leaves Vec nil, which the codec
 	// requires of it.
-	frame, err := EncodeClientRequest(r.id, target, ClientRequest{Op: o.op, ReqID: reqID, ID: o.vecID, Vec: o.vec})
+	frame, err := EncodeClientRequest(r.id, target, ClientRequest{Op: o.op, ReqID: reqID, ID: o.vecID, Vec: o.vec, Heard: r.saysHeard(target)})
 	if err != nil {
 		return nil, err
 	}
@@ -427,14 +402,9 @@ func (r *Router) emitLegAttempt(opID uint64, o *searchOp, leg int) ([][]byte, er
 	}
 	group := r.shards.Groups[lg.shard].Nodes
 	target := group[lg.targetIdx].ID
-	r.reqSeq++
-	reqID := r.reqSeq
-	// emittedAt is for the retransmit timeout, and target for dropping a
-	// reply from another node.
-	r.pending[reqID] = pendingRef{opID: opID, leg: leg, emittedAt: r.now, target: target}
-	lg.attemptsLeft--
+	reqID := r.attempt(&lg.course, pendingRef{opID: opID, leg: leg, target: target})
 	k := uint32(o.k) //nolint:gosec // Search bounds k by MaxNeighbors
-	frame, err := EncodeClientRequest(r.id, target, ClientRequest{Op: ReqSearch, ReqID: reqID, K: k, Vec: o.query})
+	frame, err := EncodeClientRequest(r.id, target, ClientRequest{Op: ReqSearch, ReqID: reqID, K: k, Vec: o.query, Heard: r.saysHeard(target)})
 	if err != nil {
 		return nil, err
 	}
@@ -449,12 +419,12 @@ func (r *Router) emitLegAttempt(opID uint64, o *searchOp, leg int) ([][]byte, er
 const retransmitTimeout cluster.Tick = 50
 
 // Tick advances the logical clock of the Router to now and sends again every
-// live attempt that has gone unanswered for at least retransmitTimeout ticks.
-// now only advances. A retransmission takes the same path as a retryable
-// response, emitAttempt for a write and emitLegAttempt for a search leg, so it
-// spends one attempt of the budget and retires the operation as exhausted on
-// the last one. The request id of the superseded attempt is consumed, so at
-// most one reply ever resolves the operation.
+// live attempt that has gone unanswered for RetransmitTicks, or for as long as
+// waited says. now only advances. A retransmission takes the same path as a
+// retryable response, emitAttempt for a write and emitLegAttempt for a search
+// leg, so it spends one attempt of the budget and retires the operation as
+// exhausted on the last one. The request id of the superseded attempt is
+// consumed, so at most one reply ever resolves the operation.
 //
 // The clock is the argument, never time.Now, so a seeded simulation replays
 // the same retransmissions. The attempts that are due are collected from
@@ -466,11 +436,10 @@ func (r *Router) Tick(now cluster.Tick) ([][]byte, error) {
 
 	// First, send again the attempts that are due. Ranging r.pending only
 	// collects their request ids, and the loop that emits walks the
-	// sorted slice. With rotation on, a timeout also counts toward
-	// abandoning a silent target.
+	// sorted slice.
 	var due []uint64
 	for reqID, ref := range r.pending {
-		if now-ref.emittedAt >= r.retransmitTicks {
+		if r.waited(reqID, ref) {
 			due = append(due, reqID)
 		}
 	}
@@ -496,6 +465,13 @@ func (r *Router) Tick(now cluster.Tick) ([][]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	out = append(out, frames...)
+
+	// Last, ask who leads in the groups whose leader does not answer.
+	frames, err = r.askWhoLeads()
+	if err != nil {
+		return nil, err
+	}
 	return append(out, frames...), nil
 }
 
@@ -509,14 +485,14 @@ func (r *Router) releaseHeld(now cluster.Tick) ([][]byte, error) {
 
 	var writeIDs []uint64
 	for opID, o := range r.ops {
-		if o.rot.holdUntil != 0 && now >= o.rot.holdUntil {
+		if o.holdUntil != 0 && now >= o.holdUntil {
 			writeIDs = append(writeIDs, opID)
 		}
 	}
 	slices.Sort(writeIDs)
 	for _, opID := range writeIDs {
 		o := r.ops[opID]
-		o.rot.holdUntil = 0
+		o.holdUntil = 0
 		frames, err := r.emitAttempt(opID, o)
 		if err != nil {
 			return nil, err
@@ -531,7 +507,7 @@ func (r *Router) releaseHeld(now cluster.Tick) ([][]byte, error) {
 	var legs []heldLeg
 	for opID, o := range r.searchOps {
 		for i := range o.legs {
-			if o.legs[i].rot.holdUntil != 0 && now >= o.legs[i].rot.holdUntil {
+			if o.legs[i].holdUntil != 0 && now >= o.legs[i].holdUntil {
 				legs = append(legs, heldLeg{opID: opID, leg: i})
 			}
 		}
@@ -552,7 +528,7 @@ func (r *Router) releaseHeld(now cluster.Tick) ([][]byte, error) {
 			continue
 		}
 		lg := &o.legs[hl.leg]
-		lg.rot.holdUntil = 0
+		lg.holdUntil = 0
 		frames, err := r.emitLegAttempt(hl.opID, o, hl.leg)
 		if err != nil {
 			return nil, err
@@ -560,47 +536,6 @@ func (r *Router) releaseHeld(now cluster.Tick) ([][]byte, error) {
 		out = append(out, frames...)
 	}
 	return out, nil
-}
-
-// nextLiveTarget returns the next target index after from, skipping a target
-// under an active suppression cooldown. With nothing suppressed, which is always
-// the case while rotation is off and also once a cooldown elapses, it is a plain
-// round-robin step. If every member is the suppressed one it steps anyway, so an
-// operation never deadlocks on an empty choice.
-func nextLiveTarget(group []cluster.NodeAddr, from int, rot *rotState, now cluster.Tick) int {
-	n := len(group)
-	suppressed := rot.suppressedTarget != cluster.None && now < rot.suppressUntil
-	for step := 1; step <= n; step++ {
-		idx := (from + step) % n
-		if !suppressed || group[idx].ID != rot.suppressedTarget {
-			return idx
-		}
-	}
-	return (from + 1) % n
-}
-
-// hintSuppressed reports whether a redirect hint points at a target still under
-// its cooldown, which the coordinator declines to obey so a mute leader cannot
-// bounce the operation straight back to itself.
-func (r *Router) hintSuppressed(rot *rotState, hint cluster.NodeID) bool {
-	return rot.suppressedTarget != cluster.None && r.now < rot.suppressUntil && hint == rot.suppressedTarget
-}
-
-// onTimeout advances one target's rotation state after it timed out. Below the
-// threshold it leaves the target in place, so the retransmit re-aims at the same
-// node exactly as it did before rotation existed; at the threshold it abandons the
-// silent target under a bounded cooldown and rotates to the next live member.
-func (r *Router) onTimeout(shard int, targetIdx *int, rot *rotState) {
-	rot.timeouts++
-	if rot.timeouts < r.rotateAfterTimeouts {
-		return
-	}
-	group := r.shards.Groups[shard].Nodes
-	rot.timeouts = 0
-	rot.suppressedTarget = group[*targetIdx].ID
-	rot.suppressUntil = r.now + r.suppressCooldown
-	*targetIdx = nextLiveTarget(group, *targetIdx, rot, r.now)
-	r.leaders[shard] = *targetIdx // the operations to come need not wait for the silent one too
 }
 
 // retransmit re-emits one timed-out attempt down the same path a retryable
@@ -614,18 +549,11 @@ func (r *Router) retransmit(ref pendingRef) ([][]byte, error) {
 		if !ok {
 			return nil, nil
 		}
-		if r.rotateOnTimeout {
-			r.onTimeout(o.shard, &o.targetIdx, &o.rot)
-		}
 		return r.emitAttempt(ref.opID, o)
 	}
 	o, ok := r.searchOps[ref.opID]
 	if !ok {
 		return nil, nil
-	}
-	if r.rotateOnTimeout {
-		lg := &o.legs[ref.leg]
-		r.onTimeout(lg.shard, &lg.targetIdx, &lg.rot)
 	}
 	return r.emitLegAttempt(ref.opID, o, ref.leg)
 }
@@ -652,6 +580,10 @@ func (r *Router) HandleEnvelope(env cluster.Envelope) ([][]byte, error) {
 	if err != nil {
 		return nil, refusal{err}
 	}
+	r.hears(env.From, resp)
+	if resp.Status == StatusLeader {
+		return r.handleLeader(env.From, resp)
+	}
 
 	// A response resolves an operation only when it comes from the node the
 	// live attempt was aimed at. A frame with our reqID from any other node is
@@ -660,9 +592,12 @@ func (r *Router) HandleEnvelope(env cluster.Envelope) ([][]byte, error) {
 	// an earlier router can come from the right node, so only the reqID tells
 	// it apart: see RouterOptions.FirstRequest.
 	//
-	// With no live request under that id, it is a late or duplicate reply for
-	// an attempt already superseded, or for a leg of a search that another leg
-	// retired. Dropping it is the only deterministic choice.
+	// With no live request under that id, it is a late or duplicate reply for an
+	// attempt already superseded, or for a leg of a search that another leg
+	// retired. Dropping it is the only deterministic choice. The OK of a
+	// superseded attempt is dropped too: the one that took its place can still be
+	// on its way, and it would be applied after the caller had its result, over a
+	// newer write.
 	ref, live := r.pending[resp.ReqID]
 	if !live || env.From != ref.target {
 		return nil, nil
@@ -688,9 +623,6 @@ func (r *Router) handleWriteResponse(opID uint64, resp ClientResponse) ([][]byte
 	if !ok {
 		return nil, nil
 	}
-	if r.rotateOnTimeout {
-		o.rot.timeouts = 0 // any answer proves this target is not silent
-	}
 	switch resp.Status {
 	case StatusOK:
 		r.leaders[o.shard] = o.targetIdx
@@ -701,12 +633,15 @@ func (r *Router) handleWriteResponse(opID uint64, resp ClientResponse) ([][]byte
 		return nil, nil
 	case StatusNotLeader:
 		o.lastRetryable = StatusNotLeader
-		return r.redirectWrite(opID, o, resp.Leader)
+		if r.redirect(&o.course, resp.Leader) {
+			return nil, nil
+		}
+		return r.emitAttempt(opID, o)
 	case StatusNotReady:
 		o.lastRetryable = StatusNotReady
 		// The leader exists but has no commit in its term yet; the same target
 		// just needs another try.
-		if r.hold(&o.rot, o.targetIdx, o.targetIdx, true, o.attemptsLeft) {
+		if r.hold(&o.course, o.targetIdx, true) {
 			return nil, nil
 		}
 		return r.emitAttempt(opID, o)
@@ -717,44 +652,34 @@ func (r *Router) handleWriteResponse(opID uint64, resp ClientResponse) ([][]byte
 	}
 }
 
-// hold parks an operation with attempts left when it is too soon to ask the
-// member at index to, after the one at index from sent it on. Tick sends the
-// attempt when the wait is over.
-func (r *Router) hold(rot *rotState, from, to int, hinted bool, attemptsLeft int) bool {
-	if r.now == 0 || attemptsLeft == 0 {
+// hold parks an operation, or a leg of one, with attempts left when it is too
+// soon to ask its target, after the one at index from sent it on. Tick sends
+// the attempt when the wait is over.
+func (r *Router) hold(c *course, from int, hinted bool) bool {
+	if r.now == 0 || c.attemptsLeft == 0 {
 		return false
 	}
-	wait := rot.pace.next(from, to, hinted, r.probeTicks)
+	wait := c.pace.next(from, c.targetIdx, hinted, r.probeTicks)
 	if wait == 0 {
 		return false
 	}
-	rot.holdUntil = r.now + wait
+	c.holdUntil = r.now + wait
 	return true
 }
 
-// redirectWrite advances one write past a NotLeader. With rotation on, a hint
-// back to a suppressed mute leader is not obeyed: the operation parks and Tick
-// probes a peer at the paced cadence until the cooldown heals or the hint points
-// elsewhere. Any usable hint is obeyed, and a hintless answer rotates to the next
-// live member, which reduces to the plain round-robin when nothing is suppressed.
-func (r *Router) redirectWrite(opID uint64, o *routeOp, hint cluster.NodeID) ([][]byte, error) {
-	from, group := o.targetIdx, r.shards.Groups[o.shard].Nodes
-	if r.rotateOnTimeout && r.hintSuppressed(&o.rot, hint) {
-		o.rot.holdUntil = r.now + r.probeTicks
-		o.targetIdx = nextLiveTarget(group, from, &o.rot, o.rot.holdUntil)
-		return nil, nil
-	}
+// redirect aims an operation, or a leg of one, past a NotLeader, and reports
+// whether it is parked until it is time for its next attempt. Any usable hint
+// is obeyed, and a hintless answer moves on to the next member.
+func (r *Router) redirect(c *course, hint cluster.NodeID) (parked bool) {
+	from, group := c.targetIdx, r.shards.Groups[c.shard].Nodes
 	pos, hinted := groupIndex(group, hint)
 	if !hinted {
 		// No usable hint: zero means the replica knows no leader, and an id
-		// outside the group cannot be obeyed. Probe the next live member.
-		pos = nextLiveTarget(group, from, &o.rot, r.now)
+		// outside the group cannot be obeyed.
+		pos = (from + 1) % len(group)
 	}
-	o.targetIdx = pos
-	if r.hold(&o.rot, from, pos, hinted, o.attemptsLeft) {
-		return nil, nil
-	}
-	return r.emitAttempt(opID, o)
+	c.targetIdx = pos
+	return r.hold(c, from, hinted)
 }
 
 // handleSearchResponse advances or completes one leg of a search. A leg's OK
@@ -769,9 +694,6 @@ func (r *Router) handleSearchResponse(opID uint64, leg int, resp ClientResponse)
 		return nil, nil
 	}
 	lg := &o.legs[leg]
-	if r.rotateOnTimeout {
-		lg.rot.timeouts = 0 // any answer proves this target is not silent
-	}
 	switch resp.Status {
 	case StatusOK:
 		r.leaders[lg.shard] = lg.targetIdx
@@ -793,39 +715,19 @@ func (r *Router) handleSearchResponse(opID uint64, leg int, resp ClientResponse)
 		return nil, nil
 	case StatusNotLeader:
 		lg.lastRetryable = StatusNotLeader
-		return r.redirectLeg(opID, o, leg, resp.Leader)
+		if r.redirect(&lg.course, resp.Leader) {
+			return nil, nil
+		}
+		return r.emitLegAttempt(opID, o, leg)
 	case StatusNotReady:
 		lg.lastRetryable = StatusNotReady
-		if r.hold(&lg.rot, lg.targetIdx, lg.targetIdx, true, lg.attemptsLeft) {
+		if r.hold(&lg.course, lg.targetIdx, true) {
 			return nil, nil
 		}
 		return r.emitLegAttempt(opID, o, leg)
 	default:
 		return nil, fmt.Errorf("naylamp: router got an unknown status %d", resp.Status)
 	}
-}
-
-// redirectLeg advances one search leg past a NotLeader, the search-side mirror of
-// redirectWrite: a hint back to a suppressed mute leader parks the leg for a paced
-// probe, any usable hint is obeyed, and a hintless answer rotates to the next live
-// member.
-func (r *Router) redirectLeg(opID uint64, o *searchOp, leg int, hint cluster.NodeID) ([][]byte, error) {
-	lg := &o.legs[leg]
-	from, group := lg.targetIdx, r.shards.Groups[lg.shard].Nodes
-	if r.rotateOnTimeout && r.hintSuppressed(&lg.rot, hint) {
-		lg.rot.holdUntil = r.now + r.probeTicks
-		lg.targetIdx = nextLiveTarget(group, from, &lg.rot, lg.rot.holdUntil)
-		return nil, nil
-	}
-	pos, hinted := groupIndex(group, hint)
-	if !hinted {
-		pos = nextLiveTarget(group, from, &lg.rot, r.now)
-	}
-	lg.targetIdx = pos
-	if r.hold(&lg.rot, from, pos, hinted, lg.attemptsLeft) {
-		return nil, nil
-	}
-	return r.emitLegAttempt(opID, o, leg)
 }
 
 // Result reports an operation's outcome once, then forgets it, exactly like

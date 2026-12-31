@@ -66,7 +66,7 @@ func runClient(args []string) {
 	fs.IntVar(&k, "k", 10, "number of neighbors to return for search")
 	fs.IntVar(&dim, "dim", 3, "vector dimension")
 	fs.DurationVar(&deadline, "deadline", 5*time.Second, "deadline for the operation's result")
-	fs.BoolVar(&serviceHealth, "service-health", false, "drive a continuous ticked load over one rotating router; off by default, one feature with the node -service-health, so enable both or neither")
+	fs.BoolVar(&serviceHealth, "service-health", false, "drive a continuous ticked load over one router, which asks the nodes who leads when the leader does not answer; off by default, one feature with the node -service-health, so give it to every node and every client of the group, or to none")
 	fs.BoolVar(&timing, "timing", false, "print one timing line per operation to stdout, after the result; off by default, and off means byte-identical output")
 	fs.IntVar(&count, "count", 1, "how many times to run the operation, one after another, each with its own deadline, up to the first that fails; under -service-health, how many the load issues within the deadline")
 	fs.DurationVar(&tick, "tick", 10*time.Millisecond, "logical tick period, matching the node -tick")
@@ -147,7 +147,7 @@ func runClient(args []string) {
 	s := &session{groups: parsed, swap: swap, tr: tr, op: op, emit: emit, describe: describe, tick: tick, deadline: deadline, timing: timing}
 
 	// Under -service-health the client runs a different recovery: one long-lived
-	// router with timeout rotation on, ticked so the rotation and peer probe wake,
+	// router with the signal on, ticked so that it asks who leads when it has to,
 	// carrying a continuous load. It never returns.
 	if serviceHealth {
 		s.runReach(count)
@@ -273,22 +273,20 @@ func (s *session) printTiming(status string, started time.Time, gen int) {
 }
 
 // runReach drives the service-health load and exits. It keeps one router
-// host alive for the whole run with timeout rotation on, advances that host's
-// logical clock from a ticker at the node tick cadence so the rotation and the
-// paced peer probe wake, and re-issues the operation up to count times within the
-// deadline. A single operation cannot unseat a mute leader: it retires exhausted
-// after its bounded per-view retries, before the leader's multi-window step-down
-// completes, so the load issues a fresh operation the moment the last one
-// exhausts, exactly as the router host contract expects of a caller past a
-// budget. It prints the first success and a final tally, and exits 0 if any
+// host alive for the whole run with the signal on, advances that host's logical
+// clock from a ticker at the node tick cadence so that it asks who leads when it
+// has to, and re-issues the operation up to count times within the deadline. An
+// operation can exhaust its attempts while a mute leader steps down and another
+// is elected, so the load issues a fresh one then, exactly as the router host
+// contract expects of a caller past a budget.
+// It prints the first success and a final tally, and exits 0 if any
 // operation was served StatusOK, the recovery observed end to end, or 1 if the
 // deadline elapsed with none served. It does not stop at the first success, so
 // the same run also sustains the healthy-load control, where every operation is
 // served and the leader must never step down.
 func (s *session) runReach(count int) {
-	// One rotating router host for the whole run. Generation 0 is the identity view,
-	// because the router's own timeout rotation, not a rebuilt view, moves the target
-	// here; the view is rebuilt only in run.
+	// One router host for the whole run. Generation 0 is the identity view, because
+	// here the router finds the leader by itself; the view is rebuilt only in run.
 	rh, verr := s.view(0, firstRequest(), true)
 	if verr != nil {
 		fmt.Fprintf(os.Stderr, "client: %v\n", verr)
@@ -420,15 +418,14 @@ func firstRequest() uint64 {
 // view builds the router host for one re-emission generation: each shard's
 // nodes rotated gen positions, so a fresh emission tries a different member
 // first, over the shared transport, with the trampoline pointed at the new
-// handler. When rotate is false the router has no timeout rotation, because run
-// takes another view instead. When it is true, the router rotates its target on a
-// timeout and suppresses hints, with the default tunings, so a ticked host
-// recovers from a mute leader. first is the request id that the router begins at.
+// handler. health is whether the router has the service-health signal on, so that
+// a ticked host recovers from a mute leader. run takes another view instead. first
+// is the request id that the router begins at.
 //
 // The clock of the router has begun when this returns. Until its first tick a
 // router does not wait between two attempts, and it would spend them all at once
 // on a group that is electing a leader.
-func (s *session) view(gen int, first uint64, rotate bool) (*naylamp.RouterHost, error) {
+func (s *session) view(gen int, first uint64, health bool) (*naylamp.RouterHost, error) {
 	shardGroups := make([]cluster.Config, len(s.groups))
 	for i, g := range s.groups {
 		rotated := rotateNodes(g, gen)
@@ -439,7 +436,7 @@ func (s *session) view(gen int, first uint64, rotate bool) (*naylamp.RouterHost,
 		}
 		shardGroups[i] = cluster.Config{Nodes: nodes}
 	}
-	router, err := naylamp.NewRouterWithOptions(clientID, cluster.ShardMap{Groups: shardGroups}, naylamp.RouterOptions{FirstRequest: first, RotateOnTimeout: rotate})
+	router, err := naylamp.NewRouterWithOptions(clientID, cluster.ShardMap{Groups: shardGroups}, naylamp.RouterOptions{FirstRequest: first, ServiceHealth: health})
 	if err != nil {
 		return nil, fmt.Errorf("build router: %w", err)
 	}

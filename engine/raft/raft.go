@@ -78,21 +78,20 @@ type Options struct {
 	// two election timeouts in a row, so an isolated leader releases the term
 	// instead of holding it mute forever. Its zero value is off.
 	CheckQuorum bool
-	// ServiceHealth makes a leader step down when a peer reports having reached a
-	// client this window while the leader itself reached none, sustained for the
-	// hysteresis window count: the case where a leader still holds quorum with its
-	// peers but has gone mute toward clients, which CheckQuorum cannot see. Its
-	// zero value is off: no bit is stamped, no set is kept, and no leader ever
-	// steps down for it. It is only sound paired with the client router's timeout
-	// rotation, which is what stops a redirect hint from bouncing a stuck client
-	// straight back to the mute leader; enabling the signal without that rotation
-	// lets the recovery deadlock, so the two are one feature and must be turned on
-	// together. It also stamps a flag bit that a build which does not know it
+	// ServiceHealth makes a leader step down when clients go on telling its peers,
+	// for two election timeouts, that they do not hear it, and none has told it in
+	// the last five that it does: the case where a leader still holds quorum with
+	// its peers but has gone mute toward clients, which CheckQuorum cannot see. It
+	// takes the word of the clients, because a node cannot tell an answer that
+	// arrived from one that it only sent. Its zero value is off: no bit is
+	// stamped, and no leader ever steps down for it. The other half of it is the
+	// option of the same name of the client's router, and the two must be turned
+	// on together. It also stamps a flag bit that a build which does not know it
 	// rejects, so enabling it across a fleet of mixed builds is unsupported (see
-	// flagReached).
+	// flagUnheard).
 	ServiceHealth bool
-	// ServiceHealthWindows overrides the ServiceHealth hysteresis window count for
-	// tuning under simulation; its zero value falls back to the default.
+	// ServiceHealthWindows is how many election timeouts that takes, for tuning
+	// under simulation; its zero value falls back to the default.
 	ServiceHealthWindows int
 }
 
@@ -108,13 +107,17 @@ func DefaultOptions() Options { return Options{ElectionTicks: 10, HeartbeatTicks
 // genuine isolation within a bounded number of windows.
 const defaultCheckQuorumWindows = 2
 
-// defaultServiceHealthWindows is how many consecutive windows a leader must see
-// a peer reaching a client while it reaches none before it steps down. Two
-// windows of hysteresis absorb the healthy first-contact case, a client's first
-// request landing on a follower that frames a redirect (turning its bit on) one
-// window before the leader has served that client, which a one-window check
-// would misread as the leader having gone mute.
+// defaultServiceHealthWindows is for how many election timeouts clients say
+// that they do not hear a leader before it steps down. A peer repeats for one
+// of them what a client told it, so two are more than one word explains, such
+// as the one of a client that then ends.
 const defaultServiceHealthWindows = 2
+
+// heardTimeouts is for how many election timeouts a leader stays after a client
+// says that it hears it, or after it was elected, whatever others say. A client
+// says it when it asks again after an answer, so one that asks in every three
+// of them keeps the leader that answers it.
+const heardTimeouts = 5
 
 // snapChunkSize bounds one snapshot chunk on the wire, well below the
 // envelope payload cap so framing overhead never pushes a chunk over it.
@@ -228,20 +231,17 @@ type Raft struct {
 	failedWindows      int
 	checkQuorumWindows int
 
-	// ServiceHealth state. clientReached is this node's own bit: it framed an
-	// answer to a client within the current window, set through NoteClientReached
-	// and window-cleared like recentActive. A follower stamps it on its outbound
-	// MsgAppResp; the leader reads its own copy locally. reachedClient is the
-	// leader-only set of peers whose MsgAppResp carried that bit this window, the
-	// structural parallel to recentActive. reachElapsed counts ticks toward the
-	// next window evaluation and reachFailedWindows counts consecutive windows the
-	// cede condition held, toward the hysteresis threshold serviceHealthWindows.
-	// All are reset in becomeLeader and becomeFollower, so none survives a role
-	// change, and all stay nil or zero while the option is off.
-	reachedClient        map[cluster.NodeID]bool
-	clientReached        bool
-	reachElapsed         int
-	reachFailedWindows   int
+	// ServiceHealth state. unheardTicks is for how many ticks more this node says,
+	// on each MsgAppResp, that a client does not hear its leader. A leader has a
+	// run while its peers say so: muteTicks is how long ago it began, or zero when
+	// there is none, and quietTicks how long ago a peer last said it. heardTicks
+	// is for how many ticks more it stays all the same, because a client hears it.
+	// becomeFollower clears them, so none survives a leadership, and all stay zero
+	// while the option is off.
+	unheardTicks         int
+	muteTicks            int
+	quietTicks           int
+	heardTicks           int
 	serviceHealthWindows int
 
 	votes map[cluster.NodeID]bool
@@ -461,30 +461,13 @@ func (r *Raft) Tick() Ready {
 				}
 			}
 		}
-		if r.opts.ServiceHealth {
-			r.reachElapsed++
-			if r.reachElapsed >= r.opts.ElectionTicks {
-				r.reachElapsed = 0
-				// Evaluate before sweeping, the same order CheckQuorum uses above:
-				// a peer reached a client this window and this leader reached none.
-				ceding := len(r.reachedClient) > 0 && !r.clientReached
-				r.sweepReached()
-				if ceding {
-					r.reachFailedWindows++
-					if r.reachFailedWindows >= r.serviceHealthWindows {
-						// The leader has been mute toward clients while a peer served
-						// them for serviceHealthWindows straight: step down at the
-						// same term with no known leader and emit nothing, byte for
-						// byte the CheckQuorum branch above, so a late heartbeat does
-						// not re-pin a follower's lease and block the election that
-						// must now happen.
-						r.stepDown(LostClient)
-						return r.ready(nil)
-					}
-				} else {
-					r.reachFailedWindows = 0
-				}
-			}
+		if r.muteForTooLong() {
+			// Step down at the same term with no known leader and emit nothing, as
+			// above. This node stands for election one timeout later than it
+			// would, so that a peer, which the clients do hear, stands first.
+			r.stepDown(LostClient)
+			r.electionElapsed = -r.opts.ElectionTicks
+			return r.ready(nil)
 		}
 		for _, p := range r.followers {
 			if p.awaited {
@@ -497,14 +480,8 @@ func (r *Raft) Tick() Ready {
 			msgs = r.heartbeats()
 		}
 	} else {
-		if r.opts.ServiceHealth {
-			r.reachElapsed++
-			if r.reachElapsed >= r.opts.ElectionTicks {
-				r.reachElapsed = 0
-				// A non-leader keeps only its own bit, window-cleared so it never
-				// stamps a stale reach onto a later MsgAppResp.
-				r.clientReached = false
-			}
+		if r.unheardTicks > 0 {
+			r.unheardTicks--
 		}
 		r.electionElapsed++
 		if r.electionElapsed >= r.randomizedTimeout {
@@ -547,34 +524,59 @@ func (r *Raft) sweepActive() {
 	r.recentActive = make(map[cluster.NodeID]bool, len(r.cfg.Nodes)-1)
 }
 
-// NoteClientReached records that this node framed an answer to a client within
-// the current window. A follower stamps the resulting bit on its next MsgAppResp
-// so a leader learns the peer is reaching clients; the leader reads its own copy
-// locally when it evaluates whether to cede. It is a no-op while the
-// service-health option is off, so the runtime may call it on every client
-// answer without a branch of its own.
-func (r *Raft) NoteClientReached() {
+// NoteUnheard records that a client says that it does not hear a node, and that
+// it hears others of the group. When that node is the leader of this one, it is
+// told on every MsgAppResp of one election timeout. It is a no-op while the
+// service-health option is off, and so is NoteHeard, so the runtime may call
+// them without a branch of its own.
+func (r *Raft) NoteUnheard(node cluster.NodeID) {
+	if r.opts.ServiceHealth && node != cluster.None && node == r.leader {
+		r.unheardTicks = r.opts.ElectionTicks
+	}
+}
+
+// NoteHeard records that a client says that it hears this node. A leader that
+// some client hears is not mute.
+func (r *Raft) NoteHeard() {
 	if r.opts.ServiceHealth {
-		r.clientReached = true
+		r.heardTicks = heardTimeouts * r.opts.ElectionTicks
 	}
 }
 
-// markReached folds a peer's reached bit into the leader's window set, the
-// structural parallel to markActive. It is a no-op off the leader or while the
-// option is off, where reachedClient is nil.
-func (r *Raft) markReached(from cluster.NodeID) {
-	if r.reachedClient != nil {
-		r.reachedClient[from] = true
+// markUnheard takes note that a peer says that a client does not hear this
+// leader.
+func (r *Raft) markUnheard() {
+	if r.opts.ServiceHealth {
+		r.muteTicks = max(r.muteTicks, 1)
+		r.quietTicks = 0
 	}
 }
 
-// sweepReached clears the leader's reach set and its own bit at a
-// window boundary, the parallel to sweepActive, so each window measures
-// only itself: a peer that reached a client three windows ago must not
-// make the leader cede now.
-func (r *Raft) sweepReached() {
-	r.reachedClient = make(map[cluster.NodeID]bool, len(r.cfg.Nodes)-1)
-	r.clientReached = false
+// muteForTooLong advances the run of a leader by one tick, and reports whether
+// clients have been saying for serviceHealthWindows election timeouts that they
+// do not hear it, while none has said lately that it does. A peer has to say it
+// once more at the end, so a word that is followed by no other does not make a
+// leader step down. As much time in which none says it ends the run.
+//
+// The run is counted from its first word and not in windows of the clock of the
+// leader. A client asks a peer about once in each timeout, so where all the
+// clocks go at one pace, a word that falls badly in a window does so in every
+// round of the client, and the leader could stay for ever.
+func (r *Raft) muteForTooLong() bool {
+	r.heardTicks = max(r.heardTicks-1, 0)
+	if r.muteTicks == 0 {
+		return false
+	}
+	limit := r.serviceHealthWindows * r.opts.ElectionTicks
+	if r.heardTicks == 0 && r.quietTicks == 0 && r.muteTicks >= limit {
+		return true
+	}
+	r.muteTicks++
+	r.quietTicks++
+	if r.quietTicks >= limit {
+		r.muteTicks = 0
+	}
+	return false
 }
 
 // Propose appends data to the leader's log and starts replicating it,
@@ -687,10 +689,7 @@ func (r *Raft) becomeFollower(term uint64, leader cluster.NodeID) {
 	r.recentActive = nil
 	r.checkElapsed = 0
 	r.failedWindows = 0
-	r.reachedClient = nil
-	r.clientReached = false
-	r.reachElapsed = 0
-	r.reachFailedWindows = 0
+	r.unheardTicks, r.muteTicks, r.quietTicks, r.heardTicks = 0, 0, 0, 0
 	r.resetElectionTimer()
 }
 
@@ -813,18 +812,7 @@ func (r *Raft) becomeLeader() []Message {
 			}
 		}
 	}
-	r.reachElapsed = 0
-	r.reachFailedWindows = 0
-	r.reachedClient = nil
-	r.clientReached = false
-	if r.opts.ServiceHealth {
-		// A fresh leader starts with an empty reach set. Unlike CheckQuorum there is
-		// nothing to seed: even if a peer's bit lands during the first window and the
-		// cede condition holds, the hysteresis means one window only raises the
-		// counter and never steps the leader down, so the healthy first-contact case
-		// is carried by serviceHealthWindows rather than by a seed.
-		r.reachedClient = make(map[cluster.NodeID]bool, len(r.cfg.Nodes)-1)
-	}
+	r.NoteHeard() // the clients that hear it have not found it yet
 	r.followers = make(map[cluster.NodeID]*progress, len(r.cfg.Nodes)-1)
 	for _, peer := range r.cfg.Peers(r.id) {
 		r.followers[peer] = r.newProgress(r.log.LastIndex() + 1)
@@ -882,13 +870,13 @@ func (r *Raft) handleVoteResp(m Message) []Message {
 // actually confirmed (a longer stale tail must not ride along).
 func (r *Raft) handleApp(m Message) Message {
 	r.recognizeLeader(m.From)
-	// reached carries this node's own window bit back to the leader on the same
-	// MsgAppResp, granted or not; it stays false unless the option is enabled.
-	reached := r.opts.ServiceHealth && r.clientReached
+	// unheard tells the leader on the same MsgAppResp, granted or not, that a
+	// client does not hear it; it stays false unless the option is enabled.
+	unheard := r.unheardTicks > 0
 	lastNew := m.LogIndex + uint64(len(m.Entries))
 	first := r.log.firstNew(m.Entries)
 	if _, ok := r.log.TryAppend(m.LogIndex, m.LogTerm, m.Entries); !ok {
-		return Message{Kind: MsgAppResp, From: r.id, To: m.From, Term: r.hs.Term, LogIndex: m.LogIndex, LastIndex: r.log.LastIndex(), ReadCtx: m.ReadCtx, Reached: reached}
+		return Message{Kind: MsgAppResp, From: r.id, To: m.From, Term: r.hs.Term, LogIndex: m.LogIndex, LastIndex: r.log.LastIndex(), ReadCtx: m.ReadCtx, Unheard: unheard}
 	}
 	if first != 0 && first <= r.stableTo {
 		// The batch replaced entries that storage already has, so they are
@@ -903,7 +891,7 @@ func (r *Raft) handleApp(m Message) Message {
 		r.hs.Commit = commit
 		r.dirty = true
 	}
-	return Message{Kind: MsgAppResp, From: r.id, To: m.From, Term: r.hs.Term, Granted: true, LastIndex: lastNew, ReadCtx: m.ReadCtx, Reached: reached}
+	return Message{Kind: MsgAppResp, From: r.id, To: m.From, Term: r.hs.Term, Granted: true, LastIndex: lastNew, ReadCtx: m.ReadCtx, Unheard: unheard}
 }
 
 // recognizeLeader is the shared reaction to leader traffic at the current
@@ -920,6 +908,13 @@ func (r *Raft) recognizeLeader(from cluster.NodeID) {
 		r.leader = from
 		r.prevotes = nil
 		r.resetElectionTimer()
+		if r.unheardTicks > 0 {
+			// A client hears this node and not its leader, so if the leader steps
+			// down, this node had better stand for election before one that no client
+			// hears. It halves what it drew over ElectionTicks, so that several nodes
+			// like it still do not all stand at the same time.
+			r.randomizedTimeout -= (r.randomizedTimeout - r.opts.ElectionTicks) / 2
+		}
 	}
 }
 
@@ -1028,8 +1023,8 @@ func (r *Raft) handleAppResp(m Message) []Message {
 		return nil
 	}
 	r.markActive(m.From)
-	if m.Reached {
-		r.markReached(m.From)
+	if m.Unheard {
+		r.markUnheard()
 	}
 	p := r.followers[m.From]
 	if m.ReadCtx > p.readAck {

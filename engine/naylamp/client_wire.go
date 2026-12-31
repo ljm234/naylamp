@@ -32,6 +32,12 @@ const (
 	ReqDelete ClientOp = 2
 	// ReqSearch asks for the k nearest neighbors of a query vector.
 	ReqSearch ClientOp = 3
+	// ReqLeader asks a node which one leads its group, and it answers at once. The
+	// id that it carries, when it is not zero, is the one of the leader that this
+	// node named before and that this client does not hear. Its request id is the
+	// tick at which it was sent. Only a client with the service-health signal on
+	// sends it.
+	ReqLeader ClientOp = 4
 )
 
 // ClientStatus is the outcome a response reports.
@@ -49,17 +55,24 @@ const (
 	// StatusInvalidArgument rejects a malformed request without touching the
 	// state machine; the caller fixes its input.
 	StatusInvalidArgument ClientStatus = 4
+	// StatusLeader answers a ReqLeader: Leader is the node that leads, or zero
+	// when the one that answers knows of none.
+	StatusLeader ClientStatus = 5
 )
 
 // ClientRequest is one decoded client operation. Unused fields are zero and
 // the codec enforces it: a delete carries neither k nor a vector, an upsert no
-// k, a search no id.
+// k, a search no id, and a ReqLeader neither k nor a vector.
 type ClientRequest struct {
 	Op    ClientOp
 	ReqID uint64
 	ID    uint64
 	K     uint32
 	Vec   []float32
+	// Heard says that an answer of the node that gets this request came to the
+	// client not long ago. It is for the service-health signal, and only a client
+	// that has it on says it.
+	Heard bool
 }
 
 // ClientResponse is one decoded reply, keyed to a request by ReqID.
@@ -85,7 +98,7 @@ var ErrMalformedClientMessage = errors.New("naylamp: malformed client message bo
 // travel in the cluster envelope, which already frames and checksums the whole
 // message.
 //
-//	op     uint8  (1 upsert, 2 delete, 3 search)
+//	op     uint8  (1 upsert, 2 delete, 3 search, 4 leader; bit 7 heard)
 //	reqID  uint64
 //	id     uint64
 //	k      uint32
@@ -95,7 +108,8 @@ var ErrMalformedClientMessage = errors.New("naylamp: malformed client message bo
 // Client response body, little-endian.
 //
 //	reqID     uint64
-//	status    uint8  (1 ok, 2 not leader, 3 not ready, 4 invalid argument)
+//	status    uint8  (1 ok, 2 not leader, 3 not ready, 4 invalid argument,
+//	          5 leader)
 //	leader    uint64
 //	index     uint64
 //	count     uint32
@@ -104,6 +118,8 @@ const (
 	clientReqHeaderSize  = 1 + 8 + 8 + 4 + 4
 	clientRespHeaderSize = 8 + 1 + 8 + 8 + 4
 	neighborFixedSize    = 8 + 4
+
+	reqHeard = 1 << 7
 )
 
 // MaxNeighbors is the most neighbors that a search can ask for: as many as fit in
@@ -117,7 +133,11 @@ func EncodeClientRequest(from, to cluster.NodeID, r ClientRequest) ([]byte, erro
 	body := make([]byte, 0, clientReqHeaderSize+4*len(r.Vec))
 	var scratch [8]byte
 
-	body = append(body, byte(r.Op))
+	op := byte(r.Op)
+	if r.Heard {
+		op |= reqHeard
+	}
+	body = append(body, op)
 	binary.LittleEndian.PutUint64(scratch[:8], r.ReqID)
 	body = append(body, scratch[:8]...)
 	binary.LittleEndian.PutUint64(scratch[:8], r.ID)
@@ -149,10 +169,11 @@ func DecodeClientRequest(env cluster.Envelope) (ClientRequest, error) {
 		return ClientRequest{}, fmt.Errorf("%w: %d bytes", ErrMalformedClientMessage, len(b))
 	}
 	r := ClientRequest{
-		Op:    ClientOp(b[0]),
+		Op:    ClientOp(b[0] &^ reqHeard),
 		ReqID: binary.LittleEndian.Uint64(b[1:9]),
 		ID:    binary.LittleEndian.Uint64(b[9:17]),
 		K:     binary.LittleEndian.Uint32(b[17:21]),
+		Heard: b[0]&reqHeard != 0,
 	}
 	count := binary.LittleEndian.Uint32(b[21:25])
 	rest := len(b) - clientReqHeaderSize
@@ -172,6 +193,10 @@ func DecodeClientRequest(env cluster.Envelope) (ClientRequest, error) {
 	case ReqSearch:
 		if r.ID != 0 {
 			return ClientRequest{}, fmt.Errorf("%w: search carries a nonzero id", ErrMalformedClientMessage)
+		}
+	case ReqLeader:
+		if r.K != 0 || count != 0 {
+			return ClientRequest{}, fmt.Errorf("%w: a question carries search state", ErrMalformedClientMessage)
 		}
 	default:
 		return ClientRequest{}, fmt.Errorf("%w: unknown op %d", ErrMalformedClientMessage, r.Op)
@@ -248,9 +273,9 @@ func DecodeClientResponse(env cluster.Envelope) (ClientResponse, error) {
 		if r.Index != 0 && count != 0 {
 			return ClientResponse{}, fmt.Errorf("%w: ok is both a write and a search", ErrMalformedClientMessage)
 		}
-	case StatusNotLeader:
+	case StatusNotLeader, StatusLeader:
 		if r.Index != 0 || count != 0 {
-			return ClientResponse{}, fmt.Errorf("%w: not-leader carries write or search state", ErrMalformedClientMessage)
+			return ClientResponse{}, fmt.Errorf("%w: status %d carries write or search state", ErrMalformedClientMessage, r.Status)
 		}
 	case StatusNotReady, StatusInvalidArgument:
 		if r.Leader != 0 || r.Index != 0 || count != 0 {

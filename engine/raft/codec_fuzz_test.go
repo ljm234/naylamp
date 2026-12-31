@@ -12,7 +12,7 @@ import (
 func FuzzDecodeMsg(f *testing.F) {
 	for _, m := range []Message{
 		{Kind: MsgApp, From: 2, To: 1, Term: 9, LogIndex: 3, LogTerm: 8, Commit: 3, Entries: []Entry{{Index: 4, Term: 9, Data: []byte("a")}, {Index: 5, Term: 9}}},
-		{Kind: MsgAppResp, From: 2, To: 1, Term: 9, LastIndex: 5, ReadCtx: 7, Granted: true, Reached: true},
+		{Kind: MsgAppResp, From: 2, To: 1, Term: 9, LastIndex: 5, ReadCtx: 7, Granted: true, Unheard: true},
 		{Kind: MsgSnap, From: 2, To: 1, Term: 9, LogIndex: 5, LogTerm: 9, Offset: 4, Chunk: []byte("state"), Done: true},
 	} {
 		frame, err := EncodeMsg(m)

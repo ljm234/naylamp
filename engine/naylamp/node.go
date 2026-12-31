@@ -53,15 +53,14 @@ var ErrInvalidArgument = errors.New("naylamp: invalid argument")
 // one; 0 disables compaction entirely.
 type NodeOptions struct {
 	CompactEvery uint64
-	// ServiceHealth turns on the self-declared client-reach signal in the core:
-	// this node stamps a bit on its MsgAppResp when it framed a client answer this
-	// window, and as a leader it steps down when a peer is reaching clients while
-	// it is not. Its zero value is off. It is only sound paired with the client
-	// router's timeout rotation (see the router's RotateOnTimeout), so the two are
-	// enabled together or not at all.
+	// ServiceHealth turns on the service-health signal in the core: this node says
+	// on its MsgAppResp that a client does not hear the leader, and as a leader it
+	// steps down when its peers go on saying so while no client says that it hears
+	// it. Its zero value is off. The clients say it when their router has the
+	// option of the same name, so the two are enabled together or not at all.
 	ServiceHealth bool
-	// ServiceHealthWindows overrides the reach signal's hysteresis window count
-	// for tuning under simulation; its zero value uses the core default.
+	// ServiceHealthWindows is how many election timeouts that takes, for tuning
+	// under simulation; its zero value uses the core default.
 	ServiceHealthWindows int
 	// ApplyLater leaves the committed entries and the confirmed reads for Apply,
 	// instead of working through them inside the call that brought them. Adding a
@@ -330,8 +329,14 @@ func (n *Node) handleClientRequest(env cluster.Envelope) ([][]byte, error) {
 		}
 		return nil, refusal{err}
 	}
+	if req.Heard {
+		n.core.NoteHeard()
+	}
 
 	switch req.Op {
+	case ReqLeader:
+		n.core.NoteUnheard(cluster.NodeID(req.ID))
+		return n.respond(env.From, ClientResponse{ReqID: req.ReqID, Status: StatusLeader, Leader: n.core.Leader()})
 	case ReqUpsert:
 		if len(req.Vec) != n.dim {
 			return n.respond(env.From, ClientResponse{ReqID: req.ReqID, Status: StatusInvalidArgument})
@@ -398,22 +403,10 @@ func (n *Node) beginClientSearch(from cluster.NodeID, reqID uint64, query []floa
 	return n.processReady(rd)
 }
 
-// frameClientResponse frames one response to a client, first noting the framing
-// as a service-health reach for the current window. Every client answer funnels
-// through here, and every call is a response to a client by construction (the
-// destination is always the requester's id), so the reach bit turns on for any
-// answer this node hands a client, a redirect included. The core keeps and
-// windows the bit, stamps it on this node's outbound MsgAppResp, and on a leader
-// reads it locally; the note is a no-op while the option is off.
-func (n *Node) frameClientResponse(to cluster.NodeID, resp ClientResponse) ([]byte, error) {
-	n.core.NoteClientReached()
-	return EncodeClientResponse(n.id, to, resp)
-}
-
 // respond frames one client response for the requester as this node's outbound
 // set. n.id is the sender; the requester correlates the reply by its reqID.
 func (n *Node) respond(to cluster.NodeID, resp ClientResponse) ([][]byte, error) {
-	frame, err := n.frameClientResponse(to, resp)
+	frame, err := EncodeClientResponse(n.id, to, resp)
 	if err != nil {
 		return nil, err
 	}
@@ -547,11 +540,11 @@ func (n *Node) Leader() cluster.NodeID { return n.core.Leader() }
 func (n *Node) Role() raft.Role { return n.core.Role() }
 
 // ConsensusState is one replica's standing in consensus: the role it plays, the
-// node it believes leads, the term it is in, and why it lost the lead when it had
-// it. They travel as one value because reading them one at a time can straddle a
-// transition and report a combination that never existed, for example the role
-// sampled while this node still led and the term sampled after a higher one
-// deposed it.
+// node it believes leads, the term it is in, and why it lost the lead when it
+// had it. They travel as one value because reading them one at a time can
+// straddle a transition and report a combination that never existed, for
+// example the role sampled while this node still led and the term sampled after
+// a higher one deposed it.
 type ConsensusState struct {
 	Role   raft.Role
 	Leader cluster.NodeID
@@ -561,7 +554,8 @@ type ConsensusState struct {
 
 // Consensus returns this replica's role, leader and term, and why it lost the
 // lead when it had it, as one value. The core is single threaded and its caller
-// holds the owner's mutex, so the reads here cannot interleave with a transition.
+// holds the owner's mutex, so the reads here cannot interleave with a
+// transition.
 func (n *Node) Consensus() ConsensusState {
 	return ConsensusState{Role: n.core.Role(), Leader: n.core.Leader(), Term: n.core.Term(), Lost: n.core.Lost()}
 }
@@ -753,7 +747,7 @@ func (n *Node) processReady(rd raft.Ready) ([][]byte, error) {
 				stillPending = append(stillPending, ctx)
 				continue
 			}
-			frame, err := n.frameClientResponse(ps.from, ClientResponse{ReqID: ps.reqID, Status: StatusNotLeader, Leader: n.core.Leader()})
+			frame, err := EncodeClientResponse(n.id, ps.from, ClientResponse{ReqID: ps.reqID, Status: StatusNotLeader, Leader: n.core.Leader()})
 			if err != nil {
 				return nil, err
 			}
@@ -824,7 +818,7 @@ func (n *Node) applyCommitted(e raft.Entry) ([]byte, error) {
 	if e.Term != pw.term {
 		resp = ClientResponse{ReqID: pw.reqID, Status: StatusNotLeader, Leader: n.core.Leader()}
 	}
-	return n.frameClientResponse(pw.from, resp)
+	return EncodeClientResponse(n.id, pw.from, resp)
 }
 
 // answerCovered answers the writes parked at the positions that a snapshot
@@ -843,7 +837,7 @@ func (n *Node) answerCovered(index uint64) ([][]byte, error) {
 	for _, at := range covered {
 		pw := n.pendingWrites[at]
 		delete(n.pendingWrites, at)
-		frame, err := n.frameClientResponse(pw.from, ClientResponse{ReqID: pw.reqID, Status: StatusNotLeader, Leader: n.core.Leader()})
+		frame, err := EncodeClientResponse(n.id, pw.from, ClientResponse{ReqID: pw.reqID, Status: StatusNotLeader, Leader: n.core.Leader()})
 		if err != nil {
 			return nil, err
 		}
@@ -876,7 +870,7 @@ func (n *Node) serveSearch(i int) ([]byte, error) {
 	n.searchQueue = append(n.searchQueue[:i], n.searchQueue[i+1:]...)
 	delete(n.pendingSearches, ctx)
 	delete(n.reads, ctx)
-	return n.frameClientResponse(ps.from, ClientResponse{
+	return EncodeClientResponse(n.id, ps.from, ClientResponse{
 		ReqID:     ps.reqID,
 		Status:    StatusOK,
 		Neighbors: n.index.Search(ps.query, ps.k),

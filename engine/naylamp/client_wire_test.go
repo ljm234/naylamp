@@ -20,6 +20,9 @@ func TestClientWire_RequestRoundTrips(t *testing.T) {
 		}},
 		{Op: ReqDelete, ReqID: 8, ID: 42},
 		{Op: ReqSearch, ReqID: 9, K: 1 << 20, Vec: []float32{1, 2, 3}},
+		{Op: ReqUpsert, ReqID: 10, ID: 42, Vec: []float32{1, 2, 3}, Heard: true},
+		{Op: ReqLeader, ReqID: 11},
+		{Op: ReqLeader, ReqID: 12, ID: 3, Heard: true},
 	}
 	for _, want := range reqs {
 		raw, err := EncodeClientRequest(1, 2, want)
@@ -37,6 +40,9 @@ func TestClientWire_RequestRoundTrips(t *testing.T) {
 		if !reflect.DeepEqual(got, want) {
 			t.Fatalf("round-trip mismatch:\n got %+v\nwant %+v", got, want)
 		}
+		if first := env.Payload[0]; want.Heard != (first != byte(want.Op)) {
+			t.Fatalf("%+v begins with %#x", want, first)
+		}
 	}
 }
 
@@ -51,6 +57,8 @@ func TestClientWire_ResponseRoundTrips(t *testing.T) {
 		{ReqID: 5, Status: StatusNotLeader},            // redirect, leader unknown
 		{ReqID: 6, Status: StatusNotReady},             // retryable
 		{ReqID: 7, Status: StatusInvalidArgument},      // caller mistake
+		{ReqID: 8, Status: StatusLeader, Leader: 2},    // who leads
+		{ReqID: 9, Status: StatusLeader},               // and nobody does
 	}
 	for _, want := range resps {
 		raw, err := EncodeClientResponse(2, 1, want)
@@ -111,6 +119,9 @@ func TestClientWire_MalformedFailsLoudly(t *testing.T) {
 		{"delete with a vector", reqBody(byte(ReqDelete), 1, 5, 0, 1, oneFloat)},
 		{"upsert with a k", reqBody(byte(ReqUpsert), 1, 5, 3, 0, nil)},
 		{"search with an id", reqBody(byte(ReqSearch), 1, 9, 0, 0, nil)},
+		{"unknown op, with the bit of heard", reqBody(5|reqHeard, 1, 5, 0, 0, nil)},
+		{"who leads, with a k", reqBody(byte(ReqLeader), 1, 3, 1, 0, nil)},
+		{"who leads, with a vector", reqBody(byte(ReqLeader), 1, 3, 0, 1, oneFloat)},
 	}
 	for _, c := range reqCases {
 		if _, err := DecodeClientRequest(env(c.body)); !errors.Is(err, ErrMalformedClientMessage) {
@@ -131,6 +142,8 @@ func TestClientWire_MalformedFailsLoudly(t *testing.T) {
 		{"ok with a leader hint", respBody(1, byte(StatusOK), 7, 42, 0, nil)},
 		{"ok both write and search", respBody(1, byte(StatusOK), 0, 42, 1, oneNeighbor)},
 		{"not-leader with an index", respBody(1, byte(StatusNotLeader), 7, 5, 0, nil)},
+		{"who leads, with an index", respBody(1, byte(StatusLeader), 7, 5, 0, nil)},
+		{"who leads, with a neighbor", respBody(1, byte(StatusLeader), 7, 0, 1, oneNeighbor)},
 	}
 	for _, c := range respCases {
 		if _, err := DecodeClientResponse(respEnv(c.body)); !errors.Is(err, ErrMalformedClientMessage) {

@@ -31,6 +31,8 @@ jobs:
             run: NAYLAMP_CUT_SEEDS=20000 go test ./naylamp/ -run '^TestPowerDST_Seeded$' -count=1 -v -timeout 120m
           - name: the Raft sweep, 100000 seeds
             run: NAYLAMP_RAFT_SEEDS=100000 go test ./raft/ -run '^TestRaft_SafetyInvariants_Seeded$' -count=1 -v -timeout 60m
+          - name: a leader that a client does not hear, 500 seeds
+            run: NAYLAMP_REACH_SEEDS=500 go test ./naylamp/ -run '^TestServiceHealthDST_' -count=1 -v -timeout 60m
           - name: arbitrary bytes in the place of what comes over the network
             run: ../.github/fuzz.sh 10m
     name: ${{ matrix.name }}

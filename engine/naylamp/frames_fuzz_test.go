@@ -31,6 +31,8 @@ func seedFrames(f *testing.F, from, to cluster.NodeID) {
 		{Op: ReqUpsert, ReqID: 1, ID: 7, Vec: []float32{1, 0, 0}},
 		{Op: ReqDelete, ReqID: 2, ID: 7},
 		{Op: ReqSearch, ReqID: 3, K: 2, Vec: []float32{1, 0, 0}},
+		{Op: ReqUpsert, ReqID: 4, ID: 7, Vec: []float32{1, 0, 0}, Heard: true},
+		{Op: ReqLeader, ID: 1},
 	} {
 		add(EncodeClientRequest(from, to, req))
 	}
@@ -39,6 +41,7 @@ func seedFrames(f *testing.F, from, to cluster.NodeID) {
 		{ReqID: 1, Status: StatusOK},
 		{ReqID: 2, Status: StatusNotLeader, Leader: 2},
 		{ReqID: 3, Status: StatusInvalidArgument},
+		{ReqID: 30, Status: StatusLeader, Leader: 1},
 	} {
 		add(EncodeClientResponse(from, to, resp))
 	}
@@ -67,7 +70,7 @@ func FuzzHost_AFrameOfTheClient(f *testing.F) {
 	f.Fuzz(func(t *testing.T, framed bool, kind uint16, data []byte) {
 		disk := faultio.NewDisk()
 		disk.SkipRealSync()
-		node, err := OpenNode(t.TempDir(), 1, cluster.Config{Nodes: []cluster.NodeAddr{{ID: 1}}}, 3, testRNG(1), NodeOptions{Opener: disk.Opener()})
+		node, err := OpenNode(t.TempDir(), 1, cluster.Config{Nodes: []cluster.NodeAddr{{ID: 1}}}, 3, testRNG(1), NodeOptions{ServiceHealth: true, Opener: disk.Opener()})
 		if err != nil {
 			t.Fatalf("open: %v", err)
 		}
@@ -98,12 +101,13 @@ func FuzzHost_AFrameOfTheClient(f *testing.F) {
 	})
 }
 
-// FuzzRouterHost_AFrameOfAnybody is the same of a client that waits for the answer
-// to a write and to a search. The frame comes from the replica that was asked.
+// FuzzRouterHost_AFrameOfAnybody is the same of a client that waits for the
+// answer to a write and to a search. The frame comes from the replica that was
+// asked, and again when the client asks who leads.
 func FuzzRouterHost_AFrameOfAnybody(f *testing.F) {
 	seedFrames(f, 1, routerID)
 	f.Fuzz(func(t *testing.T, framed bool, kind uint16, data []byte) {
-		router, err := NewRouter(routerID, cluster.ShardMap{Groups: []cluster.Config{{Nodes: []cluster.NodeAddr{{ID: 1}, {ID: 2}}}}})
+		router, err := NewRouterWithOptions(routerID, cluster.ShardMap{Groups: []cluster.Config{{Nodes: []cluster.NodeAddr{{ID: 1}, {ID: 2}}}}}, RouterOptions{ServiceHealth: true})
 		if err != nil {
 			t.Fatalf("new router: %v", err)
 		}
@@ -121,8 +125,12 @@ func FuzzRouterHost_AFrameOfAnybody(f *testing.F) {
 		if _, err = rh.Search([]float32{1, 0, 0}, 3); err != nil {
 			t.Fatalf("search: %v", err)
 		}
-		deliver(1, theFrame(framed, kind, data, 1, routerID))
+		frame := theFrame(framed, kind, data, 1, routerID)
+		deliver(1, frame)
 		for now := range cluster.Tick(200) {
+			if now == 31 {
+				deliver(1, frame)
+			}
 			if terr := rh.Tick(now); terr != nil {
 				t.Fatalf("one frame stopped the client: %v", terr)
 			}
