@@ -10,7 +10,9 @@ A write is acknowledged once a majority of its shard's replicas have it on disk,
 in the Raft log, and the leader has applied it. A replica that restarts rebuilds
 its vectors and its index from that log. Folding a long log into a snapshot is
 implemented and tested, but no command turns it on yet, so the log of a running
-node only grows.
+node only grows. A client that waits too long for an answer sends the write again,
+and the nodes do not tell a repeated write from a new one yet: when the copy
+arrives after another client wrote the same id, it replaces that newer vector.
 
 The cluster is tested in deterministic simulation. One seed fixes every message
 delay, drop and duplicate, every partition, every crash and restart and the speed
