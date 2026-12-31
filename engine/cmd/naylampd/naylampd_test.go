@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -10,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -37,6 +39,7 @@ func TestMain(m *testing.M) {
 		main()
 		return
 	}
+	lastPort.Store(97 * int64(os.Getpid()))
 	os.Exit(m.Run())
 }
 
@@ -61,9 +64,8 @@ func runCommand(t *testing.T, args ...string) (string, int) {
 // material from the environment, dials peers by certificate identity, and forms
 // a quorum.
 //
-// The child binary is built without -race. The detector would instrument this
-// process and not the children, and the logic of the cluster runs under it in
-// the seeded simulation.
+// Under -race the children have the detector too, and the first race that one
+// of them finds ends it: see buildNaylampd.
 func TestNaylampd_QuorumOverLoopback(t *testing.T) {
 	if testing.Short() {
 		t.Skip("multi-process integration test: builds and spawns naylampd, skipped under -short")
@@ -91,12 +93,8 @@ func TestNaylampd_QuorumOverLoopback(t *testing.T) {
 		)
 	}
 
-	// Four pre-assigned loopback ports: three nodes and the client. Each is
-	// reserved by binding an ephemeral port and releasing it, then handed to a
-	// child. There is a TOCTOU gap between release and the child binding the same
-	// port; on a loopback test host with no competing binders it is not observed,
-	// and it is the standard way to give a child a concrete address it must be
-	// dialable by before it starts, since peers are wired at launch.
+	// Four loopback ports, for three nodes and the client. They are chosen here,
+	// because each process has to know the ones of the others when it starts.
 	nodeAddrs := []string{freePort(t), freePort(t), freePort(t)}
 	clientAddr := freePort(t)
 
@@ -208,6 +206,9 @@ func TestNaylampdClient_ExitStatus(t *testing.T) {
 		{"address taken", []string{"-listen", taken.Addr().String()}, 2, "client: tcp listen"},
 		{"count 0", []string{"-listen", freePort(t), "-count", "0"}, 2, "-count must be at least 1"},
 		{"count 0 with service-health", []string{"-listen", freePort(t), "-count", "0", "-service-health"}, 2, "-count must be at least 1"},
+		{"no caller", []string{"-listen", freePort(t), "-parallel", "0", "-service-health"}, 2, "-parallel must be at least 1"},
+		{"several callers without service-health", []string{"-listen", freePort(t), "-parallel", "2"}, 2, "-parallel applies only under -service-health"},
+		{"a pace below 0", []string{"-listen", freePort(t), "-every", "-1ms"}, 2, "-every must not be negative"},
 		{"no node answers", []string{"-listen", freePort(t)}, 1, "no result within"},
 		{"no node answers the first of two", []string{"-listen", freePort(t), "-count", "2"}, 1, "no result within"},
 	} {
@@ -238,6 +239,94 @@ func TestNaylampdClient_RunsAnOperationSeveralTimes(t *testing.T) {
 		if got, _ := strconv.Atoi(said[k][1]); got <= before {
 			t.Fatalf("a write has index %d after one with %d", got, before)
 		}
+	}
+}
+
+// TestPace has operations of which the third takes longer than the pace. The
+// next one starts when it ends, the ones after that keep the pace, and the last
+// wait ends with its context.
+func TestPace(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const ms = time.Millisecond
+		ctx, cancel := context.WithTimeout(t.Context(), 100*ms)
+		defer cancel()
+		next, began := pace(20*ms), time.Now()
+		var at []time.Duration
+		for next(ctx) {
+			at = append(at, time.Since(began))
+			if len(at) == 3 {
+				time.Sleep(30 * ms)
+			}
+		}
+		if want := []time.Duration{0, 20 * ms, 40 * ms, 70 * ms, 90 * ms}; !slices.Equal(at, want) || time.Since(began) != 100*ms {
+			t.Fatalf("they start at %v and the last wait ends at %v, want %v and 100ms", at, time.Since(began), want)
+		}
+	})
+}
+
+// TestNaylampdClient_KeepsAPace checks -every in the two ways that a client
+// runs an operation many times. A node alone answers in much less than the
+// pace.
+func TestNaylampdClient_KeepsAPace(t *testing.T) {
+	clientAddr := freePort(t)
+	bin, env, addr, _ := startOneNode(t, clientAddr)
+	run := func(args ...string) (string, time.Duration) {
+		t.Helper()
+		began := time.Now()
+		stdout, stderr, err := runNaylampdClient(t, bin, env, append(args, "-listen", clientAddr, "-group", "1="+addr, "-op", "put", "-id", "1", "-vec", "1,0,0", "-every", "100ms")...)
+		if err != nil {
+			t.Fatalf("the client ends with %v: %s", err, stderr)
+		}
+		return stdout, time.Since(began)
+	}
+	if out, took := run("-count", "4", "-deadline", "20s"); strings.Count(out, "ok index=") != 4 || took < 300*time.Millisecond {
+		t.Errorf("four operations take %v and say %q", took, out)
+	}
+	out, took := run("-count", "1000", "-deadline", "3s", "-service-health")
+	tally := regexp.MustCompile(`^service-health first: after_ms=(\d+) op=0 ok index=\d+\nservice-health load: served=(\d+) attempted=(\d+) left_out=0$`)
+	said := tally.FindStringSubmatch(out)
+	if said == nil || took < 3*time.Second {
+		t.Fatalf("a load of three seconds takes %v and says %q", took, out)
+	}
+	after, _ := strconv.Atoi(said[1])
+	served, _ := strconv.Atoi(said[2])
+	attempted, _ := strconv.Atoi(said[3])
+	if after >= 3000 || served < 1 || served > attempted || attempted > 30 {
+		t.Errorf("a load of three seconds, with a pace of ten in each, says %q", out)
+	}
+
+	// Several callers at once, each with a count and a pace of its own. The last
+	// one begins most of a pace after the first, and ends that much later.
+	out, took = run("-count", "3", "-parallel", "20", "-deadline", "20s", "-service-health")
+	if said = tally.FindStringSubmatch(out); said == nil || said[2] != "60" || said[3] != "60" || took < 295*time.Millisecond {
+		t.Errorf("twenty callers with three operations each take %v and say %q", took, out)
+	}
+
+	// The second of these begins after the deadline, so nobody serves it.
+	out, stderr, err := runNaylampdClient(t, bin, env, "-listen", clientAddr, "-group", "1="+addr, "-op", "put", "-id", "1", "-vec", "1,0,0", "-parallel", "2", "-every", "12s", "-deadline", "3s", "-service-health")
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 1 || !strings.HasSuffix(out, "\nservice-health load: served=1 attempted=1 left_out=1") {
+		t.Errorf("a caller that is not served: got %v, %q and %q, want status 1", err, out, stderr)
+	}
+
+	// The node refuses a vector of another width. Asking again cannot mend that,
+	// so the load does not go on until its deadline.
+	began := time.Now()
+	_, stderr, err = runNaylampdClient(t, bin, env, "-listen", clientAddr, "-group", "1="+addr, "-op", "put", "-id", "1", "-dim", "4", "-vec", "1,0,0,0", "-parallel", "2", "-count", "1000", "-every", "100ms", "-deadline", "60s", "-service-health")
+	if !errors.As(err, &exit) || exit.ExitCode() != 1 || stderr != "client: status invalid-argument" || time.Since(began) > 30*time.Second {
+		t.Errorf("a load that the node refuses: got %v and %q after %v, want status 1 at once", err, stderr, time.Since(began))
+	}
+}
+
+// TestNaylampdClient_AsksWhoLeads gives a client a group whose first node does
+// not run. With the service-health signal on, its only operation goes from
+// there to the second one, which says that it leads.
+func TestNaylampdClient_AsksWhoLeads(t *testing.T) {
+	clientAddr := freePort(t)
+	bin, env, addr, _ := startOneNode(t, clientAddr)
+	stdout, stderr, err := runNaylampdClient(t, bin, env, "-listen", clientAddr, "-group", "2="+freePort(t)+",1="+addr, "-op", "put", "-id", "1", "-vec", "1,0,0", "-deadline", "20s", "-service-health")
+	if err != nil || !strings.HasSuffix(stdout, "\nservice-health load: served=1 attempted=1 left_out=0") {
+		t.Errorf("the client ends with %v and says %q and %q, want that it is served", err, stdout, stderr)
 	}
 }
 
@@ -475,8 +564,8 @@ func TestNaylampd_SaysItsCommit(t *testing.T) {
 	}
 }
 
-// pair is a group of two nodes. Each of the two folders of certs has certificates
-// for both, of a CA of its own.
+// pair is a group of two nodes. Each of the two folders of certs has
+// certificates for both and for a client, of a CA of its own.
 type pair struct {
 	bin, dir string
 	addrs    map[uint64]string
@@ -490,15 +579,15 @@ func newPair(t *testing.T) pair {
 		if err != nil {
 			t.Fatalf("new ca: %v", err)
 		}
-		if werr := ca.WritePEM(filepath.Join(p.dir, certs), 1, 2); werr != nil {
+		if werr := ca.WritePEM(filepath.Join(p.dir, certs), 1, 2, uint64(clientID)); werr != nil {
 			t.Fatalf("write certs: %v", werr)
 		}
 	}
 	return p
 }
 
-// start starts one of the two, with more flags if there are any, and returns its
-// log. It ends with the test.
+// start starts one of the two, with more flags if there are any, and returns
+// its log. It ends with the test.
 func (p pair) start(t *testing.T, id uint64, certs string, more ...string) (*exec.Cmd, *safeBuf) {
 	t.Helper()
 	peer := 3 - id
@@ -528,10 +617,10 @@ func says(t *testing.T, log *safeBuf, text string) {
 	}
 }
 
-// TestNaylampdNode_SaysWhyItCannotReachAPeer starts a node whose only peer is not
-// there. A node with a certificate of another CA then takes the place of that
-// peer, and at the end the right one does. The log of the first node has to say
-// each of these things once.
+// TestNaylampdNode_SaysWhyItCannotReachAPeer starts a node whose only peer is
+// not there. A node with a certificate of another CA then takes the place of
+// that peer, and at the end the right one does. The log of the first node has
+// to say each of these things once.
 func TestNaylampdNode_SaysWhyItCannotReachAPeer(t *testing.T) {
 	p := newPair(t)
 	_, log := p.start(t, 1, "ours")
@@ -549,9 +638,9 @@ func TestNaylampdNode_SaysWhyItCannotReachAPeer(t *testing.T) {
 	}
 }
 
-// TestNaylampdNode_SaysWhyItLostTheLead ends the node that does not lead. The one
-// that leads has no majority then, and its line that it is a follower says so. A
-// tick of 50 ms leaves time for a machine that is busy with other tests.
+// TestNaylampdNode_SaysWhyItLostTheLead ends the node that does not lead. The
+// one that leads has no majority then, and its line that it is a follower says
+// so. A tick of 50 ms leaves time for a machine that is busy with other tests.
 func TestNaylampdNode_SaysWhyItLostTheLead(t *testing.T) {
 	p := newPair(t)
 	nodes, logs := map[uint64]*exec.Cmd{}, map[uint64]*safeBuf{}
@@ -577,6 +666,59 @@ func TestNaylampdNode_SaysWhyItLostTheLead(t *testing.T) {
 	term := strings.TrimPrefix(led, fmt.Sprintf("role=leader leader=%d ", leader))
 	if term == led || after != "role=follower leader=0 "+term+" lost=quorum" {
 		t.Fatalf("the last lines of the node that led are %q and %q", led, after)
+	}
+}
+
+// TestNaylampdNode_LeavesWhenAClientDoesNotHearIt has a client tell the node
+// that does not lead, twenty times a second, that it does not hear the one that
+// does. With -service-health that one has to step down for it. It stays without
+// that flag, and when -service-health-windows asks for much more.
+func TestNaylampdNode_LeavesWhenAClientDoesNotHearIt(t *testing.T) {
+	for _, tc := range []struct {
+		flags  []string
+		leaves bool
+	}{
+		{[]string{"-service-health"}, true},
+		{[]string{"-service-health", "-service-health-windows", "1000"}, false},
+		{nil, false},
+	} {
+		p, logs := newPair(t), map[uint64]*safeBuf{}
+		for id := range p.addrs {
+			_, logs[id] = p.start(t, id, "ours", append(tc.flags, "-tick", "20ms")...)
+		}
+		mat, err := cluster.LoadTLSMaterial(filepath.Join(p.dir, "ours", fmt.Sprintf("node-%d.pem", clientID)), filepath.Join(p.dir, "ours", fmt.Sprintf("node-%d-key.pem", clientID)), filepath.Join(p.dir, "ours", "ca.pem"))
+		if err != nil {
+			t.Fatalf("the certificate of the client: %v", err)
+		}
+		tr, err := cluster.NewTCPTransport(clientID, "127.0.0.1:0", func(cluster.NodeID, []byte) {}, mat)
+		if err != nil {
+			t.Fatalf("new transport: %v", err)
+		}
+		for id, addr := range p.addrs {
+			tr.AddPeer(cluster.NodeID(id), addr)
+		}
+		left, wait := false, 4*time.Second
+		if tc.leaves {
+			wait = 20 * time.Second
+		}
+		for end := time.Now().Add(wait); !left && time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+			for id, log := range logs {
+				roles := regexp.MustCompile("role=.*").FindAllString(log.String(), -1)
+				left = left || strings.Contains(log.String(), "lost=client")
+				if len(roles) == 0 || !strings.HasPrefix(roles[len(roles)-1], "role=leader") {
+					continue
+				}
+				frame, err := naylamp.EncodeClientRequest(clientID, cluster.NodeID(3-id), naylamp.ClientRequest{Op: naylamp.ReqLeader, ID: id})
+				if err != nil {
+					t.Fatalf("encode: %v", err)
+				}
+				_ = tr.Send(cluster.NodeID(3-id), frame)
+			}
+		}
+		_ = tr.Close()
+		if left != tc.leaves {
+			t.Errorf("with %q the leader leaves for the client: %t, want %t\n%s\n%s", tc.flags, left, tc.leaves, logs[1], logs[2])
+		}
 	}
 }
 
@@ -689,11 +831,18 @@ func relay(t *testing.T, addr string, open <-chan struct{}) (string, *byteCount)
 	return ln.Addr().String(), back
 }
 
-// buildNaylampd builds the daemon and returns the path of the binary.
+// buildNaylampd builds the daemon and returns the path of the binary. It has
+// the race detector when this test has it, and ends at the first race that it
+// finds.
 func buildNaylampd(t *testing.T) string {
 	t.Helper()
 	bin := filepath.Join(t.TempDir(), "naylampd")
-	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil { //nolint:gosec // building the package under test with the go toolchain, a fixed command
+	args := []string{"build", "-o", bin}
+	if info, ok := debug.ReadBuildInfo(); ok && slices.Contains(info.Settings, debug.BuildSetting{Key: "-race", Value: "true"}) {
+		args = append(args, "-race")
+		t.Setenv("GORACE", "halt_on_error=1")
+	}
+	if out, err := exec.Command("go", append(args, ".")...).CombinedOutput(); err != nil { //nolint:gosec // building the package under test with the go toolchain, a fixed command
 		t.Fatalf("build naylampd: %v\n%s", err, out)
 	}
 	return bin
@@ -748,20 +897,30 @@ func stopAll(cmds []*exec.Cmd) {
 	}
 }
 
-// freePort reserves a loopback port by binding an ephemeral one and releasing
-// it, returning the address for a child to bind. See the TOCTOU note at the call
-// site.
+// lastPort is the port that freePort gave last, from the first one. TestMain
+// has each run begin at another.
+var lastPort atomic.Int64
+
+// freePort returns a loopback address on which nothing listens, for a child to
+// bind. Its port is below the ones that a system gives to outgoing connections,
+// from 32768 on in Linux and from 49152 on in macOS, so none of them takes it
+// before the child does. No port is given twice.
 func freePort(t *testing.T) string {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("reserve port: %v", err)
+	const first, ports = 24000, 8000
+	for range 100 {
+		addr := fmt.Sprintf("127.0.0.1:%d", first+lastPort.Add(1)%ports)
+		ln, err := net.Listen("tcp", addr)
+		if err != nil {
+			continue // somebody else has it
+		}
+		if cerr := ln.Close(); cerr != nil {
+			t.Fatalf("release port: %v", cerr)
+		}
+		return addr
 	}
-	addr := ln.Addr().String()
-	if cerr := ln.Close(); cerr != nil {
-		t.Fatalf("release port: %v", cerr)
-	}
-	return addr
+	t.Fatal("no port is free")
+	return ""
 }
 
 // safeBuf is a concurrency-safe byte sink for a child's stderr, written by the

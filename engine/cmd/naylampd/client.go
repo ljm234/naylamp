@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/binary"
@@ -55,8 +56,8 @@ func runClient(args []string) {
 	var listen, op, vecArg string
 	var groups groupFlag
 	var id uint64
-	var k, dim, count int
-	var deadline, tick time.Duration
+	var k, dim, count, parallel int
+	var deadline, every, tick time.Duration
 	var serviceHealth, timing bool
 	fs.StringVar(&listen, "listen", "", "this client's own listen address host:port (required)")
 	fs.Var(&groups, "group", "one shard as id=addr,id=addr (repeatable, at least one required)")
@@ -69,6 +70,8 @@ func runClient(args []string) {
 	fs.BoolVar(&serviceHealth, "service-health", false, "drive a continuous ticked load over one router, which asks the nodes who leads when the leader does not answer; off by default, one feature with the node -service-health, so give it to every node and every client of the group, or to none")
 	fs.BoolVar(&timing, "timing", false, "print one timing line per operation to stdout, after the result; off by default, and off means byte-identical output")
 	fs.IntVar(&count, "count", 1, "how many times to run the operation, one after another, each with its own deadline, up to the first that fails; under -service-health, how many the load issues within the deadline")
+	fs.DurationVar(&every, "every", 0, "with -count, the least time between the starts of two operations, so that a load does not depend on how fast the disks are; 0 is none")
+	fs.IntVar(&parallel, "parallel", 1, "under -service-health, how many callers the load has at the same time, each with its own -count and -every; they begin spread over one -every")
 	fs.DurationVar(&tick, "tick", 10*time.Millisecond, "logical tick period, matching the node -tick")
 	fs.Usage = func() {
 		fmt.Fprintln(os.Stderr, "usage: naylampd client -listen ADDR -group id=addr,... -op OP [args]")
@@ -89,11 +92,22 @@ func runClient(args []string) {
 		fmt.Fprintln(os.Stderr, "client: -count must be at least 1")
 		os.Exit(2)
 	}
+	if every < 0 {
+		fmt.Fprintln(os.Stderr, "client: -every must not be negative")
+		os.Exit(2)
+	}
+	if parallel < 1 {
+		fmt.Fprintln(os.Stderr, "client: -parallel must be at least 1")
+		os.Exit(2)
+	}
 
-	// The load of -service-health has its own reporting and does not time
-	// individual operations, so accepting -timing there would take the flag and
-	// print nothing. A flag that is silently ignored is worse than one that is
-	// rejected.
+	// A flag that is silently ignored is worse than one that is rejected. The load
+	// of -service-health has its own reporting and does not time individual
+	// operations, and it is the only one with several callers.
+	if parallel > 1 && !serviceHealth {
+		fmt.Fprintln(os.Stderr, "client: -parallel applies only under -service-health")
+		os.Exit(2)
+	}
 	if timing && serviceHealth {
 		fmt.Fprintln(os.Stderr, "client: -timing does not apply under -service-health; that load reports its own tally, not per-operation times")
 		os.Exit(2)
@@ -150,14 +164,40 @@ func runClient(args []string) {
 	// router with the signal on, ticked so that it asks who leads when it has to,
 	// carrying a continuous load. It never returns.
 	if serviceHealth {
-		s.runReach(count)
+		s.runReach(parallel, count, every)
 	}
+	next := pace(every)
 	for range count {
+		next(context.Background())
 		if status := s.run(); status != 0 {
 			os.Exit(status)
 		}
 	}
 	os.Exit(0)
+}
+
+// pace returns a function that waits until the next operation may start: every
+// after the one before it did. One that takes longer delays the next, and the
+// ones after it do not start closer together to make up for it. The function
+// returns false when ctx is over.
+func pace(every time.Duration) func(ctx context.Context) bool {
+	var last time.Time
+	return func(ctx context.Context) bool {
+		more := sleep(ctx, time.Until(last.Add(every)))
+		last = time.Now()
+		return more
+	}
+}
+
+// sleep waits for d, or until ctx is over, and returns false when it is.
+func sleep(ctx context.Context, d time.Duration) bool {
+	if d > 0 {
+		select {
+		case <-ctx.Done():
+		case <-time.After(d):
+		}
+	}
+	return ctx.Err() == nil
 }
 
 // session is what the operations of one client process share.
@@ -272,82 +312,97 @@ func (s *session) printTiming(status string, started time.Time, gen int) {
 		s.op, status, time.Since(started).Microseconds(), attempts)
 }
 
-// runReach drives the service-health load and exits. It keeps one router
-// host alive for the whole run with the signal on, advances that host's logical
-// clock from a ticker at the node tick cadence so that it asks who leads when it
-// has to, and re-issues the operation up to count times within the deadline. An
-// operation can exhaust its attempts while a mute leader steps down and another
-// is elected, so the load issues a fresh one then, exactly as the router host
-// contract expects of a caller past a budget.
-// It prints the first success and a final tally, and exits 0 if any
-// operation was served StatusOK, the recovery observed end to end, or 1 if the
-// deadline elapsed with none served. It does not stop at the first success, so
-// the same run also sustains the healthy-load control, where every operation is
-// served and the leader must never step down.
-func (s *session) runReach(count int) {
-	// One router host for the whole run. Generation 0 is the identity view, because
-	// here the router finds the leader by itself; the view is rebuilt only in run.
-	rh, verr := s.view(0, firstRequest(), true)
-	if verr != nil {
-		fmt.Fprintf(os.Stderr, "client: %v\n", verr)
+// runReach drives the service-health load and exits. It keeps one router host
+// alive for the whole run with the signal on, advances that host's logical
+// clock from a ticker at the node tick cadence so that it asks who leads when
+// it has to, and has that many callers over it, which begin spread over one
+// every. Each of them issues the operation up to count times within the
+// deadline, at that pace. An operation can exhaust its attempts while a mute
+// leader steps down and another is elected, so its caller issues a fresh one
+// then, exactly as the router host contract expects of a caller past a budget.
+// It prints the first success, with the milliseconds that it took, and a final
+// tally, and exits 0 if every caller was served StatusOK, the recovery observed
+// end to end, or 1 if the deadline elapsed and one never was. It does not stop
+// at the first success, so the same run also sustains the healthy-load control,
+// where every operation is served and the leader must never step down.
+func (s *session) runReach(callers, count int, every time.Duration) {
+	// One router host for the whole run. Generation 0 is the identity view,
+	// because here the router finds the leader by itself; the view is rebuilt only
+	// in run.
+	rh, err := s.view(0, firstRequest(), true)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "client: %v\n", err)
 		os.Exit(1)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), s.deadline)
-	var wg sync.WaitGroup
-	wg.Go(func() { tickRouter(ctx, rh, s.tick) })
-	halt := func() {
-		cancel()
-		wg.Wait()
-	}
+	var clock, all sync.WaitGroup
+	clock.Go(func() { tickRouter(ctx, rh, s.tick) })
 
-	served, attempted := 0, 0
-	for i := 0; i < count && ctx.Err() == nil; i++ {
-		attempted++
-		opID, eerr := s.emit(rh)
-		if eerr != nil {
-			if errors.Is(eerr, naylamp.ErrInvalidArgument) {
-				fmt.Fprintln(os.Stderr, "client: invalid argument")
-				halt()
-				os.Exit(1)
+	var mu sync.Mutex // over the tally and the first error that asking again cannot mend
+	var broken error
+	served, attempted, leftOut, began := 0, 0, callers, time.Now()
+	for k := range callers {
+		all.Go(func() {
+			sleep(ctx, every*time.Duration(k)/time.Duration(callers))
+			next, mine := pace(every), 0
+			for i := 0; i < count && next(ctx); i++ {
+				res, ok, err := s.issue(ctx, rh)
+				mu.Lock()
+				attempted++
+				if ok {
+					served++
+					mine++
+					// The first success is the recovery; print it once so the log carries the
+					// moment and the committed index, then keep the load going.
+					if served == 1 {
+						fmt.Printf("service-health first: after_ms=%d op=%d %s\n", time.Since(began).Milliseconds(), i, s.describe(res))
+					}
+					if mine == 1 {
+						leftOut--
+					}
+				}
+				if err != nil {
+					broken = cmp.Or(broken, err)
+					cancel()
+				}
+				mu.Unlock()
 			}
-			fmt.Fprintf(os.Stderr, "client: emit: %v\n", eerr)
-			halt()
-			os.Exit(1)
-		}
-		// Wait for this operation to reach a terminal or exhausted result, never past
-		// the overall deadline, then let the next iteration re-issue a fresh one.
-		res, ok := rh.Wait(ctx, opID)
-		if perr := rh.Err(); perr != nil {
-			fmt.Fprintf(os.Stderr, "client: router host poisoned: %v\n", perr)
-			halt()
-			os.Exit(1)
-		}
-		switch {
-		case ok && !res.Exhausted && res.Status == naylamp.StatusOK:
-			served++
-			// The first success is the recovery; print it once so the log carries the
-			// moment and the committed index, then keep the load going.
-			if served == 1 {
-				fmt.Printf("service-health: first served at op %d %s\n", i, s.describe(res))
-			}
-		case ok && !res.Exhausted && res.Status == naylamp.StatusInvalidArgument:
-			// A terminal input error: re-issuing cannot change it.
-			fmt.Fprintln(os.Stderr, "client: status invalid-argument")
-			halt()
-			os.Exit(1)
-		default:
-			// Exhausted its per-view retries, or no result before the deadline: the
-			// next iteration issues a fresh operation. Left unprinted so a long run
-			// does not flood the log with one line per unserved attempt.
-		}
+		})
 	}
-	halt()
-	fmt.Printf("service-health load: served=%d attempted=%d\n", served, attempted)
-	if served > 0 {
-		os.Exit(0)
+	all.Wait()
+	cancel()
+	clock.Wait()
+	if broken != nil {
+		fmt.Fprintf(os.Stderr, "client: %v\n", broken)
+		os.Exit(1)
 	}
-	os.Exit(1)
+	fmt.Printf("service-health load: served=%d attempted=%d left_out=%d\n", served, attempted, leftOut)
+	if leftOut > 0 {
+		os.Exit(1)
+	}
+	os.Exit(0)
+}
+
+// issue runs the operation once over a router host, until it ends or ctx does,
+// and reports whether it was served. One that is not is asked again, unless
+// there is an error.
+func (s *session) issue(ctx context.Context, rh *naylamp.RouterHost) (naylamp.RouteResult, bool, error) {
+	opID, err := s.emit(rh)
+	if errors.Is(err, naylamp.ErrInvalidArgument) {
+		return naylamp.RouteResult{}, false, errors.New("invalid argument")
+	}
+	if err != nil {
+		return naylamp.RouteResult{}, false, fmt.Errorf("emit: %w", err)
+	}
+	res, ok := rh.Wait(ctx, opID)
+	if err := rh.Err(); err != nil {
+		return res, false, fmt.Errorf("router host poisoned: %w", err)
+	}
+	if ok && !res.Exhausted && res.Status == naylamp.StatusInvalidArgument {
+		return res, false, errors.New("status invalid-argument")
+	}
+	return res, ok && !res.Exhausted && res.Status == naylamp.StatusOK, nil
 }
 
 // look takes a new view for run, and ticks it until it is dropped.
@@ -418,9 +473,9 @@ func firstRequest() uint64 {
 // view builds the router host for one re-emission generation: each shard's
 // nodes rotated gen positions, so a fresh emission tries a different member
 // first, over the shared transport, with the trampoline pointed at the new
-// handler. health is whether the router has the service-health signal on, so that
-// a ticked host recovers from a mute leader. run takes another view instead. first
-// is the request id that the router begins at.
+// handler. health is whether the router has the service-health signal on, so
+// that a ticked host recovers from a mute leader. run takes another view
+// instead. first is the request id that the router begins at.
 //
 // The clock of the router has begun when this returns. Until its first tick a
 // router does not wait between two attempts, and it would spend them all at once
