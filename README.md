@@ -118,20 +118,36 @@ With `sift_base.fvecs`, `sift_query.fvecs` and `sift_groundtruth.ivecs` in one d
 
 ## Results
 
-Measured on 27 December 2026 (UTC) at commit c07efd3, go1.27.5, Apple M1 Max, 10 cores, 64 GB:
+Measured on 31 December 2026 (UTC) at commit 1ca38de, go1.27.5, Apple M1 Max, 10 cores, 64 GB:
 
 | Test | Seeds | Result | From the log |
 |---|---|---|---|
-| Cluster sweep | 500 | passed in 561 s | 269 partitions, 476 crashes, 1,373 elections, 278 snapshots installed, 452 restarts of the client, 5,128 acknowledged writes, 1,348 reads checked, 26,862 of 754,977 messages dropped, 25,697 duplicated |
+| Cluster sweep | 500 | passed in 677 s | 269 partitions, 478 crashes, 1,369 elections, 300 snapshots installed, 440 restarts of the client, 5,128 acknowledged writes, 1,367 reads checked, 28,592 of 787,955 messages dropped, 26,823 duplicated |
+| Power sweep, a group of three | 300 | passed in 23 s | 6,518 acknowledged writes, 2,428 processes killed, 2,428 power cuts of one machine and 1,204 of the three at once, which took unsynced data from a machine 1,714 times, 1,670 terms, 461 snapshots installed |
+| Power sweep, the engine of one node | 100 | passed in 22 s | 46,060 operations, 2,999 processes killed, 3,001 power cuts, 1,982 of which took unsynced data, 4,142 checkpoints |
 | Raft sweep | 300 | passed in 0.4 s | 443 elections, 18,351 entries committed, 43,749 of 364,159 messages dropped, 38,308 duplicated |
-| Single-engine sweep | 1,000 | passed in 159 s | 2,000,000 operations, 2,000 per seed |
-| Power loss | | 2 of 2 tests passed | the cut removed 24 unsynced bytes from the entry logs of 2 of the 3 replicas; the write came back on 3 of 3, and with fsync a no-op all 3 refused to start |
-| Recall at 50,000 vectors | | recall@10 = 0.994 | random vectors of 64 dimensions, 50 queries, floor 0.95, passed in 135 s |
-| SIFT1M | | recall@10 = 0.9942 at efSearch 100, 0.9990 at 300, 0.9993 at 600 to 2,400 | 1,000,000 vectors of 128 dimensions, 10,000 queries, passed in 4,907 s |
-| `make test`, `make test-race` | 40 per sweep | all 10 packages with tests passed | in 258 s and 277 s |
+| Single-engine sweep | 1,000 | passed in 195 s | 2,000,000 operations, 2,000 per seed |
+| Power loss | | 3 of 3 tests passed | the cut removed 24 unsynced bytes from the entry logs of 2 of the 3 replicas; the write came back on 3 of 3, and with fsync a no-op all 3 refused to start |
+| Recall at 50,000 vectors | | recall@10 = 0.994 | random vectors of 64 dimensions, 50 queries, floor 0.95, passed in 174 s |
+| SIFT1M | | recall@10 = 0.9942 at efSearch 100, 0.9990 at 300, 0.9993 at 600 to 2,400 | 1,000,000 vectors of 128 dimensions, 10,000 queries, passed in 5,821 s |
+| `make test`, `make test-race` | 40 per sweep | all 10 packages with tests passed | in 296 s and 337 s |
 
 The two recall rows measure the index alone, in one process: cosine distance for
 the random vectors, L2 distance for SIFT1M.
+
+[Run 5](https://github.com/ljm234/naylamp/actions/runs/53026820086) of the
+workflow Power passed every gate of `gate/` over three virtual machines, on 31
+December 2026 (UTC) at the same commit. Two of the gates cut the power of the
+machines while they write, in five rounds each:
+
+| Gate | Acknowledged when the power went | Found afterwards | Without fsync |
+|---|---|---|---|
+| `p2.sh`, the log of a group of three | 178 writes | all of them, on the three machines | acknowledged writes were lost on the three in every round |
+| `persist.sh`, the engine of one node | 7,742 operations | all of them | acknowledged operations were lost on the three in every round |
+
+A write of a client that stays connected took 13.8 ms there, which is the median
+of 199. The three machines share one computer, so that time has no real network
+in it, and these cuts do not lose what a disk holds in its cache.
 
 Every push to main and every pull request to it runs `.github/workflows/ci.yml`:
 build, vet, the tests with `-short` under the race detector, the recall floor at
