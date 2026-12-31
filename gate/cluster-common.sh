@@ -36,6 +36,37 @@ role_line_count() {
 	printf '%s' "${c}" | tr -dc '0-9'
 }
 
+# lost_count <node id> [reason]: how many times it lost the lead, for that
+# reason or for any. The line of a node that leads no more says why: lost=quorum
+# when a majority did not answer it, lost=client when clients hear another node
+# and not it, and lost=term when another node had a higher term. It returns 2
+# when the count could not be read.
+lost_count() {
+	local c
+	c="$(read_on "$1" "0 1" "grep -c 'role=.* lost=${2:-}' naylamp/logs/node.log 2>/dev/null")" || return 2
+	printf '%s' "${c}" | tr -dc '0-9'
+}
+
+# lost_in_all [reason]: the same, in the three nodes together.
+lost_in_all() {
+	local n c all=0
+	for n in "${NODE_IDS[@]}"; do
+		c="$(lost_count "$n" "${1:-}")" || return 2
+		all=$((all + c))
+	done
+	printf '%s' "${all}"
+}
+
+# show_roles prints the last role lines of the three nodes, for a check that
+# failed. The hosts of a run can be gone when somebody reads it.
+show_roles() {
+	local n
+	for n in "${NODE_IDS[@]}"; do
+		note "the last role lines of node ${n}:"
+		run_on_ok "$n" "grep -E 'role=' naylamp/logs/node.log 2>/dev/null | tail -8"
+	done
+}
+
 # find_leader gives one of three answers. 0: it prints the id of the node that
 # runs and whose last role line says leader. 1: every host was read and none
 # does. 2: none does, and at least one host could not be read.

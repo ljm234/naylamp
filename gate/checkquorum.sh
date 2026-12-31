@@ -23,10 +23,10 @@
 # No verdict reads a term. The log shows one only on a change of role or leader,
 # and what is needed comes from the changes:
 #
-#   same term    the leader that is cut off goes to role=follower leader=0. It
-#                hears neither peer, so it cannot have heard of a higher term,
-#                and only the quorum check makes it step down. After a message
-#                from a leader with a higher term it would read leader=<id>
+#   same term    the leader that is cut off goes to role=follower leader=0, and
+#                that line ends with lost=quorum: no majority answered it, and
+#                only the quorum check makes it step down for that. After a
+#                message with a higher term it would end with lost=term
 #   higher term  a new role=leader on another node. A node becomes leader only
 #                by winning an election, and that raises the term
 #
@@ -297,13 +297,16 @@ f3_green() {
 	note "F3: isolation confirmed on node ${L}"
 
 	# (a) CQ.demote: the isolated leader self-degrades to follower leader=0.
+	# Its line says why, and it has to be that no majority answered it.
 	begin_check
-	if wait_role_leader "${L}" follower 0 "${DEMOTE_TIMEOUT_S}"; then
-		pass "CQ.demote: node ${L} stepped down to role=follower leader=0 within ${WAITED}s of being cut off (the check itself takes about ${BOUND_MS}ms; the rest is ssh and the ${POLL_S}s between looks). It could hear no higher term there, so it was its own check of the quorum"
+	if ! wait_role_leader "${L}" follower 0 "${DEMOTE_TIMEOUT_S}"; then
+		fail "CQ.demote: node ${L} did not reach role=follower leader=0 within ${DEMOTE_TIMEOUT_S}s of being cut off"
+	elif [[ "$(leader_role "${L}")" != *" lost=quorum" ]]; then
+		fail "CQ.demote: node ${L} stepped down, and its log does not say that it was for lack of a majority: $(leader_role "${L}")"
+	else
+		pass "CQ.demote: node ${L} stepped down to role=follower leader=0 for lack of a majority, within ${WAITED}s of being cut off (the check itself takes about ${BOUND_MS}ms; the rest is ssh and the ${POLL_S}s between looks)"
 		note "CQ.demote evidence, last role lines on node ${L}:"
 		run_on_ok "${L}" "grep -E 'role=' naylamp/logs/node.log 2>/dev/null | tail -3"
-	else
-		fail "CQ.demote: node ${L} did not reach role=follower leader=0 within ${DEMOTE_TIMEOUT_S}s of being cut off"
 	fi
 	end_check CQ.demote
 

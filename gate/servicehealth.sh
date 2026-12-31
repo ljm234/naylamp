@@ -5,13 +5,15 @@
 # does not see. With the feature on, the leader steps down at its own term, a
 # peer takes over, and the client is served while the rule that drops the
 # answers is still there. With it off, the leader stays and the operation is
-# never served.
+# never served. A client that hears no node for a moment, because its own link
+# is down, must take the lead from nobody.
 #
 # The feature is turned on in two places at once. -service-health on the node
-# allows the step-down, and -service-health on the client drives a continuous
-# load over one router that changes its target on a timeout. Either one alone
-# does not recover, so the gate always turns on both, the node through
-# cluster.sh and the client through its own wrapper.
+# allows the step-down, and -service-health on the client drives a load over one
+# router that asks the nodes who leads when the leader does not answer, and
+# tells them that it does not hear the one that they name. Either one alone does
+# not recover, so the gate always turns on both, the node through cluster.sh and
+# the client through its own wrapper.
 #
 # Only the answers of the leader to the client are dropped. The client shares
 # the ip of host 1 with node 1, so a rule for the client in the other direction
@@ -19,24 +21,32 @@
 # directions, or every node at once, is tested only in the simulation
 # (engine/naylamp/servicehealth_dst_test.go).
 #
-# The times come from the tick and from the constants of the engine:
+# The times come from the tick, which is 10 ms on the nodes and on the client,
+# and from the constants of the engine:
 #
-#   tick            10 ms, the same on the nodes and on the client
-#   window          ElectionTicks = 10 ticks = 0.10 s, in which the leader looks
-#                   at who reached the client
-#   hysteresis      2 windows = 20 ticks = 0.20 s, before it steps down
-#   rotation        2 timeouts without an answer, before the client
-#                   leaves a target
-#   retransmission  50 ticks = 0.50 s
-#   operation       9 attempts, 3 for each member of the group, so one ends in
-#                   about 4.5 s, before the step-down is over. That is why the
-#                   load is continuous
+#   the client hears nothing for 25 ticks, and asks who leads       0.25 s
+#   the others answer and the leader does not, for 30 more          0.3 s
+#   the others are told so and tell the leader, for 20 more         0.2 s
+#   one of them is elected in 15 more                               0.15 s
+#   and the client learns it when it asks again, within 10 more     0.1 s
 #
-# In 500 seeds of the simulation the slowest step-down came at 609 ticks (6.09
-# s) and the slowest answer at 1847 ticks (18.47 s), with medians of 119 and 156
-# ticks. A real cluster adds the time of the network and of fsync, so the budget
-# here is 170 s. The recovery is not bounded: a muted leader can win again the
-# election it gave up, and steps down again.
+# A real cluster adds the time of the network and of the disks, and an election
+# can have to be repeated. When the client begins, against the clock of the
+# leader, is what a defect here can depend on. That is why the leader is muted
+# several times, each with a client that begins at a moment of its own, and why
+# no round has more than a few seconds.
+#
+# The load is one write every 20 ms at most: five in each election timeout,
+# whatever the disks could take. In every other round with the leader muted it
+# is a hundred callers at once, each with a write every second and a half. They
+# begin spread over that time, so while the client finds out that it hears
+# nothing, the leader goes on getting writes, committing them and answering
+# them.
+#
+# A leader can also lose the lead for something that nobody did here, when a
+# disk stalls for longer than the others wait for it. Its log says for what it
+# was, and a try in which that came first says nothing of this signal, so it is
+# made again.
 #
 # Every check registers a verdict, and one that did not run counts as not
 # passed. Each phase clears naylamp/data and naylamp/logs on the three hosts
@@ -57,35 +67,43 @@ source "${GATE_DIR}/cluster-common.sh"
 
 # ---- times ----
 TICK_MS=10
-ELECTION_TICKS=10       # window W
-HYST_WINDOWS=2          # H, the node default -service-health-windows falls to
-ROTATE_TIMEOUTS=2       # K
-RETRANSMIT_TICKS=50     # R_rot, and the derived cooldown
+LOAD_EVERY_MS=20
 
-# The same times in milliseconds. They are printed at the start of the run.
-WINDOW_MS=$(( ELECTION_TICKS * TICK_MS ))
-HYST_MS=$(( HYST_WINDOWS * ELECTION_TICKS * TICK_MS ))
-ROTATE_MS=$(( ROTATE_TIMEOUTS * RETRANSMIT_TICKS * TICK_MS ))
-
-# The length of each phase.
-BITE_DL=3s              # several re-emissions so the DROP counter is unambiguous
-NEG_LOAD_S=40           # healthy continuous load, tens of seconds (400 windows)
-RETAIN_S=80            # the off-signal hold, the same order as the on budget
-SERVICE_BUDGET_S=170    # the eventual service budget, above 2x the 80s DST floor
-LOAD_COUNT=100000       # a high op cap; the deadline is the real bound
+BITE_S=3                # seconds of a write to the muted leader, to see that the rule works
+RETAIN_S=40             # and to see that the leader stays with the feature off
+NEG_LOAD_S=40           # of the load over a leader that is not muted
+DEAF_ROUNDS=3           # times that the client hears no node
+DEAF_S=3.5              # and for how long
+DEAF_LOAD_S=12          # of the load around it, which begins a second before
+ROUNDS=10               # times that the leader is muted with the feature on
+ROUND_S=5               # and the seconds of the load in each
+MANY=100                # callers in every other one
+MANY_EVERY_MS=1500      # and how often each of them writes
+TRIES=3                 # times that a try can say nothing, before it is a failure
 
 # The load writes the same id every time. Each write is a new operation of the
 # router, and committing it again changes nothing.
 MARKER_ID=411
 VEC=1,0,0
 
-# teardown removes any rule that mutes nodes 2 or 3, and repeats the delete
-# until there is none, so that it also clears what an earlier run left. It runs
-# at the start and from the exit trap.
+# rule_of <node>: the rule that this gate puts on that host. On host 1, where
+# the client is, it drops all that comes to the client. On the others it is the
+# one of partition.sh mute, and drops what the node answers to the client.
+rule_of() {
+	if [ "$1" = 1 ]; then
+		printf 'INPUT -p tcp --dport %s -j DROP' "${CLIENT_PORT}"
+	else
+		printf 'OUTPUT -d %s -p tcp --dport %s -j DROP' "${PRIV[1]}" "${CLIENT_PORT}"
+	fi
+}
+
+# teardown removes any of those rules, and repeats the delete until there is
+# none, so that it also clears what an earlier run left. It runs at the start
+# and from the exit trap.
 teardown() {
 	local n
-	for n in 2 3; do
-		run_on_ok "$n" "while sudo iptables -D OUTPUT -d ${PRIV[1]} -p tcp --dport ${CLIENT_PORT} -j DROP 2>/dev/null; do :; done"
+	for n in "${NODE_IDS[@]}"; do
+		run_on_ok "$n" "while sudo iptables -D $(rule_of "$n") 2>/dev/null; do :; done"
 	done
 }
 
@@ -96,7 +114,7 @@ teardown() {
 # there are any.
 verify_unmuted() {
 	local n ar bad=""
-	for n in 2 3; do
+	for n in "${NODE_IDS[@]}"; do
 		ar=0
 		mute_installed "$n" || ar=$?
 		case "${ar}" in
@@ -136,19 +154,9 @@ trap 'exit 143' TERM
 # alive_on, from common.sh, tells a muted leader from one that crashed. Neither
 # writes a new role line, so only the pid tells them apart.
 
-# ceded_count prints how many role=follower leader=0 lines a node has logged.
-# Every node logs one when it starts, so a leader that never stepped down has
-# one, and one that did has two or more. leader=0 is what the node logs when it
-# steps down at its own term, without having heard of a higher one.
-ceded_count() {
-	local c
-	c="$(read_on "$1" "0 1" 'grep -cE "role=follower leader=0" naylamp/logs/node.log 2>/dev/null')" || return 2
-	printf '%s' "${c}" | tr -dc '0-9'
-}
-
 # leader_count prints how many role=leader lines a node has logged. A peer that
-# takes over raises it above the count from before the mute, so a peer that led
-# for a moment while the leader was being moved is not taken for the new one.
+# takes over raises it above the count from before the mute, so one that led
+# before is not taken for the new one.
 leader_count() {
 	local c
 	c="$(read_on "$1" "0 1" 'grep -cE "role=leader" naylamp/logs/node.log 2>/dev/null')" || return 2
@@ -159,7 +167,7 @@ leader_count() {
 # after a mute that did not take: 0 it is, 1 it is not, 2 the host could
 # not be read.
 mute_installed() {
-	ask_on "$1" "sudo iptables -C OUTPUT -d ${PRIV[1]} -p tcp --dport ${CLIENT_PORT} -j DROP"
+	ask_on "$1" "sudo iptables -C $(rule_of "$1")"
 }
 
 # mute_pkts prints how many packets the rule has dropped, or 0 if there is no
@@ -179,18 +187,6 @@ field() {
 
 # ---- client wrappers --------------------------------------------------------
 
-# group_natural prints the -group string in the order 1,2,3. With the leader on
-# node 2 or 3, the first member is a follower, so the first attempt of every
-# operation reaches a healthy node that redirects it.
-group_natural() {
-	local g="" x
-	for x in "${NODE_IDS[@]}"; do
-		[ -n "$g" ] && g="${g},"
-		g="${g}${x}=${PRIV[$x]}:${NODE_PORT}"
-	done
-	printf '%s' "$g"
-}
-
 # group_leader_first prints the -group string with the leader first, so that the
 # client of a single operation aims at it.
 group_leader_first() {
@@ -204,13 +200,26 @@ group_leader_first() {
 	printf '%s' "$g"
 }
 
-# client_reach runs the continuous load on host 1 as id 90: one router that
-# lives for the whole load, ticked at the pace of the nodes, that writes up to
-# count times before the deadline. It adds exit=N to the output.
+# client_reach <seconds> <callers> <milliseconds>: runs the load on host 1 for
+# that time, with that many callers and a write of each of them as often as
+# that, through one router that lives for the whole of it and is ticked at the
+# pace of the nodes. It adds exit=N to the output, which is 0 when every caller
+# was served. The count is one more than fit in the time, so it is the time that
+# ends the load. Node 1 is the first of the group and does not lead, so the
+# first attempt reaches a healthy node that sends it on.
 client_reach() {
-	local dl="$1" cnt="$2" group
-	group="$(group_natural)"
-	told_on 1 "cd naylamp && NAYLAMP_TLS_CERT=certs/node-${CLIENT_ID}.pem NAYLAMP_TLS_KEY=certs/node-${CLIENT_ID}-key.pem NAYLAMP_TLS_CA=certs/ca.pem ./bin/naylampd client -listen ${PRIV[1]}:${CLIENT_PORT} -group '${group}' -op put -id ${MARKER_ID} -vec ${VEC} -service-health -count ${cnt} -tick ${TICK_MS}ms -deadline ${dl}"
+	client_op -op put -id "${MARKER_ID}" -vec "${VEC}" -service-health -tick "${TICK_MS}ms" -deadline "${1}s" -parallel "$2" -every "${3}ms" -count "$(($1 * 1000 / $3 + 1))"
+}
+
+# client_deaf: the same with one caller, for DEAF_LOAD_S seconds. After the
+# first one, the rule of host 1 is there for DEAF_S. It adds deaf_pkts=N, the
+# packets that it dropped.
+client_deaf() {
+	local rule
+	rule="$(rule_of 1)"
+	run_on 1 "sleep 1; sudo iptables -I ${rule}; sleep ${DEAF_S}; sudo iptables -L INPUT -v -n -x | awk '/DROP/ && /dpt:${CLIENT_PORT}/ {print \"deaf_pkts=\" \$1; exit}'; sudo iptables -D ${rule}" &
+	client_reach "${DEAF_LOAD_S}" 1 "${LOAD_EVERY_MS}"
+	wait
 }
 
 # client_single runs one operation on host 1 with the feature off, with the
@@ -238,6 +247,19 @@ prepare_phase() {
 	return 0
 }
 
+# mute_it <node> <check>: mutes that node, and ends the run when the rule is not
+# there after it.
+mute_it() {
+	local ar=0
+	"${GATE_DIR}/partition.sh" mute "$1" >/dev/null
+	mute_installed "$1" || ar=$?
+	case "${ar}" in
+		0) ;;
+		1) stop "$2: the mute rule is not present on node $1 after applying it" ;;
+		*) stop "$2: node $1 could not be read after applying the mute" ;;
+	esac
+}
+
 # ---- phases -----------------------------------------------------------------
 
 # pre builds one binary and deploys it to the three hosts, records its digest,
@@ -257,239 +279,234 @@ pre() {
 	note "SH.pre: ready, leader is node $(leader_name)"
 }
 
-# bite checks that the mute drops real traffic before a later verdict relies on
-# it. A write to the muted leader has to fail and the rule has to count packets,
-# which also shows that a new TCP connection does not get past it.
-bite() {
-	note "SH.bite: the rule that mutes the acknowledgements to the client has to work before the checks that use it"
-	if ! prepare_phase ""; then
-		stop "SH.bite: the leader was not on node 2 or 3 after ${RESTART_TRIES} tries"
-	fi
-	local L
-	L="$(find_leader || true)"
-	{ [ -n "$L" ] && [ "$L" != 1 ]; } || stop "SH.bite: no leader on node 2 or 3 to mute"
-	note "SH.bite: leader is node ${L}; muting its ack path to the client"
-	"${GATE_DIR}/partition.sh" mute "$L" >/dev/null
-	local ar=0
-	mute_installed "$L" || ar=$?
-	if [ "${ar}" -eq 1 ]; then
-		stop "SH.bite: the mute rule is not present on node ${L} after applying it"
-	fi
-	if [ "${ar}" -eq 2 ]; then
-		stop "SH.bite: node ${L} could not be read after applying the mute"
-	fi
-	note "SH.bite: mute rule confirmed on node ${L}"
-
+# held <check> <seconds>: the feature off, the leader muted, and a client that
+# tries one write for that time. The leader has to stay, the write must not be
+# served, and the rule has to count packets, which also shows that a new TCP
+# connection does not get around it. SH.bite does it for a moment, before the
+# checks that use the rule, and SH.attribution for several times as long as the
+# feature takes to recover, with no heal.
+held() {
+	local check="$1" seconds="$2" try L lost after out ex pkts
+	note "${check}: feature off (the deployed default), the leader muted for ${seconds}s; it stays, and the write is not served"
 	begin_check
-	local out ex pkts
-	out="$(client_single "$L" "${BITE_DL}")"
-	printf '%s\n' "${out}"
-	ex="$(field exit "${out}")"
-	pkts="$(mute_pkts "$L")" || {
-		fail "SH.bite: the DROP counter on node ${L} could not be read"
-		end_check SH.bite
+	for ((try = 1; try <= TRIES; try++)); do
+		prepare_phase "" || stop "${check}: the leader was not on node 2 or 3 after ${RESTART_TRIES} restarts"
+		L="$(find_leader || true)"
+		{ [ -n "$L" ] && [ "$L" != 1 ]; } || stop "${check}: no leader on node 2 or 3 to mute"
+		lost="$(lost_count "$L")" || stop "${check}: the log of node ${L} could not be read before the mute"
+		mute_it "$L" "${check}"
+		note "${check}: leader is node ${L}, and it is muted; holding one write against it"
+		out="$(client_single "$L" "${seconds}s")"
+		printf '%s\n' "${out}"
+		ex="$(field exit "${out}")"
+		pkts="$(mute_pkts "$L")" || pkts=unread
 		"${GATE_DIR}/partition.sh" unmute "$L" >/dev/null 2>&1 || true
-		return
-	}
-	if [ "${ex:-}" = 1 ] && [ "${pkts:-0}" -gt 0 ]; then
-		pass "SH.bite: a write to the muted leader ${L} gave exit ${ex} and the DROP rule counted ${pkts} packets, so the rule drops the acknowledgements, and a new TCP connection does not get around it"
+		after="$(lost_count "$L")" || after=unread
+		[ "${after}" != "${lost}" ] && [ "${after}" != unread ] || break
+		show_roles
+		note "${check}: node ${L} lost the lead, and nothing here takes it away, so try ${try} of ${TRIES} says nothing"
+	done
+	if [ "${try}" -gt "${TRIES}" ]; then
+		fail "${check}: the leader lost the lead by itself in each of ${TRIES} tries; these hosts are too slow for a tick of ${TICK_MS} ms"
+	elif [ "${ex:-}" != 1 ] || [ "${after}" = unread ] || [ "${pkts}" = unread ] || [ "${pkts:-0}" -eq 0 ] || ! alive_on "$L"; then
+		fail "${check}: expected a write with exit 1, DROP packets above 0, and node ${L} running and in the lead (got exit=${ex:-none} pkts=${pkts:-0} and lost the lead ${lost} times before and ${after} after)"
+		show_roles
 	else
-		fail "SH.bite: expected exit 1 with DROP packets above 0 (got exit=${ex:-none} pkts=${pkts:-0}), so the rule does not work"
+		pass "${check}: with the feature off the muted leader ${L} kept the lead for ${seconds}s, the rule dropped ${pkts} packets, and the write was not served (exit ${ex})"
 	fi
-	end_check SH.bite
-	"${GATE_DIR}/partition.sh" unmute "$L" >/dev/null 2>&1 || true
+	end_check "${check}"
 }
 
-# negative: a healthy cluster with the feature on, no mute, and a continuous
-# load whose first attempt reaches a follower. The leader must not step down and
-# every operation must be served.
+# negative: a healthy cluster with the feature on, no mute, and a load whose
+# first attempt reaches a follower. Every operation must be served, and no node
+# may lose the lead for this signal. One can lose it for another reason, when a
+# disk stalls for longer than the others wait for their leader. That is not what
+# is asked here, and the verdict says how many times it was. A stall that leaves
+# writes without an answer too makes the load be tried again.
 negative() {
-	note "SH.negative: healthy cluster, feature on, no mute; the leader never steps down and every operation is served"
-	if ! prepare_phase "-service-health"; then
-		stop "SH.negative: the leader was not on node 2 or 3 after ${RESTART_TRIES} tries with the feature on"
-	fi
-	local L
-	L="$(find_leader || true)"
-	{ [ -n "$L" ] && [ "$L" != 1 ]; } || stop "SH.negative: no leader on node 2 or 3"
-	local rc_before counts_ok=1
-	rc_before="$(role_line_count "$L")" || counts_ok=0
-	note "SH.negative: leader is node ${L} (role lines ${rc_before:-0}); driving ${NEG_LOAD_S}s of continuous load"
-
+	note "SH.negative: healthy cluster, feature on, no mute; the signal takes the lead from no node, and every operation is served"
+	prepare_phase "-service-health" || stop "SH.negative: the leader was not on node 2 or 3 after ${RESTART_TRIES} tries with the feature on"
 	begin_check
-	local out ex served attempted rc_after
-	out="$(client_reach "${NEG_LOAD_S}s" "${LOAD_COUNT}")"
-	printf '%s\n' "${out}"
-	ex="$(field exit "${out}")"
-	served="$(field served "${out}")"
-	attempted="$(field attempted "${out}")"
-	rc_after="$(role_line_count "$L")" || counts_ok=0
-	local alive_rc=0
-	alive_on "$L" || alive_rc=$?
-	# The load ends at its deadline, so its last operation can be cut off. One
-	# operation less than the number attempted is accepted, and no more.
-	if [ "${ex:-}" = 0 ] &&
-		[ -n "${served}" ] && [ -n "${attempted}" ] && [ "${served}" -gt 0 ] && [ "$((attempted - served))" -le 1 ] &&
-		[ "${counts_ok}" -eq 1 ] && [ "${rc_after:-0}" = "${rc_before:-0}" ] && [ "${alive_rc}" -eq 0 ]; then
-		pass "SH.negative: over ${NEG_LOAD_S}s the leader ${L} served every completed operation (${served}/${attempted}, at most one deadline-truncated) and never changed role (role lines held at ${rc_after}), so the signal does not unseat a healthy leader"
+	local try before out ex served attempted whole after for_client n
+	for ((try = 1; try <= TRIES; try++)); do
+		move_leader_to 2 3 || stop "SH.negative: the leader was not on node 2 or 3 after ${RESTART_TRIES} restarts"
+		before="$(lost_in_all)" || stop "SH.negative: the log of a node could not be read before the load"
+		note "SH.negative: leader is node $(find_leader || true); driving ${NEG_LOAD_S}s of load"
+		out="$(client_reach "${NEG_LOAD_S}" 1 "${LOAD_EVERY_MS}")"
+		printf '%s\n' "${out}"
+		ex="$(field exit "${out}")"
+		served="$(field served "${out}")"
+		attempted="$(field attempted "${out}")"
+		# The load ends at its deadline, so its last operation can be cut off. One
+		# operation less than the number attempted is accepted, and no more.
+		whole=1
+		if [ "${ex:-}" != 0 ] || [ "${served:-0}" -lt 1 ] || [ "$((attempted - served))" -gt 1 ]; then whole=0; fi
+		if ! after="$(lost_in_all)" || ! for_client="$(lost_in_all client)"; then
+			after=unread
+			break
+		fi
+		[ "${whole}" -eq 0 ] && [ "${for_client}" -eq 0 ] && [ "${after}" -gt "${before}" ] || break
+		show_roles
+		note "SH.negative: a node lost the lead while writes waited, and not for this signal, so try ${try} of ${TRIES} says nothing"
+	done
+	if [ "${try}" -gt "${TRIES}" ]; then
+		fail "SH.negative: a node lost the lead for something else while writes waited in each of ${TRIES} tries; these hosts are too slow for a tick of ${TICK_MS} ms"
+	elif [ "${whole}" -eq 0 ]; then
+		fail "SH.negative: expected exit 0, and every operation served but for the last one (got exit=${ex:-none} served=${served:-none} attempted=${attempted:-none})"
+	fi
+	if [ "${after}" = unread ]; then
+		fail "SH.negative: the log of a node could not be read, so it is not known whether the signal took the lead from it"
+	elif [ "${for_client}" -ne 0 ]; then
+		fail "SH.negative: a node lost the lead for this signal, and nothing was muted"
+	fi
+	for n in "${NODE_IDS[@]}"; do
+		alive_on "$n" || fail "SH.negative: node ${n} is not running, or it could not be read"
+	done
+	if [ "${CHECK_FAILED}" -eq 0 ]; then
+		pass "SH.negative: in ${NEG_LOAD_S}s of load every operation was served (${served}/${attempted}, the last one can be cut off), and no node lost the lead for this signal; for another reason, $((after - before)) times"
 	else
-		local alive
-		case "${alive_rc}" in
-			0) alive=yes ;;
-			1) alive=no ;;
-			2) alive=unreadable ;;
-		esac
-		local counts_note=""
-		[ "${counts_ok}" -eq 1 ] || counts_note="; the role-line count could not be read, so the no-flap claim cannot be attested either way"
-		fail "SH.negative: expected exit 0, served above 0 within one of attempted, and an unchanged role line count (got exit=${ex:-none} served=${served:-none} attempted=${attempted:-none} role lines ${rc_before:-0} to ${rc_after:-0} alive=${alive})${counts_note}"
+		show_roles
 	fi
 	end_check SH.negative
 }
 
-# attribution: the same mute with the feature off, and no heal. The leader stays
-# for a time of the same order as the budget of the check below, and the
-# operation is never served.
-attribution() {
-	note "SH.attribution: feature off (the deployed default), muted all the time; the leader stays and the operation is never served"
-	if ! prepare_phase ""; then
-		stop "SH.attribution: the leader was not on node 2 or 3 after ${RESTART_TRIES} tries"
-	fi
-	local L
-	L="$(find_leader || true)"
-	{ [ -n "$L" ] && [ "$L" != 1 ]; } || stop "SH.attribution: no leader on node 2 or 3 to mute"
-	local rc_before counts_ok=1
-	rc_before="$(role_line_count "$L")" || counts_ok=0
-	note "SH.attribution: leader is node ${L} (role lines ${rc_before:-0}); muting its ack path"
-	"${GATE_DIR}/partition.sh" mute "$L" >/dev/null
-	local ar=0
-	mute_installed "$L" || ar=$?
-	if [ "${ar}" -eq 1 ]; then
-		stop "SH.attribution: the mute rule is not present on node ${L} after applying it"
-	fi
-	if [ "${ar}" -eq 2 ]; then
-		stop "SH.attribution: node ${L} could not be read after applying the mute"
-	fi
-
+# deaf: the feature on, a leader that is not muted, and DEAF_ROUNDS times a
+# client that hears no node for a while. When the rule is gone, the connections
+# of the nodes are not back at the same time, because TCP sends again what was
+# lost after a wait that doubles each time: in Linux after about 0.2, 0.6, 1.5
+# and 3.2 seconds. The transport closes a connection after 5. So with DEAF_S
+# between the last two, the one of the leader, which was the first to lose
+# something, is back more than a second after the others. The signal must not
+# take the lead from it, and the client has to be served again.
+deaf() {
+	note "SH.deaf: feature on, no mute, and a client that hears no node for ${DEAF_S}s, ${DEAF_ROUNDS} times; the signal takes the lead from no node, and the client is served again"
+	prepare_phase "-service-health" || stop "SH.deaf: the leader was not on node 2 or 3 after ${RESTART_TRIES} restarts with the feature on"
 	begin_check
-	note "SH.attribution: holding one write against the muted leader for ${RETAIN_S}s with the feature off"
-	local out ex rc_after pkts alive alive_rc=0
-	out="$(client_single "$L" "${RETAIN_S}s")"
-	printf '%s\n' "${out}"
-	ex="$(field exit "${out}")"
-	rc_after="$(role_line_count "$L")" || counts_ok=0
-	pkts="$(mute_pkts "$L")" || {
-		fail "SH.attribution: the DROP counter on node ${L} could not be read"
-		end_check SH.attribution
-		"${GATE_DIR}/partition.sh" unmute "$L" >/dev/null 2>&1 || true
-		return
-	}
-	alive_on "$L" || alive_rc=$?
-	case "${alive_rc}" in
-		0) alive=yes ;;
-		1) alive=no ;;
-		2) alive=unreadable ;;
-	esac
-	if [ "${ex:-}" = 1 ] && [ "${counts_ok}" -eq 1 ] && [ "${rc_after:-0}" = "${rc_before:-0}" ] && [ "${alive}" = yes ] && [ "${pkts:-0}" -gt 0 ]; then
-		pass "SH.attribution: with the feature off the muted leader ${L} held office for ${RETAIN_S}s (role lines unchanged at ${rc_after}, pid alive, DROP counted ${pkts} packets) and the write was never served (exit ${ex})"
-	else
-		local counts_note=""
-		[ "${counts_ok}" -eq 1 ] || counts_note="; the role-line count could not be read, so the held-office claim cannot be attested either way"
-		fail "SH.attribution: expected exit 1, an unchanged role line count, a live pid, and DROP packets above 0 (got exit=${ex:-none} role lines ${rc_before:-0} to ${rc_after:-0} alive=${alive} pkts=${pkts:-0})${counts_note}"
-	fi
-	end_check SH.attribution
-	"${GATE_DIR}/partition.sh" unmute "$L" >/dev/null 2>&1 || true
-}
-
-# positive: the feature on, a mute that is never lifted, and a continuous load.
-# The leader steps down at its own term, a peer takes over, and the client is
-# served within the budget while the rule is still there and counts packets. If
-# the old leader wins again, it is muted again and steps down again.
-positive() {
-	note "SH.positive: feature on, muted all the time; the leader steps down and a peer serves the client"
-	if ! prepare_phase "-service-health"; then
-		stop "SH.positive: the leader was not on node 2 or 3 after ${RESTART_TRIES} tries with the feature on"
-	fi
-	local L n
-	L="$(find_leader || true)"
-	{ [ -n "$L" ] && [ "$L" != 1 ]; } || stop "SH.positive: no leader on node 2 or 3 to mute"
-	local rc_before cede_before counts_ok=1
-	rc_before="$(role_line_count "$L")" || counts_ok=0
-	cede_before="$(ceded_count "$L")" || counts_ok=0
-	# The count of each peer before the mute, so that a peer that led for a
-	# moment while the leader was being moved is not taken for the new one.
-	local -a lead_base
-	for n in "${NODE_IDS[@]}"; do
-		lead_base[n]="$(leader_count "$n")" || counts_ok=0
-	done
-	note "SH.positive: leader is node ${L} (role lines ${rc_before:-0}, cedes ${cede_before:-0}); muting its ack path, then driving up to ${SERVICE_BUDGET_S}s of continuous load"
-	"${GATE_DIR}/partition.sh" mute "$L" >/dev/null
-	local ar=0
-	mute_installed "$L" || ar=$?
-	if [ "${ar}" -eq 1 ]; then
-		stop "SH.positive: the mute rule is not present on node ${L} after applying it"
-	fi
-	if [ "${ar}" -eq 2 ]; then
-		stop "SH.positive: node ${L} could not be read after applying the mute"
-	fi
-
-	begin_check
-	local out ex served rc_after cede_after newl="" pkts=0 pkts_ok=1 ok=1
-	if [ "${counts_ok}" -ne 1 ]; then
-		fail "SH.positive: the counts before the load could not be read on ${L} and its peers"
-		ok=0
-	fi
-	out="$(client_reach "${SERVICE_BUDGET_S}s" "${LOAD_COUNT}")"
-	printf '%s\n' "${out}"
-	ex="$(field exit "${out}")"
-	served="$(field served "${out}")"
-	rc_after="$(role_line_count "$L")" || counts_ok=0
-	cede_after="$(ceded_count "$L")" || counts_ok=0
-	pkts="$(mute_pkts "$L")" || {
-		fail "SH.positive: the DROP counter on node ${L} could not be read"
-		ok=0
-		pkts_ok=0
-	}
-	local peers_ok=1 lc
-	for n in "${NODE_IDS[@]}"; do
-		[ "$n" = "$L" ] && continue
-		lc="$(leader_count "$n")" || {
-			peers_ok=0
-			continue
-		}
-		if [ "${lc:-0}" -gt "${lead_base[n]:-0}" ]; then
-			newl="$n"
+	local round at before after out ex served pkts
+	for ((round = 1; round <= DEAF_ROUNDS; round++)); do
+		at="SH.deaf, round ${round}"
+		before="$(lost_in_all client)" || stop "${at}: the log of a node could not be read before the load"
+		out="$(client_deaf)"
+		printf '%s\n' "${out}"
+		ex="$(field exit "${out}")"
+		served="$(field served "${out}")"
+		pkts="$(field deaf_pkts "${out}")"
+		if ! after="$(lost_in_all client)"; then
+			fail "${at}: the log of a node could not be read after the load, so it is not known whether the signal took the lead from it"
+		elif [ "${after}" -ne "${before}" ]; then
+			fail "${at}: a node lost the lead for this signal, and it was the client that heard nobody"
+		fi
+		[ "${pkts:-0}" -gt 0 ] || fail "${at}: the rule dropped no packet"
+		# In the second before the rule there is time for half of these.
+		if [ "${ex:-}" != 0 ] || [ "${served:-0}" -le "$((2 * 1000 / LOAD_EVERY_MS))" ]; then
+			fail "${at}: the client was not served again (exit ${ex:-none} served=${served:-none})"
+		fi
+		if [ "${CHECK_FAILED}" -ne 0 ]; then
+			show_roles
 			break
 		fi
 	done
-	[ "${ex:-}" = 0 ] || { fail "SH.positive: the client was never served (exit ${ex:-none}); no operation completed within ${SERVICE_BUDGET_S}s"; ok=0; }
-	if [ "${counts_ok}" -eq 1 ]; then
-		[ "${cede_after:-0}" -gt "${cede_before:-0}" ] || { fail "SH.positive: node ${L} logged no new role=follower leader=0 (cedes ${cede_before:-0} to ${cede_after:-0}); the muted leader did not step down"; ok=0; }
-		[ "${rc_after:-0}" -gt "${rc_before:-0}" ] || { fail "SH.positive: node ${L} role line count did not move (${rc_before:-0} to ${rc_after:-0}); no role change observed"; ok=0; }
-	else
-		fail "SH.positive: the counts of node ${L} could not be read before and after, so it is not known whether it stepped down"
-		ok=0
+	if [ "${CHECK_FAILED}" -eq 0 ]; then
+		pass "SH.deaf: in each of ${DEAF_ROUNDS} rounds the client heard no node for ${DEAF_S}s, no node lost the lead for this signal, and the client was served again"
 	fi
-	[ "${peers_ok}" -eq 1 ] || { fail "SH.positive: the count of leader lines of a peer could not be read, so it is not known whether one took office"; ok=0; }
-	[ "${peers_ok}" -eq 1 ] && [ -z "${newl}" ] && { fail "SH.positive: no peer other than ${L} took the term after the step-down"; ok=0; }
-	ar=0
-	mute_installed "$L" || ar=$?
-	[ "${ar}" -eq 1 ] && { fail "SH.positive: the DROP rule on ${L} was gone when the write was acknowledged"; ok=0; }
-	[ "${ar}" -eq 2 ] && { fail "SH.positive: node ${L} could not be read when the write was acknowledged, so it is not known whether the rule was still there"; ok=0; }
-	[ "${pkts_ok}" -eq 1 ] && [ "${pkts:-0}" -le 0 ] && { fail "SH.positive: the DROP rule on ${L} counted 0 packets"; ok=0; }
-	if [ "${ok}" -eq 1 ]; then
-		pass "SH.positive: the muted leader ${L} stepped down to role=follower leader=0 (cedes ${cede_before:-0} to ${cede_after:-0}), node ${newl} took the term, and the client was served (exit ${ex}, ${served}) within ${SERVICE_BUDGET_S}s while the DROP rule stayed in place and counted ${pkts} packets"
-	fi
-	end_check SH.positive
-	"${GATE_DIR}/partition.sh" unmute "$L" >/dev/null 2>&1 || true
+	end_check SH.deaf
 }
 
-# hygiene: the rules are gone from nodes 2 and 3, and the three hosts
-# ran one binary.
+# positive: the feature on, and ROUNDS times a leader that is muted, over the
+# same cluster, with one caller and with many in turns. Every round has to end
+# well.
+positive() {
+	note "SH.positive: feature on, and the leader muted ${ROUNDS} times, with one caller and with ${MANY} in turns; each time it steps down and a peer serves them all"
+	prepare_phase "-service-health" || stop "SH.positive: the leader was not on node 2 or 3 after ${RESTART_TRIES} restarts with the feature on"
+	begin_check
+	local round=1 nothing=0 rc waits="" load
+	while [ "${round}" -le "${ROUNDS}" ]; do
+		move_leader_to 2 3 || stop "SH.positive: the leader was not on node 2 or 3 after ${RESTART_TRIES} restarts, before round ${round}"
+		load=(1 "${LOAD_EVERY_MS}")
+		[ "$((round % 2))" -eq 1 ] || load=("${MANY}" "${MANY_EVERY_MS}")
+		rc=0
+		one_round "SH.positive, round ${round}" "${load[@]}" || rc=$?
+		case "${rc}" in
+			0)
+				round=$((round + 1))
+				waits="${waits} ${WAITED_MS}"
+				;;
+			2)
+				nothing=$((nothing + 1))
+				[ "${nothing}" -lt "${TRIES}" ] || fail "SH.positive: the leader lost the lead by itself in ${nothing} rounds; these hosts are too slow for a tick of ${TICK_MS} ms"
+				;;
+		esac
+		if [ "${CHECK_FAILED}" -ne 0 ]; then
+			show_roles
+			break
+		fi
+	done
+	if [ "${CHECK_FAILED}" -eq 0 ]; then
+		pass "SH.positive: in each of ${ROUNDS} rounds, with one caller and with ${MANY} in turns, the muted leader left for this signal, another node took the lead, and every caller was served with the rule still in place; the first answer came after${waits} ms"
+	fi
+	end_check SH.positive
+}
+
+# one_round <name> <callers> <milliseconds>: mutes the leader and has that many
+# callers write for ROUND_S seconds, each of them as often as that. The leader
+# has to lose the lead because the client does not hear it, another node has to
+# take it, and every caller has to be served, with the rule there until the last
+# write. It leaves in WAITED_MS when the first answer came. It returns 1 when
+# something of this failed, and 2 when the round says nothing, because the
+# leader lost the lead for another reason and not for this one.
+WAITED_MS=""
+one_round() {
+	local at="$1" L n newl="" ex out lost signal lost_after signal_after pkts lc ar=0
+	local -a lead_base
+	L="$(find_leader || true)"
+	{ [ -n "$L" ] && [ "$L" != 1 ]; } || { note "${at}: the lead moved before the mute, so this round says nothing"; return 2; }
+	lost="$(lost_count "$L")" || stop "${at}: the log of node ${L} could not be read before the load"
+	signal="$(lost_count "$L" client)" || stop "${at}: the log of node ${L} could not be read before the load"
+	for n in "${NODE_IDS[@]}"; do
+		lead_base[n]="$(leader_count "$n")" || stop "${at}: the log of node ${n} could not be read before the load"
+	done
+	mute_it "$L" "${at}"
+
+	out="$(client_reach "${ROUND_S}" "$2" "$3")"
+	printf '%s\n' "${out}"
+	ex="$(field exit "${out}")"
+	WAITED_MS="$(field after_ms "${out}")"
+	mute_installed "$L" || ar=$?
+	pkts="$(mute_pkts "$L")" || pkts=unread
+	"${GATE_DIR}/partition.sh" unmute "$L" >/dev/null 2>&1 || true
+	if lost_after="$(lost_count "$L")" && signal_after="$(lost_count "$L" client)"; then
+		if [ "${signal_after}" -eq "${signal}" ] && [ "${lost_after}" -gt "${lost}" ]; then
+			show_roles
+			note "${at}: node ${L} lost the lead, and not for this signal, so this round says nothing"
+			return 2
+		fi
+		[ "${signal_after}" -gt "${signal}" ] || fail "${at}: the log of node ${L} has no new line with lost=client, so the muted leader did not step down"
+	else
+		fail "${at}: the log of node ${L} could not be read after the load, so it is not known whether it stepped down"
+	fi
+	[ "${ex:-}" = 0 ] || fail "${at}: callers that were not served in ${ROUND_S}s: $(field left_out "${out}" || true) of $2 (exit ${ex:-none})"
+	for n in "${NODE_IDS[@]}"; do
+		[ "$n" != "$L" ] || continue
+		if ! lc="$(leader_count "$n")"; then
+			fail "${at}: the log of node ${n} could not be read after the load, so it is not known whether it took the lead"
+		elif [ "${lc}" -gt "${lead_base[n]}" ]; then
+			newl="$n"
+		fi
+	done
+	[ -n "${newl}" ] || fail "${at}: no node other than ${L} took the lead"
+	[ "${ar}" -eq 0 ] || fail "${at}: the rule was not on node ${L} after the load, or it could not be read"
+	{ [ "${pkts}" != unread ] && [ "${pkts:-0}" -gt 0 ]; } || fail "${at}: the rule on node ${L} dropped no packet, or its counter could not be read (${pkts:-0})"
+	[ "${CHECK_FAILED}" -eq 0 ] || return 1
+	note "${at}: node ${L} lost the lead and node ${newl} took it; callers: $2, the first of them served after ${WAITED_MS} ms; packets dropped: ${pkts}"
+}
+
+# hygiene: the rules are gone from the three hosts, which ran one binary.
 hygiene() {
-	note "SH.hygiene: rules removed, iptables clean on nodes 2 and 3, one binary across the fleet"
+	note "SH.hygiene: rules removed from the three hosts, one binary across the fleet"
 	begin_check
 	teardown
 	local n ar clean=1 leftover=""
-	for n in 2 3; do
+	for n in "${NODE_IDS[@]}"; do
 		# A host that does not answer is not a host without the rule.
 		ar=0
 		mute_installed "$n" || ar=$?
@@ -506,9 +523,9 @@ hygiene() {
 		esac
 	done
 	if [ "${clean}" -eq 1 ] && [ "${SAME_BINARY}" = 1 ] && [ -n "${FIRST_DIGEST}" ]; then
-		pass "SH.hygiene: no client-ack DROP rule remains on nodes 2 or 3, and all three hosts ran the same naylampd (sha256 ${FIRST_DIGEST})"
+		pass "SH.hygiene: no rule of this gate remains on any host, and all three ran the same naylampd (sha256 ${FIRST_DIGEST})"
 	else
-		fail "SH.hygiene: a mute rule remained on node(s)${leftover:- none}, or the fleet was not homogeneous (same_binary=${SAME_BINARY} digest=${FIRST_DIGEST:-none}); a node marked unreadable could not be read"
+		fail "SH.hygiene: a rule remained on node(s)${leftover:- none}, or the fleet was not homogeneous (same_binary=${SAME_BINARY} digest=${FIRST_DIGEST:-none}); a node marked unreadable could not be read"
 	fi
 	end_check SH.hygiene
 }
@@ -518,25 +535,26 @@ hygiene() {
 teardown
 left="$(verify_unmuted || true)"
 if [ -n "${left}" ]; then
-	stop "servicehealth: nodes 2 and 3 are not free of the mute rule at the start:${left}. Check the hosts and run 'servicehealth.sh heal'"
+	stop "servicehealth: the hosts are not free of the rules of this gate at the start:${left}. Check them and run 'servicehealth.sh heal'"
 fi
 
 cmd="${1:-all}"
 case "$cmd" in
 	all)
-		note "budgets: tick=${TICK_MS}ms window=${ELECTION_TICKS}t/${WINDOW_MS}ms hysteresis=${HYST_WINDOWS}win/${HYST_MS}ms rotate=${ROTATE_TIMEOUTS}x${RETRANSMIT_TICKS}t/${ROTATE_MS}ms; bite=${BITE_DL} negative=${NEG_LOAD_S}s retain=${RETAIN_S}s service=${SERVICE_BUDGET_S}s"
-		EXPECTED="SH.bite SH.negative SH.attribution SH.positive SH.hygiene"
+		note "times: a tick of ${TICK_MS} ms, a write every ${LOAD_EVERY_MS} ms at most, ${NEG_LOAD_S}s of load with nobody muted, ${DEAF_ROUNDS} of ${DEAF_LOAD_S}s in which the client hears nobody for ${DEAF_S}s, ${RETAIN_S}s with the leader muted and the feature off, and ${ROUNDS} rounds of ${ROUND_S}s with it on, in turns with one caller and with ${MANY}, each of these with a write every ${MANY_EVERY_MS} ms"
+		EXPECTED="SH.bite SH.negative SH.deaf SH.attribution SH.positive SH.hygiene"
 		say_run "servicehealth.sh all"
 		pre
-		bite
+		held SH.bite "${BITE_S}"
 		negative
-		attribution
+		deaf
+		held SH.attribution "${RETAIN_S}"
 		positive
 		hygiene
 		COMPLETED=1
 		;;
 	heal)
-		note "removed any client-ack mute rule left on nodes 2 and 3; the start check confirmed both clean"
+		note "removed any rule of this gate that was left on the hosts; the start check confirmed them clean"
 		;;
 	*)
 		echo "usage: servicehealth.sh <all|heal>" >&2

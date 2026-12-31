@@ -35,7 +35,7 @@ is bash over `ssh` and `scp`, with a little Python.
 |---|---|---|
 | `checkquorum.sh` | a leader cut off from its majority steps down, the others elect a new one, and the old one comes back as a follower | nodes built without that check, whose leader stays |
 | `readindex.sh` | a search is answered only after a majority confirms that the leader still leads | the leader is cut off, and the search is not answered, also when nothing makes that leader step down |
-| `servicehealth.sh` | a leader that keeps its majority and whose answers do not reach the client gives up its place | the feature is off, and the client is never answered |
+| `servicehealth.sh` | a leader that keeps its majority and whose answers do not reach the client gives up its place, ten times out of ten, with one caller and with a hundred at once; a client whose own network fails for a moment takes the lead from nobody | the feature is off, and the client is never answered |
 | `tls.sh` | a certificate from another CA is refused and its write is not in the cluster, a marked write cannot be read in the traffic between hosts, and nothing below TLS 1.3 is taken | the search for the mark has to find it in a channel that is not encrypted |
 | `faithlog.sh` | the log of each replica has every acknowledged write and none that nobody made | copies of the log with a write added, removed or damaged |
 | `omnibus.sh` | the cluster goes on serving after its leader is killed and after it is cut off, a node that was cut off for a minute counts again as soon as it is back, and then the state that is left is audited | the one of `readindex.sh`, which it runs |
@@ -191,13 +191,17 @@ for the key.
   error of the system. The computer may have no file left to open.
 - The lead moves and nobody killed a node or cut it off: when a node stops leading,
   its log says why. `lost=quorum` is that a majority did not answer it, `lost=term`
-  that the others had elected another one, and `lost=client` that clients hear
-  another node and not it, which only nodes with `-service-health` look at. The
+  that the others had elected another one, and `lost=client` that clients do not
+  hear it and hear another node, which only nodes with `-service-health` look at. The
   first two can be a disk: the others wait for their leader for ten to twenty
   ticks, which are one or two tenths of a second with the `-tick` that a node has by
   itself, and when a sync takes longer they elect another. No write is lost. Where
   the disks are slow, or somebody else uses them, give every node a longer `-tick`,
   and the client the same one.
+- The client gets no answer, and a node says that it leads: its answers may not reach
+  the client, for example because of a firewall. With `-service-health` in every node
+  and in the client, a leader that the client does not hear gives up its place, in
+  about a second, to one that it does.
 - `ssh` says permission denied: the file of the key needs `chmod 600`.
 - The hosts do not answer after a restart: many providers give them another
   public address. The private ones stay.
