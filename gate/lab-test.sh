@@ -59,7 +59,9 @@ verdicts() {
 }
 
 # row <name> <wanted> <what it shows> <folder of the tree> <command>...: runs a
-# gate from that tree. wanted is pass, or the verdicts that have to fail.
+# gate from that tree. wanted is pass, or the verdicts that have to fail. It
+# prints what each check saw, and why it failed when it has to. When the row
+# fails it prints everything, because the hosts are gone when somebody reads it.
 row() {
 	local name="$1" wanted="$2" what="$3" tree="$4" log rc got began="${SECONDS}"
 	shift 4
@@ -72,9 +74,10 @@ row() {
 	ROWS=$((ROWS + 1))
 	if [ "${got}" = "${wanted}" ]; then
 		printf 'ROW %-14s OK    %4s s  %s\n' "${name}" "$((SECONDS - began))" "${what}"
+		sed -n -e 's/^gate: PASS /    | /p' -e 's/^gate: FAIL /    | fails: /p' "${log}"
 	else
 		printf 'ROW %-14s FAILING  %s (wanted [%s], got [%s])\n' "${name}" "${what}" "${wanted}" "${got}"
-		sed 's/^/    | /' "${log}" | tail -n 60
+		sed 's/^/    | /' "${log}"
 		FAILING=$((FAILING + 1))
 	fi
 }
