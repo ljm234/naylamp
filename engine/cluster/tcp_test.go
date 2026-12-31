@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"io"
 	"net"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -783,5 +784,136 @@ func TestPeerOutbox_TheEndOfAnOldLinkLeavesTheNewOne(t *testing.T) {
 	ob.letGo(before)
 	if ob.current() != now {
 		t.Fatal("the end of a link took away the one that came after it")
+	}
+}
+
+// notYet returns a transport and a peer of it, 2, which takes no connection
+// until serve is called. By then the writer of that peer waits for its first
+// link, so what is sent to it waits in the outbox. serve returns what arrives.
+func notYet(t *testing.T) (tr *TCPTransport, serve func() <-chan string) {
+	t.Helper()
+	ca := mustCA(t)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	tr, err = NewTCPTransport(1, "127.0.0.1:0", func(NodeID, []byte) {}, mustMaterial(t, ca, 1))
+	if err != nil {
+		t.Fatalf("new transport: %v", err)
+	}
+	t.Cleanup(func() { _ = tr.Close() })
+	tr.AddPeer(2, ln.Addr().String())
+	return tr, func() <-chan string {
+		in, mat := make(chan string, 10_000), mustMaterial(t, ca, 2)
+		peer := serveTCP(2, tls.NewListener(ln, &tls.Config{Certificates: []tls.Certificate{mat.Cert}, ClientCAs: mat.CA, ClientAuth: tls.RequireAndVerifyClientCert, MinVersion: tls.VersionTLS13}),
+			func(_ NodeID, data []byte) { in <- string(data) }, mat)
+		t.Cleanup(func() { _ = peer.Close() })
+		return in
+	}
+}
+
+// TestTCP_WhatWaitsForALinkArrives sends as many frames as a client with
+// thousands of operations when it finds a new leader, before there is a link.
+// All of them have to arrive, in their order.
+func TestTCP_WhatWaitsForALinkArrives(t *testing.T) {
+	tr, serve := notYet(t)
+	const frames = 4000
+	for i := range frames {
+		if err := tr.Send(2, strconv.AppendInt(nil, int64(i), 10)); err != nil {
+			t.Fatalf("send: %v", err)
+		}
+	}
+	in := serve()
+	for i := range frames {
+		select {
+		case got := <-in:
+			if got != strconv.Itoa(i) {
+				t.Fatalf("frame %d is %q", i, got)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%d frames of %d arrive", i, frames)
+		}
+	}
+}
+
+// TestTCP_WhatWaitsForALinkHasALimit sends seventy frames of 1 MiB before there
+// is a link. The first one is out of the outbox by then, and 4 MiB of the
+// others can wait. When they have been sent there is room again, whatever was
+// dropped.
+func TestTCP_WhatWaitsForALinkHasALimit(t *testing.T) {
+	tr, serve := notYet(t)
+	frame := make([]byte, 1<<20)
+	for i := range 70 {
+		if err := tr.Send(2, frame); err != nil {
+			t.Fatalf("send: %v", err)
+		}
+		if i == 0 {
+			ob := tr.outboxes[2]
+			waitFor(t, "the writer has taken the first frame", func() bool { return ob.bytes.Load() == 0 })
+		}
+	}
+	in := serve()
+	for i := range 5 {
+		select {
+		case <-in:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%d frames of 1 MiB arrive, want 5", i)
+		}
+	}
+	arrives(t, tr, 2, in, "the last one")
+}
+
+// TestTCP_AFrameLongerThanTheLimit sends one that is longer than all that can
+// wait. It has to arrive when there is room for a short one, or an entry of
+// that length would never get to a peer that others write to.
+func TestTCP_AFrameLongerThanTheLimit(t *testing.T) {
+	tr, serve := notYet(t)
+	long := strings.Repeat("a", MaxMessagePayload)
+	for _, frame := range []string{"the first one", "a short one", long, "one more"} {
+		if err := tr.Send(2, []byte(frame)); err != nil {
+			t.Fatalf("send: %v", err)
+		}
+	}
+	in := serve()
+	for _, want := range []string{"the first one", "a short one", long} {
+		select {
+		case got := <-in:
+			if got != want {
+				t.Fatalf("%d bytes arrive, want %d", len(got), len(want))
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("the frame of %d bytes does not arrive", len(want))
+		}
+	}
+	arrives(t, tr, 2, in, "the last one")
+}
+
+// TestTCP_WhatWaitedForTooLongIsNotSent has some frames wait for a link for a
+// second. Only the ones that came later arrive, after the one that the link was
+// made for.
+func TestTCP_WhatWaitedForTooLongIsNotSent(t *testing.T) {
+	tr, serve := notYet(t)
+	send := func(frame string) {
+		if err := tr.Send(2, []byte(frame)); err != nil {
+			t.Fatalf("send: %v", err)
+		}
+	}
+	send("the first one")
+	for range 20 {
+		send("an old one")
+	}
+	time.Sleep(outboxAge)
+	send("a new one")
+	in := serve()
+	for _, want := range []string{"the first one", "a new one"} {
+		select {
+		case got := <-in:
+			if got != want {
+				t.Fatalf("%q arrives, want %q", got, want)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%q does not arrive", want)
+		}
 	}
 }

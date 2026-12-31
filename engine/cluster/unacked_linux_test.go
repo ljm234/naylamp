@@ -29,16 +29,20 @@ func TestTCP_ALinkWithoutAcknowledgementsIsDialedAgain(t *testing.T) {
 	tr.mu.Unlock()
 	tr.AddPeer(2, peer.Addr())
 	frame := make([]byte, 512<<10)
-	for range outboxCapacity {
+	for range 32 {
 		if err := tr.Send(2, frame); err != nil {
 			t.Fatalf("send: %v", err)
 		}
 	}
 
 	// The peer keeps the first link while its handler waits, so a second one is
-	// another dial.
+	// another dial. It takes a frame to dial, and by then the ones above have
+	// waited for too long.
 	began := time.Now()
 	for links := 0; links < 2; time.Sleep(10 * time.Millisecond) {
+		if err := tr.Send(2, []byte("again")); err != nil {
+			t.Fatalf("send: %v", err)
+		}
 		if time.Since(began) > 10*time.Second {
 			t.Fatalf("no new link in %v, with %v for an acknowledgement", time.Since(began).Round(time.Second), tr.ackTimeout)
 		}

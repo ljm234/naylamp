@@ -10,6 +10,7 @@ import (
 	"net"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"naylamp/engine/persist"
@@ -79,15 +80,17 @@ type TCPTransport struct {
 // peerOutbox is one peer's outbound lane: a bounded frame queue drained by a
 // single writer goroutine, which dials that peer and writes to it. Send only
 // enqueues, so no caller ever waits on another node's socket, and the single
-// writer keeps the frames toward a peer in order. ctx is the writer's stop
-// signal: Close cancels it, which aborts an in-flight dial immediately and
-// tells the drain loop to exit. conn is the live connection, published under
-// its own mutex so Close can sever it from outside and unblock a writer parked
-// inside a kernel write, and so watch can take it away when it ends. told and
-// away are for Links: the reasons that Down was given since the peer was last
-// reached, and when the first of them came. Only the writer uses them.
+// writer keeps the frames toward a peer in order. bytes is how much waits in
+// ch. ctx is the writer's stop signal: Close cancels it, which aborts an
+// in-flight dial immediately and tells the drain loop to exit. conn is the live
+// connection, published under its own mutex so Close can sever it from outside
+// and unblock a writer parked inside a kernel write, and so watch can take it
+// away when it ends. told and away are for Links: the reasons that Down was
+// given since the peer was last reached, and when the first of them came. Only
+// the writer uses them.
 type peerOutbox struct {
-	ch     chan []byte
+	ch     chan outFrame
+	bytes  atomic.Int64
 	ctx    context.Context
 	cancel context.CancelFunc
 
@@ -98,25 +101,56 @@ type peerOutbox struct {
 	away time.Time
 }
 
-// outboxCapacity bounds one peer's outbox, in frames. The queue exists to
-// absorb short hiccups, a redial or a briefly slow peer, without unbounded
-// memory; a peer stalled for longer legitimately loses frames, because the
-// transport is at-most-once and everything above it already retransmits: raft
-// sends a batch again when it gets no answer, and the router re-emits
-// unanswered client attempts. Sizing: consensus traffic toward one peer is one
-// or two small frames per 10ms production tick (heartbeats every 20ms), so 32
-// slots absorb several hundred milliseconds of full-rate traffic, well past a
-// healthy redial, while a black-holed peer overflows it quickly with frames
-// that are stale by construction. Memory: raft keeps one batch of 1MiB at most
-// on its way to each peer, and offers it again no sooner than the peer usually
-// answers, so a full outbox holds 32MiB of it at worst. Only an entry that is
-// larger than a batch goes over that, up to the 16MiB of MaxMessagePayload.
-const outboxCapacity = 32
+// outFrame is a frame in an outbox, and since when it is there.
+type outFrame struct {
+	data  []byte
+	since time.Time
+}
+
+// outboxFrames, outboxBytes and outboxAge bound one peer's outbox. A frame is
+// dropped when that many wait, or that many bytes, and it is not sent when it
+// has waited for that long. The queue exists to absorb bursts and short
+// hiccups, a redial or a briefly slow peer, without unbounded memory; a peer
+// stalled for longer legitimately loses frames, because the transport is
+// at-most-once and everything above it already retransmits.
+//
+// The bursts are of the clients. Every operation that waits is a frame, and all
+// of them go out at once when a client finds a new leader, or come back at once
+// when a node commits them together. A frame that is lost there costs its
+// operation a timeout. The limit in bytes is for the batches of raft, of 1MiB
+// at most. One frame can go over it, and have up to the 16MiB of
+// MaxMessagePayload.
+//
+// Whoever waits for an answer sends the same again before long: raft offers a
+// batch again when it gets none, and the router sends an operation again after
+// half a second, where a tick is ten milliseconds. So what waits for long has
+// its copies behind it. With many of them, a slow link is busy with one batch
+// over and over, and a group commits the same writes several times when a
+// client is back. That is why the limits are not higher.
+const (
+	outboxFrames = 4096
+	outboxBytes  = 4 << 20
+	outboxAge    = time.Second
+)
 
 // newPeerOutbox builds an idle outbox; the caller starts its writer.
 func newPeerOutbox() *peerOutbox {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &peerOutbox{ch: make(chan []byte, outboxCapacity), ctx: ctx, cancel: cancel}
+	return &peerOutbox{ch: make(chan outFrame, outboxFrames), ctx: ctx, cancel: cancel}
+}
+
+// put queues a frame, or drops it when the outbox is full. To wait there would
+// stop the caller, which the outbox is there to avoid.
+func (ob *peerOutbox) put(frame []byte) {
+	size := int64(len(frame))
+	if ob.bytes.Add(size)-size < outboxBytes {
+		select {
+		case ob.ch <- outFrame{frame, time.Now()}:
+			return
+		default:
+		}
+	}
+	ob.bytes.Add(-size)
 }
 
 // publish records the live connection so Close can sever it from outside.
@@ -345,18 +379,14 @@ func (t *TCPTransport) Send(to NodeID, data []byte) error {
 	// reads the frame later, so the queue needs bytes of its own.
 	frame := make([]byte, len(data))
 	copy(frame, data)
-	select {
-	case ob.ch <- frame:
-	default:
-		// The queue is full, so the newest frame is the one that is lost. To
-		// wait here would stop the caller, which the outbox is there to avoid.
-	}
+	ob.put(frame)
 	return nil
 }
 
 // runWriter is one peer's writer goroutine, the only one that dials that peer
 // and writes to it: it drains the outbox in FIFO order, dialing on demand, so
 // frames toward one peer never interleave and never ride a caller's goroutine.
+// It lets go of the frames that have waited for outboxAge.
 // It exits when Close cancels the outbox context; the deferred closeConn
 // releases whatever connection is live at that moment.
 func (t *TCPTransport) runWriter(to NodeID, ob *peerOutbox) {
@@ -366,8 +396,11 @@ func (t *TCPTransport) runWriter(to NodeID, ob *peerOutbox) {
 		select {
 		case <-ob.ctx.Done():
 			return
-		case frame := <-ob.ch:
-			t.writeFrame(to, ob, frame)
+		case f := <-ob.ch:
+			ob.bytes.Add(-int64(len(f.data)))
+			if time.Since(f.since) < outboxAge {
+				t.writeFrame(to, ob, f.data)
+			}
 		}
 	}
 }
