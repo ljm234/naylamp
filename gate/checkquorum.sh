@@ -20,6 +20,11 @@
 # it again with a program made for it (see mutant.sh), and at the end, on every
 # path, with the real one.
 #
+# A leader can also lose the lead for something that nobody did here, when a
+# host stops for longer than the others wait for it. A try in which that happens
+# says nothing of the check, so it is made again, and the run shows what the
+# nodes said.
+#
 # No verdict reads a term. The log shows one only on a change of role or leader,
 # and what is needed comes from the changes:
 #
@@ -56,6 +61,7 @@ ELECTION_TICKS=10
 HYST_WINDOWS=2
 BOUND_TICKS=$(( (HYST_WINDOWS + 1) * ELECTION_TICKS ))
 BOUND_MS=$(( BOUND_TICKS * TICK_MS ))
+TRIES=3                # times that a try can say nothing, before it is a failure
 SETTLE_S=10            # about 33x the 300ms bound; the red hold and the negative control
 DEMOTE_TIMEOUT_S=15    # poll budget for the green step-down (true bound is sub-second)
 CONVERGE_TIMEOUT_S=30  # poll budget for reconvergence after heal
@@ -175,9 +181,16 @@ wait_role_leader() {
 	done
 }
 
+# keep_verdict <check>: ends a check. When it failed, it prints what the nodes
+# said, because their logs can be gone when somebody reads the run.
+keep_verdict() {
+	[ "${CHECK_FAILED}" -eq 0 ] || show_roles
+	end_check "$1"
+}
+
 # assert_stays_leader waits, and passes only if the node is still leader and has
-# no new role line. red and the negative control both use it. A count, a role or
-# a host that cannot be read is named as unreadable and does not pass.
+# no new role line. A count, a role or a host that cannot be read is named as
+# unreadable and does not pass.
 assert_stays_leader() {
 	local node="$1" seconds="$2" id="$3" why="$4" before after counts_ok=1
 	before="$(role_line_count "${node}")" || counts_ok=0
@@ -205,17 +218,12 @@ assert_stays_leader() {
 	else
 		fail "${id}: node ${node} changed role or emitted new role lines (role=${role:-none}, count ${before} -> ${after})"
 	fi
-	end_check "${id}"
+	keep_verdict "${id}"
 }
 
-# LEADER and BASE_COUNT are the F0 baseline: the leader id and its role-line count.
-LEADER=""
-BASE_COUNT=0
-
-# precondition (F0) requires a converged cluster of three with one leader, and
-# records the leader and its count of role lines.
+# precondition (F0) requires a converged cluster of three with one leader.
 precondition() {
-	note "F0 precondition: cluster of three healthy, one leader elected, baseline captured"
+	note "F0 precondition: cluster of three healthy, one leader elected"
 	local n
 	for n in "${NODE_IDS[@]}"; do
 		# The role line does not say that the node is running. The log is
@@ -245,23 +253,21 @@ precondition() {
 	elif [ "${f0wc}" -ne 0 ]; then
 		stop "F0: cluster did not converge on a single leader within ${CONVERGE_TIMEOUT_S}s"
 	fi
-	LEADER="$(find_leader || true)"
-	[ -n "${LEADER}" ] || stop "F0: no leader found after convergence"
-	BASE_COUNT="$(role_line_count "${LEADER}")" || stop "F0: the role-line count on the leader could not be read; the baseline cannot be taken"
-	note "F0: leader is node ${LEADER}; baseline role-line count on the leader is ${BASE_COUNT}"
+	note "F0: leader is node $(leader_name)"
 }
 
 # f1_red (without the check): isolates the leader, waits, and requires it to be
 # leader still; then heals and notes whether the cluster converged again.
 f1_red() {
-	local L="${LEADER}"
-	note "F1 red: isolating leader node ${L} from its two peers, over nodes without the quorum check"
-	"${GATE_DIR}/partition.sh" apply "${L}"
+	local L
+	note "F1 red: isolating the leader from its two peers, over nodes without the quorum check"
+	cut_leader "${NODE_IDS[@]}" || stop "F1: no node was cut off while it led, in ${CUT_TRIES} tries"
+	L="${CUT}"
 	partition_installed "${L}" || stop "F1: the isolation rules are not installed on node ${L}"
 	note "F1: isolation confirmed on node ${L}"
 	assert_stays_leader "${L}" "${SETTLE_S}" CQ.red "node ${L} is still role=leader with no new role transition after ${SETTLE_S}s of isolation, because nothing but the quorum check makes a leader that is cut off step down"
 	note "F1: healing node ${L}"
-	"${GATE_DIR}/partition.sh" heal "${L}"
+	"${GATE_DIR}/partition.sh" heal "${L}" || stop "F1: the cut of node ${L} was not taken away"
 	# There are three answers, and each gives a note of its own. None is a
 	# verdict: CQ.red is already recorded, so a wrong note would stay in the
 	# record of a run that passed.
@@ -286,14 +292,32 @@ f1_red() {
 	fi
 }
 
-# f3_green isolates the leader and reads the three green signatures off the logs,
-# (a) and (b) with the partition still live, and (c) after the heal.
+# f3_green isolates the leader and reads the three green signatures off the
+# logs, (a) and (b) with the partition still live, and (c) after the heal. It
+# does all of it again when the new leader loses the lead by itself before (c).
 f3_green() {
-	local L="${LEADER}" newleader="" t0
-	note "F3 green: isolating leader node ${L} from its two peers"
-	"${GATE_DIR}/partition.sh" apply "${L}"
+	local try
+	AGAIN=1
+	for ((try = 1; try <= TRIES && AGAIN == 1; try++)); do
+		f3_once
+		[ "${AGAIN}" -eq 0 ] || note "F3: the node that took the lead lost it before the old one was back, so try ${try} of ${TRIES} says nothing"
+	done
+	if [ "${AGAIN}" -eq 1 ]; then
+		begin_check
+		fail "CQ.rejoin: the node that took the lead lost it in each of ${TRIES} tries; these hosts are too slow for a tick of ${TICK_MS} ms"
+		keep_verdict CQ.rejoin
+	fi
+}
+
+# f3_once does it once, and leaves 1 in AGAIN when (c) says nothing.
+AGAIN=0
+f3_once() {
+	local L newleader="" t0 lost="" after said
+	AGAIN=0
+	note "F3 green: isolating the leader from its two peers"
+	cut_leader "${NODE_IDS[@]}" || stop "F3: no node was cut off while it led, in ${CUT_TRIES} tries"
+	L="${CUT}"
 	partition_installed "${L}" || stop "F3: the isolation rules are not installed on node ${L}"
-	led_until_now "${L}" || stop "F3: the log of node ${L} does not say that it led until the cut, so what comes now says nothing; run this again"
 	note "F3: isolation confirmed on node ${L}"
 
 	# (a) CQ.demote: the isolated leader self-degrades to follower leader=0.
@@ -301,20 +325,27 @@ f3_green() {
 	begin_check
 	if ! wait_role_leader "${L}" follower 0 "${DEMOTE_TIMEOUT_S}"; then
 		fail "CQ.demote: node ${L} did not reach role=follower leader=0 within ${DEMOTE_TIMEOUT_S}s of being cut off"
-	elif [[ "$(leader_role "${L}")" != *" lost=quorum" ]]; then
-		fail "CQ.demote: node ${L} stepped down, and its log does not say that it was for lack of a majority: $(leader_role "${L}")"
+	elif ! said="$(leader_role "${L}")"; then
+		fail "CQ.demote: node ${L} stepped down, and its log could not be read again, so it is not known why"
+	elif [[ "${said}" != *" lost=quorum" ]]; then
+		fail "CQ.demote: node ${L} stepped down, and its log does not say that it was for lack of a majority: ${said}"
 	else
 		pass "CQ.demote: node ${L} stepped down to role=follower leader=0 for lack of a majority, within ${WAITED}s of being cut off (the check itself takes about ${BOUND_MS}ms; the rest is ssh and the ${POLL_S}s between looks)"
 		note "CQ.demote evidence, last role lines on node ${L}:"
 		run_on_ok "${L}" "grep -E 'role=' naylamp/logs/node.log 2>/dev/null | tail -3"
 	fi
-	end_check CQ.demote
+	keep_verdict CQ.demote
 
 	# (b) CQ.elect: the majority elects a new leader with the partition still live.
 	# Only the other two are asked. The one that is cut off could still say that it
 	# leads, and that would hide the new one.
+	# What the nodes lost is counted before each look, so a lead that is lost right
+	# after it counts too.
 	t0=$(date +%s)
-	until newleader="$(other_leader "${L}")" || [ $(($(date +%s) - t0)) -ge "${ELECT_TIMEOUT_S}" ]; do
+	while :; do
+		lost="$(lost_in_all)" || lost=unread
+		! newleader="$(other_leader "${L}")" || break
+		[ $(($(date +%s) - t0)) -lt "${ELECT_TIMEOUT_S}" ] || break
 		sleep "${POLL_S}"
 	done
 	begin_check
@@ -324,11 +355,11 @@ f3_green() {
 	else
 		fail "CQ.elect: neither of the other two took office within ${ELECT_TIMEOUT_S}s with the partition live"
 	fi
-	end_check CQ.elect
+	keep_verdict CQ.elect
 
 	# (c) CQ.rejoin: after heal the old leader rejoins as a follower of the new one.
 	note "F3: healing node ${L}"
-	"${GATE_DIR}/partition.sh" heal "${L}"
+	"${GATE_DIR}/partition.sh" heal "${L}" || stop "F3: the cut of node ${L} was not taken away"
 	begin_check
 	# A 2 from wait_converged means that a host could not be read, and not that
 	# the node failed to come back.
@@ -336,6 +367,12 @@ f3_green() {
 	if [ -n "${newleader}" ] && wait_role_leader "${L}" follower "${newleader}" "${CONVERGE_TIMEOUT_S}"; then
 		rj=0
 		wait_converged "${CONVERGE_TIMEOUT_S}" || rj=$?
+	fi
+	if [ "${rj}" -ne 0 ] && [ -n "${newleader}" ] && after="$(lost_in_all)" && [ "${after}" != "${lost}" ] && [ "${lost}" != unread ]; then
+		show_roles
+		wait_converged "${CONVERGE_TIMEOUT_S}" || true
+		AGAIN=1
+		return
 	fi
 	if [ "${rj}" -eq 0 ]; then
 		pass "CQ.rejoin: after heal node ${L} is role=follower leader=${newleader} and the cluster converged on leader ${newleader}; the old leader rejoined as a follower at the new term"
@@ -345,16 +382,41 @@ f3_green() {
 	else
 		fail "CQ.rejoin: node ${L} did not reintegrate as a follower of ${newleader:-the new leader} and converge within ${CONVERGE_TIMEOUT_S}s"
 	fi
-	end_check CQ.rejoin
+	keep_verdict CQ.rejoin
 }
 
-# f4_negative: with no partition the leader must not step down.
+# f4_negative: with no partition the leader must not step down. One that does it
+# for lack of a majority is what this check looks for, and fails it at once.
+# When it is for a higher term, a host can have stopped for a moment, and it is
+# looked at again.
 f4_negative() {
-	local hl
+	local hl try before after fired now
 	note "F4 negative control: healthy cluster, no partition; the leader must not degrade"
-	hl="$(find_leader || true)"
-	[ -n "${hl}" ] || { begin_check; fail "CQ.negative: no healthy leader to observe"; end_check CQ.negative; return; }
-	assert_stays_leader "${hl}" "${SETTLE_S}" CQ.negative "node ${hl} stayed role=leader with no new role transition over ${SETTLE_S}s on a healthy cluster; the quorum check does not fire while a majority is reachable"
+	for ((try = 1; try <= TRIES; try++)); do
+		{ before="$(lost_in_all)" && fired="$(lost_in_all quorum)"; } || before=unread
+		hl="$(find_leader || true)"
+		[ -n "${hl}" ] || { begin_check; fail "CQ.negative: no healthy leader to observe"; keep_verdict CQ.negative; return; }
+		note "waiting ${SETTLE_S}s to watch node ${hl}"
+		sleep "${SETTLE_S}"
+		{ after="$(lost_in_all)" && now="$(lost_in_all quorum)"; } || after=unread
+		[ "${before}" != unread ] && [ "${after}" != unread ] && [ "${now}" = "${fired}" ] && [ "${after}" != "${before}" ] || break
+		show_roles
+		note "F4: a node lost the lead while nobody was cut off, so try ${try} of ${TRIES} says nothing"
+		wait_converged "${CONVERGE_TIMEOUT_S}" || true
+	done
+	begin_check
+	if [ "${try}" -gt "${TRIES}" ]; then
+		fail "CQ.negative: a node lost the lead in each of ${TRIES} tries with nobody cut off, and not for lack of a majority; these hosts are too slow for a tick of ${TICK_MS} ms"
+	elif [ "${before}" = unread ] || [ "${after}" = unread ]; then
+		fail "CQ.negative: the log of a node could not be read, so it is not known whether the leader stepped down"
+	elif [ "${now}" != "${fired}" ]; then
+		fail "CQ.negative: a leader stepped down for lack of a majority with nobody cut off, so the quorum check fires while a majority is reachable"
+	elif [ "$(find_leader || true)" != "${hl}" ]; then
+		fail "CQ.negative: node ${hl} does not lead any more, or it could not be read, and no log says that the lead was lost"
+	else
+		pass "CQ.negative: node ${hl} kept the lead for ${SETTLE_S}s on a healthy cluster; the quorum check does not fire while a majority is reachable"
+	fi
+	keep_verdict CQ.negative
 }
 
 cmd="${1:-}"

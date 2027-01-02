@@ -48,6 +48,12 @@ All of them run every week over three virtual machines of one computer. `p2.sh` 
 of a cloud. What the gates print is not in the repository. Each one begins with its
 time, its commit and what each host is and runs, and ends with its verdicts.
 
+A node can lose the lead for something that no gate did, when a host or its disk
+stops for longer than the others wait for it. What a gate sees then says nothing of
+what it checks. So the parts that kill the leader, cut it off or mute it, and the one
+that watches a healthy one, are done again, a few times at most, and the gate prints
+what the nodes said.
+
 Eleven files are loaded by the others. `common.sh` has the hosts and the
 functions that ask them something, `for-hosts.sh` how a program is built for
 them, `verdicts.sh` how a gate keeps its verdicts and what it says at the end,

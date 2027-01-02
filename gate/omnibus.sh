@@ -459,20 +459,34 @@ phase_kill() {
 	note "OM.kill: kill -9 the leader; a survivor takes office and the API serves the same data"
 	begin_check
 
-	local L rl rlrc=0 role=""
-	L="$(find_leader || true)"
-	if [ -z "${L}" ]; then
-		fail "OM.kill: no leader was found to kill"
-		end_check OM.kill
-		return
-	fi
-	note "OM.kill: leader before the kill is node ${L}"
-	kill_leader "${L}"
+	# The lead can move between the look that finds the leader and the kill, and a
+	# leader among the others says nothing then. So it is done again.
+	local L rl rlrc=0 role="" try again=1
+	for ((try = 1; try <= CUT_TRIES && again == 1; try++)); do
+		again=0
+		L="$(find_leader || true)"
+		if [ -z "${L}" ]; then
+			fail "OM.kill: no leader was found to kill"
+			end_check OM.kill
+			return
+		fi
+		note "OM.kill: leader before the kill is node ${L}"
+		if ! kill_node "${L}"; then
+			: # it has said why
+		elif led_until_now "${L}"; then
+			after_kill "${L}"
+		else
+			again=1
+			show_roles
+			note "OM.kill: the lead moved before the kill, so try ${try} of ${CUT_TRIES} says nothing"
+		fi
 
-	# Whatever came of it, the checks after this one need the three nodes.
-	note "OM.kill: reintegrating node ${L}"
-	"${GATE_DIR}/cluster.sh" start-node "${L}" >/dev/null 2>&1 || true
-	sleep "${HEAL_SETTLE_S}"
+		# Whatever came of it, what comes after this needs the three nodes.
+		note "OM.kill: reintegrating node ${L}"
+		"${GATE_DIR}/cluster.sh" start-node "${L}" >/dev/null 2>&1 || true
+		sleep "${HEAL_SETTLE_S}"
+	done
+	[ "${again}" -eq 0 ] || fail "OM.kill: in each of ${CUT_TRIES} tries the node that was killed had lost the lead before"
 	# If node L cannot be read, the note says so. "It rejoined as a follower"
 	# would be a false line in the record of a run that passed.
 	rl="$(leader_role "${L}")" || rlrc=$?
@@ -488,25 +502,20 @@ phase_kill() {
 	end_check OM.kill
 }
 
-# kill_leader <node id>: what OM.kill asks for when that node ends.
-kill_leader() {
-	local L="$1" id alive_rc=0
-
+# kill_node <node id>: kills it, and returns 1 when it is not seen to end.
+kill_node() {
+	local L="$1" alive_rc=0
 	run_on "${L}" 'kill -9 "$(cat naylamp/naylampd.pid)" 2>/dev/null; echo killed' || true
 	alive_on "${L}" || alive_rc=$?
-	if [ "${alive_rc}" -eq 0 ]; then
-		fail "OM.kill: node ${L} is still running after the kill"
-		return
-	fi
-	if [ "${alive_rc}" -eq 2 ]; then
-		fail "OM.kill: node ${L} could not be read after the kill, so it is not known whether it died"
-		return
-	fi
-	if ! led_until_now "${L}"; then
-		fail "OM.kill: the log of node ${L} does not say that it led until the kill, so a leader among the others says nothing; run this again"
-		return
-	fi
+	case "${alive_rc}" in
+		0) fail "OM.kill: node ${L} is still running after the kill"; return 1 ;;
+		2) fail "OM.kill: node ${L} could not be read after the kill, so it is not known whether it died"; return 1 ;;
+	esac
+}
 
+# after_kill <node id>: what OM.kill asks for when the leader has ended.
+after_kill() {
+	local L="$1" id
 	wait_for_other "${L}"
 	if [ -z "${OTHER}" ]; then
 		fail "OM.kill: no survivor took office within ${FAILOVER_S}s of the leader being killed"
@@ -531,26 +540,17 @@ phase_partition() {
 	note "OM.partition: the leader is cut off with firewall rules, another node takes its place, and the cut heals"
 	begin_check
 
-	if ! move_leader_to 2 3; then
-		stop "OM.partition: the leader was not on node 2 or 3 after ${RESTART_TRIES} tries, and node 1 cannot be cut off because the client runs there"
-	fi
-	local L
-	L="$(find_leader || true)"
-	if [ -z "${L}" ] || [ "${L}" = 1 ]; then
-		fail "OM.partition: no leader was found on node 2 or 3 to cut off"
+	# Node 1 cannot be cut off, because the client runs there.
+	local L cut
+	if ! cut_leader 2 3; then
+		fail "OM.partition: neither node 2 nor node 3 was cut off while it led, in ${CUT_TRIES} tries"
+		clear_cuts
 		end_check OM.partition
 		return
 	fi
-	note "OM.partition: partitioning the leader, node ${L}"
-
-	local cut="${SECONDS}"
-	"${GATE_DIR}/partition.sh" apply "${L}" || { fail "OM.partition: the partition rules did not apply"; end_check OM.partition; return; }
-	if ! led_until_now "${L}"; then
-		fail "OM.partition: the log of node ${L} does not say that it led until the cut, so a leader among the others says nothing; run this again"
-		"${GATE_DIR}/partition.sh" heal "${L}" || true
-		end_check OM.partition
-		return
-	fi
+	L="${CUT}"
+	cut="${SECONDS}"
+	note "OM.partition: the leader, node ${L}, is cut off"
 
 	wait_for_other "${L}"
 	if [ -z "${OTHER}" ]; then
@@ -582,14 +582,19 @@ phase_partition() {
 	else
 		fail "OM.partition: neither of the other two led when the cut healed, so whether node ${L} counts for the majority again was not seen"
 	fi
-	sleep "${HEAL_SETTLE_S}"
 
 	# The cluster has settled when exactly one node says it is the leader. None
 	# means that it did not, and two that the healed node did not accept that it
-	# lost the lead.
-	local lead said rc=0
-	said="$(all_leaders)" || rc=$?
-	lead="$(printf '%s\n' "${said}" | sed -n '1p')"
+	# lost the lead. A host that stopped for a moment can still say it while
+	# another one leads already, so two are counted again.
+	local lead said rc
+	for _ in 1 2; do
+		sleep "${HEAL_SETTLE_S}"
+		rc=0
+		said="$(all_leaders)" || rc=$?
+		lead="$(printf '%s\n' "${said}" | sed -n '1p')"
+		[[ ${rc} -eq 0 && ${lead} == *" "* ]] || break
+	done
 	if [ "${rc}" -eq 2 ]; then
 		fail "OM.partition: the leaders could not be counted; unreadable: $(printf '%s\n' "${said}" | sed -n '2p')"
 	elif [ -z "${lead}" ]; then

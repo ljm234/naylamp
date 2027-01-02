@@ -668,13 +668,15 @@ row "F14" "fail: OM.bench: 0 of the 4 writes of new clients were acknowledged at
 row "F15" "fail: OM.bench: a client that stays had 4 of its 5 writes acknowledged" "$(benched stays)" "OM.bench fails when one write of the client that stays is not answered"
 row "F16" "fail: OM.bench: the benchmark of the engine did not run on host 1: " "$(benched engine)" "OM.bench fails when the engine by itself was not measured"
 
-# F17 to F27: what a check says when the lead moved, or when nobody leads. The
-# hosts, the client and the firewall are functions here.
+# F17 to F27, and F32 to F37: what a check says when the lead moved, or when
+# nobody leads. The hosts, the client and the firewall are functions here.
 printf '#!/usr/bin/env bash\necho "$1 $2"\n' > "${RED}/fakegate/partition.sh"
 chmod +x "${RED}/fakegate/partition.sh"
 # said <file> <functions> <node that leads> <nodes that lead at the end> <what
 # goes wrong>: what the first of those functions of a gate says, and what it
-# asks of cluster.sh.
+# asks of cluster.sh. moved is a lead that moves before each cut, and once one
+# that does before the first. With twice two nodes say that they lead the first
+# time that they are counted, and one of them the next.
 said() (
 	leads="$3" after="$4" wrong="${5:-}"
 	for f in $2; do
@@ -685,10 +687,14 @@ said() (
 	LEADER="${leads}" FAILOVER_S=1 POLL_S=1 PARTITION_S=0 HEAL_SETTLE_S=0 SURVIVOR_ID=7 PART_IDS=(31) KILL_IDS=(21)
 	CHECK_FAILED=0
 	: > "${RED}/state/asked"
+	: > "${RED}/state/cuts"
+	: > "${RED}/state/counted"
 	: > "${RED}/state/cluster-was-told"
 	begin_check() { :; }
 	end_check() { echo "end"; }
-	note() { :; }
+	note() { case "$*" in *"says nothing") echo "again" ;; esac; }
+	show_roles() { echo "roles"; }
+	wait_for_leader() { :; }
 	pass() { echo "pass"; }
 	fail() { CHECK_FAILED=1; echo "fail: $1"; }
 	stop() { echo "stop: $1"; exit 1; }
@@ -698,7 +704,10 @@ said() (
 	find_leader() { [ -n "${leads}" ] && echo "${leads}"; }
 	role_of() { :; }
 	leader_role() { :; }
-	led_until_now() { [ "${wrong}" != moved ]; }
+	led_until_now() {
+		echo x >> "${RED}/state/cuts"
+		[ "${wrong}" != moved ] && { [ "${wrong}" != once ] || [ "$(grep -c x "${RED}/state/cuts")" -gt 1 ]; }
+	}
 	# Node 3 leads from the second look on, or up to the first one when it is late.
 	other_leader() {
 		echo x >> "${RED}/state/asked"
@@ -707,6 +716,8 @@ said() (
 		echo 3
 	}
 	all_leaders() {
+		echo x >> "${RED}/state/counted"
+		if [ "${wrong}" = twice ] && [ "$(grep -c x "${RED}/state/counted")" -gt 1 ]; then after=3; fi
 		printf '%s\n' "${after}"
 		if [ "${wrong}" = unread ]; then echo "3(log)"; return 2; fi
 	}
@@ -716,21 +727,32 @@ said() (
 	vec_for() { :; }
 	search_ok() { :; }
 	check_back() { :; }
+	start_mutant() { :; }
 	{ "${2%% *}"; cat "${RED}/state/cluster-was-told"; } | tr '\n' '|'
 )
 partition="phase_partition wait_for_other"
-until_then="so a leader among the others says nothing; run this again"
-row "F17" "fail: OM.partition: no leader was found on node 2 or 3 to cut off|end|" "$(said omnibus.sh "${partition}" "" "")" "OM.partition says that no node leads, and cuts nobody off"
-row "F18" "fail: OM.partition: no leader was found on node 2 or 3 to cut off|end|" "$(said omnibus.sh "${partition}" 1 1)" "OM.partition does not cut off node 1, where the client runs"
+again="roles|clear|again|"
+no_cut="fail: OM.partition: neither node 2 nor node 3 was cut off while it led, in 3 tries|clear|end|"
+row "F17" "again|again|again|${no_cut}" "$(said omnibus.sh "${partition}" "" "")" "OM.partition says that no node leads, and cuts nobody off"
+row "F18" "again|again|again|${no_cut}" "$(said omnibus.sh "${partition}" 1 1)" "OM.partition does not cut off node 1, where the client runs"
 row "F19" "apply 2|heal 2|pass|end|" "$(said omnibus.sh "${partition}" 2 3)" "OM.partition passes with one leader at the end"
 row "F20" "apply 2|heal 2|fail: OM.partition: no node reports the leader role after the heal; the cluster did not reconverge|end|" "$(said omnibus.sh "${partition}" 2 "")" "OM.partition fails with none"
 row "F21" "apply 2|heal 2|fail: OM.partition: nodes 2 and 3 report the leader role after the heal; the healed node did not accept that it lost the term|end|" "$(said omnibus.sh "${partition}" 2 "2 3")" "OM.partition fails with two"
+row "F37" "apply 2|heal 2|pass|end|" "$(said omnibus.sh "${partition}" 2 "2 3" twice)" "but not when the old one says it no more a moment later"
 row "F22" "apply 2|heal 2|fail: OM.partition: the leaders could not be counted; unreadable: 3(log)|end|" "$(said omnibus.sh "${partition}" 2 3 unread)" "OM.partition fails when a log cannot be read at the end"
 row "F23" "apply 2|heal 2|fail: OM.partition: neither of the other two led when the cut healed, so whether node 2 counts for the majority again was not seen|end|" "$(said omnibus.sh "${partition}" 2 3 late)" "OM.partition does not pass after something of it failed"
-row "F24" "apply 2|fail: OM.partition: the log of node 2 does not say that it led until the cut, ${until_then}|heal 2|end|" "$(said omnibus.sh "${partition}" 2 3 moved)" "OM.partition fails when the lead had moved before the cut"
-row "F25" "fail: OM.kill: the log of node 2 does not say that it led until the kill, ${until_then}|end|start-node 2|" "$(said omnibus.sh "phase_kill kill_leader wait_for_other" 2 3 moved)" "OM.kill fails when the lead had moved before the kill, and starts the node again"
-row "F26" "apply 2|stop: F3: the log of node 2 does not say that it led until the cut, so what comes now says nothing; run this again|" "$(said checkquorum.sh f3_green 2 3 moved)" "checkquorum.sh stops then too"
-row "F27" "apply 1|fail: RI.red: the log of node 1 does not say that it led until the cut, so a read that is withheld says nothing; run this again|clear|end|" "$(said readindex.sh red 1 1 moved)" "RI.red fails then too"
+row "F24" "apply 2|${again}apply 2|${again}apply 2|${again}${no_cut}" "$(said omnibus.sh "${partition}" 2 3 moved)" "OM.partition fails when the lead had moved before each of its cuts"
+row "F32" "apply 2|${again}apply 2|heal 2|pass|end|" "$(said omnibus.sh "${partition}" 2 3 once)" "and after one of them it makes another"
+killed="phase_kill kill_node after_kill wait_for_other"
+row "F25" "roles|again|roles|again|roles|again|fail: OM.kill: in each of 3 tries the node that was killed had lost the lead before|end|start-node 2|start-node 2|start-node 2|" "$(said omnibus.sh "${killed}" 2 3 moved)" "OM.kill fails when the lead had moved before each kill, and starts the node again each time"
+row "F33" "roles|again|pass|end|start-node 2|start-node 2|" "$(said omnibus.sh "${killed}" 2 3 once)" "and after one of them it kills another"
+row "F26" "apply 2|${again}apply 2|${again}apply 2|${again}stop: F3: no node was cut off while it led, in 3 tries|" "$(said checkquorum.sh f3_once 2 3 moved)" "checkquorum.sh stops then, with its check"
+row "F34" "apply 2|${again}apply 2|${again}apply 2|${again}stop: F1: no node was cut off while it led, in 3 tries|" "$(said checkquorum.sh f1_red 2 3 moved)" "and without it"
+not_cut="was not cut off while it led, in 3 tries|clear|end|"
+row "F27" "apply 1|${again}apply 1|${again}apply 1|${again}fail: RI.red: node 1 ${not_cut}" "$(said readindex.sh red 1 1 moved)" "RI.red fails then"
+row "F35" "apply 1|${again}apply 1|${again}apply 1|${again}fail: RI.held: node 1 ${not_cut}" "$(said readindex.sh held 1 1 moved)" "and RI.held"
+got="$(find_leader() { return 1; }; note() { echo "$1"; }; sleep() { :; }; wait_for_leader() { :; }; RESTART_TRIES=1 GATE_DIR="${RED}/fakegate"; for ids in "1 2 3" 2; do move_leader_to ${ids} | tail -1 || true; done)"
+row "F36" "no node reports the leader role; trying again (attempt 1 of 1) to have it on node 1 or 2 or 3|no node reports the leader role; trying again (attempt 1 of 1) to have it on node 2" "$(printf '%s' "${got}" | tr '\n' '|')" "move_leader_to names the nodes that it was asked for"
 
 # F28 to F30: who leads, as the three logs say it. Node 1 is dead, and its log
 # ends where it led.
@@ -799,7 +821,7 @@ done
 # is still muted when the next one is, or at the end, comes out as a line of its
 # own, and so do nodes that do not have the feature on when the client has it.
 mkdir -p "${RED}/healthgate"
-printf '#!/usr/bin/env bash\n[ "$1" != unmute ] || rm -f "%s/state/muted"\n' "${RED}" > "${RED}/healthgate/partition.sh"
+printf '#!/usr/bin/env bash\n[ "$1" != unmute ] || rm -f "%s/state/muted"\n[ "$1" != heal ] || [ ! -e "%s/state/stays-cut" ]\n' "${RED}" "${RED}" > "${RED}/healthgate/partition.sh"
 chmod +x "${RED}/healthgate/partition.sh"
 health() (
 	plan="$1"
@@ -899,22 +921,103 @@ row "S38" "$(left " 2(unreadable)" 1)$(left " none" "")" "$(RULES="1 2 1" health
 # demoted <reason>: what checkquorum.sh says of a leader that was cut off and
 # lost the lead for that.
 demoted() (
-	fl_take "${GATE_DIR}/checkquorum.sh" f3_green 40 'CQ.demote' || exit 1
+	fl_take "${GATE_DIR}/checkquorum.sh" f3_once 40 'CQ.demote' || exit 1
 	eval "${fl_src}"
-	why="$1" LEADER=2 WAITED=1 DEMOTE_TIMEOUT_S=1 BOUND_MS=300 POLL_S=1 GATE_DIR="${RED}/fakegate"
+	why="$1" WAITED=1 DEMOTE_TIMEOUT_S=1 BOUND_MS=300 POLL_S=1
+	cut_leader() { CUT=2; }
 	partition_installed() { :; }
-	led_until_now() { :; }
 	wait_role_leader() { :; }
-	leader_role() { echo "role=follower leader=0 term=1 lost=${why}"; }
+	leader_role() { [ "${why}" != unread ] || return 2; echo "role=follower leader=0 term=1 lost=${why}"; }
 	begin_check() { :; }
-	end_check() { exit 0; }
+	keep_verdict() { exit 0; }
 	note() { :; }
 	pass() { echo "pass"; }
 	fail() { echo "fail: $1"; }
 	run_on_ok() { :; }
-	f3_green | tail -1
+	f3_once | tail -1
 )
 row "S29" "pass/fail: CQ.demote: node 2 stepped down, and its log does not say that it was for lack of a majority: role=follower leader=0 term=1 lost=term" "$(demoted quorum)/$(demoted term)" "checkquorum.sh: a leader that is cut off has to lose the lead for lack of a majority"
+row "S53" "fail: CQ.demote: node 2 stepped down, and its log could not be read again, so it is not known why" "$(demoted unread)" "and a log that cannot be read then fails the check, and says so"
+# quorum <plan> <function>: what that function of checkquorum.sh says. The plan
+# has a word for each time that it looks: stays is a leader that keeps the lead,
+# lost one that loses it, fires one that loses it for lack of a majority, apart
+# an old leader that does not come back to the others, unread a log that cannot
+# be read, and nobody a cluster without a leader at the end. With STAYS_CUT the
+# cut cannot be taken away.
+quorum() (
+	plan="$1"
+	rm -f "${RED}/state/stays-cut"
+	[ -z "${STAYS_CUT:-}" ] || : > "${RED}/state/stays-cut"
+	for f in f1_red f3_green f3_once f4_negative keep_verdict; do
+		fl_take "${GATE_DIR}/checkquorum.sh" "$f" 3 '' || exit 1
+		eval "${fl_src}"
+	done
+	TRIES=2 WAITED=1 SETTLE_S=7 DEMOTE_TIMEOUT_S=1 CONVERGE_TIMEOUT_S=1 BOUND_MS=300 TICK_MS=10 POLL_S=1 CHECK_FAILED=0
+	health_logs
+	: > "${RED}/state/asked"
+	word() { ! grep -q x "${RED}/state/asked" || cut -d' ' -f"$(grep -c x "${RED}/state/asked")" <<< "${plan}"; }
+	goes_on() {
+		echo x >> "${RED}/state/asked"
+		case "$(word)" in
+			lost) echo "role=follower leader=0 term=1 lost=term" >> "${RED}/home/3/naylamp/logs/node.log" ;;
+			fires) echo "role=follower leader=0 term=1 lost=quorum" >> "${RED}/home/3/naylamp/logs/node.log" ;;
+			unread) printf 'nolog' > "${RED}/state/3.mode" ;;
+		esac
+	}
+	sleep() { goes_on; }
+	cut_leader() { CUT=2; echo "cut"; }
+	partition_installed() { :; }
+	assert_stays_leader() { echo "stays"; }
+	wait_role_leader() { [ "$3" = 0 ] && return 0; goes_on; [ "$(word)" = stays ]; }
+	wait_converged() { :; }
+	leader_role() { echo "role=follower leader=0 term=1 lost=quorum"; }
+	# With LOSES, node 3 loses the lead as soon as it is named, once.
+	rm -f "${RED}/state/moved"
+	other_leader() {
+		echo 3
+		[ -n "${LOSES:-}" ] && [ ! -e "${RED}/state/moved" ] || return 0
+		: > "${RED}/state/moved"
+		echo "role=follower leader=0 term=1 lost=term" >> "${RED}/home/3/naylamp/logs/node.log"
+	}
+	find_leader() { [ "$(word)" = nobody ] || echo 3; }
+	run_on_ok() { :; }
+	show_roles() { echo "roles"; }
+	end_check() { echo "end $1"; }
+	note() { case "$*" in *"says nothing") echo "again" ;; esac; }
+	pass() { echo "pass"; }
+	fail() { CHECK_FAILED=1; echo "fail: $1"; }
+	stop() { echo "stop: $1"; exit 1; }
+	GATE_DIR="${RED}/healthgate"
+	"$2" | tr '\n' '|'
+	printf '' > "${RED}/state/3.mode"
+)
+before="cut|pass|end CQ.demote|pass|end CQ.elect|"
+row "Q1" "${before}pass|end CQ.rejoin|" "$(quorum "stays" f3_green)" "checkquorum.sh: the old leader comes back as a follower of the new one"
+row "Q2" "${before}roles|again|${before}pass|end CQ.rejoin|" "$(quorum "lost stays" f3_green)" "when the new one lost the lead meanwhile, all of it is done again"
+row "Q3" "${before}roles|again|${before}roles|again|fail: CQ.rejoin: the node that took the lead lost it in each of 2 tries; ${slow}|roles|end CQ.rejoin|" "$(quorum "lost lost" f3_green)" "and not for ever"
+row "Q4" "${before}fail: CQ.rejoin: node 2 did not reintegrate as a follower of 3 and converge within 1s|roles|end CQ.rejoin|" "$(quorum "apart" f3_green)" "one that does not come back while the new one leads fails the check"
+row "Q11" "${before}roles|again|${before}pass|end CQ.rejoin|" "$(LOSES=1 quorum "apart stays" f3_green)" "unless the new one lost the lead as soon as it was named"
+row "Q12" "${before}stop: F3: the cut of node 2 was not taken away|" "$(STAYS_CUT=1 quorum "stays" f3_green)" "a cut that cannot be taken away ends the gate, and it says so"
+row "Q13" "cut|stays|stop: F1: the cut of node 2 was not taken away|" "$(STAYS_CUT=1 quorum "stays" f1_red)" "and so does the one of the red arm"
+row "Q5" "pass|end CQ.negative|" "$(quorum "stays" f4_negative)" "with nobody cut off the leader stays"
+row "Q6" "roles|again|pass|end CQ.negative|" "$(quorum "lost stays" f4_negative)" "one that loses the lead once is looked at again"
+row "Q7" "roles|again|roles|again|fail: CQ.negative: a node lost the lead in each of 2 tries with nobody cut off, and not for lack of a majority; these hosts are too slow for a tick of 10 ms|roles|end CQ.negative|" "$(quorum "lost lost" f4_negative)" "and one that always does fails the check"
+row "Q8" "fail: CQ.negative: the log of a node could not be read, so it is not known whether the leader stepped down|roles|end CQ.negative|" "$(quorum "unread" f4_negative)" "and so does a log that cannot be read"
+row "Q9" "fail: CQ.negative: node 3 does not lead any more, or it could not be read, and no log says that the lead was lost|roles|end CQ.negative|" "$(quorum "nobody" f4_negative)" "and a node that ends without a word"
+row "Q10" "fail: CQ.negative: a leader stepped down for lack of a majority with nobody cut off, so the quorum check fires while a majority is reachable|roles|end CQ.negative|" "$(quorum "fires stays" f4_negative)" "one that does it for lack of a majority fails it at the first look"
+
+# L1: what lab-test.sh prints of a gate that passed after a try that said
+# nothing.
+got="$(
+	for f in verdicts row; do
+		fl_take "${GATE_DIR}/lab-test.sh" "$f" 5 '' || exit 1
+		eval "${fl_src}"
+	done
+	WORK="${RED}/state" ROWS=0 FAILING=0
+	said_it() { printf 'gate: PASS CQ.x: it stays\nnode 2: role=leader leader=2 term=3\nnode 2: role=follower leader=0 term=3 lost=term\ngate: F4: try 1 of 3 says nothing\n'; }
+	row try pass "a gate" . said_it | sed 's/  */ /g' | sed -n '2,$p' | tr '\n' ';'
+)"
+row "L1" " | CQ.x: it stays; | node 2: role=follower leader=0 term=3 lost=term; | again: gate: F4: try 1 of 3 says nothing;" "${got}" "row of lab-test.sh: a gate that passes shows the tries that said nothing too"
 
 # ---- G: the third answer of wait_converged ----
 #

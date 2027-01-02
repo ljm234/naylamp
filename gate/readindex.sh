@@ -128,14 +128,17 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-# readindex_count prints how many readindex lines a node has logged. A count
-# that goes up across a read means that a majority confirmed the round. It
-# returns 2 when the count cannot be read, because that is not a count of 0.
+# readindex_count <node id>... prints how many readindex lines those nodes have
+# logged. A count that goes up across a read means that a majority confirmed the
+# round. It returns 2 when one cannot be read, because that is not a count of 0.
 # grep exits 1 when there is no such line yet, which is a valid 0.
 readindex_count() {
-	local c
-	c="$(read_on "$1" "0 1" 'grep -cE "readindex " naylamp/logs/node.log 2>/dev/null')" || return 2
-	printf '%s' "${c}" | tr -dc '0-9'
+	local n c all=0
+	for n in "$@"; do
+		c="$(read_on "$n" "0 1" 'grep -cE "readindex " naylamp/logs/node.log 2>/dev/null')" || return 2
+		all=$((all + $(printf '%s' "${c}" | tr -dc '0-9')))
+	done
+	printf '%s' "${all}"
 }
 
 # The log is appended to across restarts, so a node that was stopped keeps its
@@ -193,22 +196,23 @@ precondition() {
 green() {
 	note "RI.green: with the majority intact, a linearizable read is served and a new readindex line appears, so the majority round confirmed before the answer"
 	begin_check
+	# The lead can move to another node, which then logs the line.
 	local ri_before ri_after out
-	ri_before="$(readindex_count 1)" || {
-		fail "RI.green: the count of readindex lines on node 1 could not be read before the read"
+	ri_before="$(readindex_count "${NODE_IDS[@]}")" || {
+		fail "RI.green: the readindex lines of a node could not be counted before the read"
 		end_check RI.green
 		return
 	}
 	out="$(client_op -op search -vec "${SEED_VEC}" -k 1 -deadline "${READ_DEADLINE}")"
 	printf '%s\n' "${out}"
 	sleep "${SETTLE_S}"
-	ri_after="$(readindex_count 1)" || {
-		fail "RI.green: the count of readindex lines on node 1 could not be read after the read"
+	ri_after="$(readindex_count "${NODE_IDS[@]}")" || {
+		fail "RI.green: the readindex lines of a node could not be counted after the read"
 		end_check RI.green
 		return
 	}
 	if served "${out}" && found "${SEED_ID}" "${out}" && [ "${ri_after:-0}" -gt "${ri_before:-0}" ]; then
-		pass "RI.green: the read was served with id=${SEED_ID} in the answer and node 1 logged a new readindex line (${ri_before} -> ${ri_after}); the majority read-index round confirmed and only then was the read answered"
+		pass "RI.green: the read was served with id=${SEED_ID} in the answer and the leader logged a new readindex line (${ri_before} -> ${ri_after}); the majority read-index round confirmed and only then was the read answered"
 	elif ! served "${out}"; then
 		fail "RI.green: the read was not served on a healthy majority (no exit=0); either the cluster lost its leader or the read path is broken"
 	elif ! found "${SEED_ID}" "${out}"; then
@@ -224,26 +228,9 @@ green() {
 red() {
 	note "RI.red: with node 1 cut from its majority, the read is withheld and no new readindex line appears, so the round never confirmed"
 	begin_check
-	# If node 1 cannot be read, the lead may still be there.
-	local L rc=0 n1rc=0
-	L="$(find_leader)" || rc=$?
-	if [ "${L}" != 1 ]; then
-		# find_leader returns 2 when any host was not read, and the question
-		# here is about node 1, so node 1 is asked.
-		leader_role 1 >/dev/null || n1rc=$?
-		if [ "${n1rc}" -ne 0 ]; then
-			fail "RI.red: node 1 could not be read before the cut, so it is not known whether it is still the leader; run this again"
-		else
-			fail "RI.red: node 1 was no longer the leader before the cut (leader ${L:-no node}); run this again"
-		fi
-		end_check RI.red
-		return
-	fi
-	local before after ri_before ri_after out
-	before="$(role_of 1)"
-	"${GATE_DIR}/partition.sh" apply 1
-	if ! led_until_now 1; then
-		fail "RI.red: the log of node 1 does not say that it led until the cut, so a read that is withheld says nothing; run this again"
+	local after ri_before ri_after out
+	if ! cut_leader 1; then
+		fail "RI.red: node 1 was not cut off while it led, in ${CUT_TRIES} tries"
 		clear_cuts
 		end_check RI.red
 		return
@@ -266,7 +253,7 @@ red() {
 	}
 	after="$(role_of 1)"
 	if refused "${out}" && [ "${ri_after:-0}" -eq "${ri_before:-0}" ]; then
-		pass "RI.red: the read was withheld (exit=1) and node 1 logged no new readindex line (${ri_before} -> ${ri_after}), so no majority confirmed it. The role of node 1 was [${before}] before and [${after}] after"
+		pass "RI.red: the read was withheld (exit=1) and node 1 logged no new readindex line (${ri_before} -> ${ri_after}), so no majority confirmed it. Node 1 led until the cut, and its role was [${after}] after the read"
 	elif [ "${ri_after:-0}" -gt "${ri_before:-0}" ]; then
 		fail "RI.red: a readindex line appeared while node 1 was cut from its majority (${ri_before} -> ${ri_after}), so a read was confirmed with no majority in reach, which breaks linearizability"
 	elif served "${out}"; then
@@ -285,28 +272,22 @@ negative() {
 	begin_check
 	wait_for_leader || { fail "RI.negative: no leader after heal within ${ELECT_TIMEOUT_S}s"; end_check RI.negative; return; }
 	sleep "${SETTLE_S}"
-	local ri_before ri_after out lead
-	lead="$(find_leader || true)"
-	if [ -z "${lead}" ]; then
-		fail "RI.negative: no leader could be named after the heal"
-		end_check RI.negative
-		return
-	fi
-	ri_before="$(readindex_count "${lead}")" || {
-		fail "RI.negative: the count of readindex lines on node ${lead} could not be read before the read"
+	local ri_before ri_after out
+	ri_before="$(readindex_count "${NODE_IDS[@]}")" || {
+		fail "RI.negative: the readindex lines of a node could not be counted before the read"
 		end_check RI.negative
 		return
 	}
 	out="$(client_op -op search -vec "${SEED_VEC}" -k 1 -deadline "${READ_DEADLINE}")"
 	printf '%s\n' "${out}"
 	sleep "${SETTLE_S}"
-	ri_after="$(readindex_count "${lead}")" || {
-		fail "RI.negative: the count of readindex lines on node ${lead} could not be read after the read"
+	ri_after="$(readindex_count "${NODE_IDS[@]}")" || {
+		fail "RI.negative: the readindex lines of a node could not be counted after the read"
 		end_check RI.negative
 		return
 	}
 	if served "${out}" && found "${SEED_ID}" "${out}" && [ "${ri_after:-0}" -gt "${ri_before:-0}" ]; then
-		pass "RI.negative: the healed cluster served the read again with id=${SEED_ID} in the answer and leader node ${lead} logged a new readindex line (${ri_before} -> ${ri_after}), so what withheld the read was the partition"
+		pass "RI.negative: the healed cluster served the read again with id=${SEED_ID} in the answer and the leader logged a new readindex line (${ri_before} -> ${ri_after}), so what withheld the read was the partition"
 	else
 		fail "RI.negative: the healed cluster did not serve the read with id=${SEED_ID} and a fresh readindex line (served=$(served "${out}" && echo yes || echo no), returned id=$(found "${SEED_ID}" "${out}" && echo yes || echo no), ${ri_before} -> ${ri_after}), so the partition may not be what withheld the read"
 	fi
@@ -320,10 +301,14 @@ held() {
 	start_mutant naylampd-no-quorum-check naylamp/node.go 'raftOpts.CheckQuorum = true' 'raftOpts.CheckQuorum = false' \
 		|| stop "RI.held: the nodes without the quorum check did not start"
 	wait_for_leader || stop "RI.held: no leader within ${ELECT_TIMEOUT_S}s over the nodes without the quorum check"
-	move_leader_to 1 || stop "RI.held: the leader was not on node 1 after ${RESTART_TRIES} tries"
 	begin_check
 	local before after ri_before ri_after out
-	"${GATE_DIR}/partition.sh" apply 1
+	if ! cut_leader 1; then
+		fail "RI.held: node 1 was not cut off while it led, in ${CUT_TRIES} tries"
+		clear_cuts
+		end_check RI.held
+		return
+	fi
 	sleep "${SETTLE_S}"
 	before="$(role_of 1)"
 	ri_before="$(readindex_count 1)" || {

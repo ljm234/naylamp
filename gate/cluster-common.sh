@@ -11,6 +11,7 @@
 ELECT_TIMEOUT_S=15    # how long a leader may take to appear; an election takes less than one second
 RELOCATE_SETTLE_S=5   # after a restart, for a change of role that comes right after it
 RESTART_TRIES=8       # restarts to have the leader on one node or on one of two
+CUT_TRIES=3           # cuts to have one of a node that leads until then
 
 # ---- who leads ----
 
@@ -138,8 +139,8 @@ led_until_now() {
 # move_leader_to <node id>...: restarts the cluster until one of those nodes
 # leads, RESTART_TRIES times at most.
 move_leader_to() {
-	local wanted=" $* " tries=0 L rc=0 where="node ${1}"
-	[ $# -eq 1 ] || where="node $1 or $2"
+	local wanted=" $* " tries=0 L rc=0 where
+	where="node $(printf '%s' "$*" | sed 's/ / or /g')"
 	L="$(find_leader)" || rc=$?
 	until [ -n "${L}" ] && [[ "${wanted}" == *" ${L} "* ]]; do
 		tries=$((tries + 1))
@@ -163,6 +164,29 @@ move_leader_to() {
 		L="$(find_leader)" || rc=$?
 	done
 	return 0
+}
+
+# cut_leader <node id>...: cuts off from its peers the leader, which has to be
+# one of those nodes, and leaves in CUT which one it is. The lead can move
+# between the look that finds it and the cut, and what comes after that says
+# nothing. So the cut is taken away and made again then, CUT_TRIES times in all.
+# It returns 1 when there is no cut of a node that led until then.
+CUT=""
+cut_leader() {
+	local try
+	for ((try = 1; try <= CUT_TRIES; try++)); do
+		move_leader_to "$@" || return 1
+		CUT="$(find_leader || true)"
+		if [[ " $* " == *" ${CUT:-none} "* ]]; then
+			"${GATE_DIR}/partition.sh" apply "${CUT}" || return 1
+			! led_until_now "${CUT}" || return 0
+			show_roles
+			clear_cuts
+		fi
+		note "the lead moved before the cut, so try ${try} of ${CUT_TRIES} says nothing"
+		wait_for_leader || true
+	done
+	return 1
 }
 
 # ---- one operation of a client ----
