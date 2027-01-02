@@ -782,8 +782,8 @@ cp "${RED}/state/node1.pid.f" "${RED}/home/1/naylamp/naylampd.pid"
 # F31: servicehealth.sh also goes on after an election that takes long.
 fl_take "${GATE_DIR}/servicehealth.sh" prepare_phase 8 'wait_for_leader' || exit 1
 eval "${fl_src}"
-got="$(GATE_DIR="${RED}/fakegate"; wipe_hosts() { :; }; wait_for_leader() { return 1; }; move_leader_to() { echo "moves it to $*"; }; rc=0; prepare_phase "" || rc=$?; echo "rc=${rc}")"
-row "F31" "moves it to 2 3 rc=0" "$(printf '%s\n' "${got}" | tr '\n' ' ' | sed 's/ $//')" "prepare_phase of servicehealth.sh leaves to move_leader_to what comes after"
+got="$(GATE_DIR="${RED}/fakegate"; wipe_hosts() { :; }; wait_for_leader() { return 1; }; move_leader_to() { echo "moves it to $*"; }; STARTED_HERE=0; rc=0; prepare_phase "" || rc=$?; echo "rc=${rc} started=${STARTED_HERE}")"
+row "F31" "moves it to 2 3 rc=0 started=1" "$(printf '%s\n' "${got}" | tr '\n' ' ' | sed 's/ $//')" "prepare_phase of servicehealth.sh leaves to move_leader_to what comes after, and says that the nodes were started here"
 
 # ---- S: why a node lost the lead, and what the gates make of it ----
 
@@ -810,42 +810,63 @@ done
 # quorum: node 2 loses the lead for that, and node 3 takes it. alone: nobody
 # does. some: it goes as with client, and two callers are not served. stall: as
 # with term, and two writes are not served. served and short: node 2 keeps the
-# lead, and the client is served, or two of its writes are not. Anything else:
-# it keeps it, and the client is not served.
+# lead, and the client is served, or two of its writes are not. back: as with
+# client, and then node 3 loses it too, for something else, and node 2 has it
+# again. both: node 3 loses it for the client as well. silent: node 2 keeps it,
+# and the client ends with no word of what it did. Anything else: it keeps it,
+# and the client is not served.
 #
 # When the client has written, DOWN is a node that does not run, UNREAD one
 # whose log cannot be read, NO_RULE says that the rule is gone, and NO_HIT that
-# it dropped nothing. STATUS is the one of a client that is served. RULES is
-# what is found on each host when the rules have to be gone, as mute_installed
-# says it, and OTHER says that not all of them have the same binary. A node that
-# is still muted when the next one is, or at the end, comes out as a line of its
-# own, and so do nodes that do not have the feature on when the client has it.
+# it dropped nothing. STATUS is the one of a client that is served, and LEADS
+# the node that leads, which is 2. RULES is what is found on each host when the
+# rules have to be gone, as mute_installed says it, OTHER says that not all of
+# them have the same binary at the end, NEWER that all have another one, and
+# NOBODY that no node leads then. ON is a node that has the feature on at the
+# end. With MOVES, node 2 loses the lead while it is looked for, once. With CUT
+# the connection of the client is cut. With NO_REASON the log says how many
+# times the lead was lost and not for what, and with NO_COUNT, once the client
+# has written, for what and not how many times. A node that is still muted when
+# the next one is, or at the end, comes out as a line of its own, and so do
+# nodes that do not have the feature on when the client has it, or that have it
+# at the end.
 mkdir -p "${RED}/healthgate"
 printf '#!/usr/bin/env bash\n[ "$1" != unmute ] || rm -f "%s/state/muted"\n[ "$1" != heal ] || [ ! -e "%s/state/stays-cut" ]\n' "${RED}" "${RED}" > "${RED}/healthgate/partition.sh"
-chmod +x "${RED}/healthgate/partition.sh"
+printf '#!/usr/bin/env bash\necho "$1 [${NAYLAMP_GATE_NODE_FLAGS}]" >> "%s/state/started"\n' "${RED}" > "${RED}/healthgate/cluster.sh"
+chmod +x "${RED}/healthgate/partition.sh" "${RED}/healthgate/cluster.sh"
 health() (
 	plan="$1"
 	shift
-	ROUNDS=2 TRIES=2 ROUND_S=1 NEG_LOAD_S=1 DEAF_ROUNDS=2 DEAF_S=3 DEAF_LOAD_S=9 LOAD_EVERY_MS=20 MANY=7 MANY_EVERY_MS=300 TICK_MS=10 RESTART_TRIES=3
-	GATE_DIR="${RED}/healthgate" SAME_BINARY="$([ -n "${OTHER:-}" ] || echo 1)" FIRST_DIGEST=abc flags=none
+	ROUNDS=2 TRIES=2 NOTHING=3 STARTED_HERE=0 ROUND_S=1 NEG_LOAD_S=1 DEAF_ROUNDS=1 DEAF_LONG=(3) DEAF_TWICE=(1 2 1) DEAF_LOAD_S=(9 5) LOAD_EVERY_MS=20 MANY=7 MANY_EVERY_MS=300 TICK_MS=10 RESTART_TRIES=3
+	GATE_DIR="${RED}/healthgate" SAME_BINARY=1 FIRST_DIGEST=abc flags=none
+	record_binary_digests() { SAME_BINARY="$([ -n "${OTHER:-}" ] || echo 1)" FIRST_DIGEST="${NEWER:-abc}"; }
+	wait_for_leader() { [ -z "${NOBODY:-}" ]; }
+	export NAYLAMP_GATE_NODE_FLAGS=-service-health # as the checks before the last one leave it
 	health_logs
 	rm -f "${RED}/state/muted"
 	still_muted() { [ ! -e "${RED}/state/muted" ] || echo "a node is still muted"; }
 	: > "${RED}/state/asked"
+	: > "${RED}/state/started"
 	word() { cut -d' ' -f"$(grep -c x "${RED}/state/asked")" <<< "${plan}"; }
 	writes() {
 		echo x >> "${RED}/state/asked"
 		why="$(word)"
 		case "${why}" in
-			client|term|quorum|some|stall)
-				case "${why}" in some) why=client ;; stall) why=term ;; esac
+			client|term|quorum|some|stall|back|both)
+				case "${why}" in some|back|both) why=client ;; stall) why=term ;; esac
 				echo "role=follower leader=0 term=1 lost=${why}" >> "${RED}/home/2/naylamp/logs/node.log"
 				echo "role=leader leader=3 term=2" >> "${RED}/home/3/naylamp/logs/node.log"
+				case "$(word)" in
+					back) echo "role=follower leader=0 term=2 lost=quorum" >> "${RED}/home/3/naylamp/logs/node.log" ;;
+					both) echo "role=follower leader=0 term=2 lost=client" >> "${RED}/home/3/naylamp/logs/node.log" ;;
+				esac
 				;;
 			alone) echo "role=follower leader=0 term=1 lost=client" >> "${RED}/home/2/naylamp/logs/node.log" ;;
 		esac
 		case "$(word)" in
-			client|term|quorum|served) printf 'service-health first: after_ms=140%s op=0 ok index=4\nservice-health load: served=9 attempted=10 left_out=0\nexit=%s\n' "${2:-0}" "${STATUS:-0}" ;;
+			silent) printf 'exit=1\n' ;;
+			gone) ;;
+			client|term|quorum|served|back|both) printf 'service-health first: after_ms=140%s op=0 ok index=4\nservice-health load: served=9 attempted=10 left_out=0\nexit=%s\n' "${2:-0}" "${STATUS:-0}" ;;
 			some) printf 'service-health first: after_ms=1400 op=0 ok index=4\nservice-health load: served=9 attempted=20 left_out=2\nexit=1\n' ;;
 			short|stall) printf 'service-health load: served=8 attempted=10 left_out=0\nexit=0\n' ;;
 			*) printf 'service-health load: served=0 attempted=2 left_out=1\nexit=1\n' ;;
@@ -853,13 +874,29 @@ health() (
 		[ -z "${UNREAD:-}" ] || printf 'nolog' > "${RED}/state/${UNREAD}.mode"
 	}
 	with() { [ "${flags}" = "$1" ] || echo "stop: the nodes have [${flags}]"; }
-	client_single() { with ""; writes; }
-	client_reach() { with -service-health; [ "$*" = "1 1 20" ] || [ "$*" = "1 7 300" ] || echo "stop: the load is $*"; writes "$@"; }
-	client_deaf() { with -service-health; writes | sed 's/served=9 /served=900 /'; echo "deaf_pkts=$(mute_pkts)"; }
+	client_single() { with ""; writes; [ -z "${CUT:-}" ] || return 255; }
+	client_reach() { with -service-health; [ "$*" = "1 1 20" ] || [ "$*" = "1 7 300" ] || echo "stop: the load is $*"; writes "$@"; [ -z "${CUT:-}" ] || return 255; }
+	client_deaf() { with -service-health; echo "silent $*" >> "${RED}/state/started"; writes | sed 's/served=9 /served=900 /'; echo "deaf_pkts=$(mute_pkts)"; }
 	prepare_phase() { flags="$1"; }
 	teardown() { :; }
 	move_leader_to() { :; }
-	find_leader() { echo 2; }
+	rm -f "${RED}/state/moved"
+	find_leader() {
+		if [ -n "${MOVES:-}" ] && [ ! -e "${RED}/state/moved" ]; then
+			: > "${RED}/state/moved"
+			echo "role=follower leader=0 term=1 lost=term" >> "${RED}/home/2/naylamp/logs/node.log"
+		fi
+		echo "${LEADS:-2}"
+	}
+	runs_plain() { [ "$1" != "${ON:-}" ]; }
+	if [ -n "${NO_REASON:-}${NO_COUNT:-}" ]; then
+		eval "counted_$(declare -f lost_in_all)"
+		lost_in_all() {
+			[ -z "${NO_REASON:-}" ] || [ "${1:-}" != client ] || return 2
+			[ -z "${NO_COUNT:-}" ] || [ -n "${1:-}" ] || [ ! -s "${RED}/state/asked" ] || return 2
+			counted_lost_in_all "$@"
+		}
+	fi
 	alive_on() { [ "$1" != "${DOWN:-}" ]; }
 	mute_it() { still_muted; : > "${RED}/state/muted"; }
 	mute_installed() {
@@ -873,7 +910,7 @@ health() (
 	pass() { echo "pass: ${1##*; }"; }
 	fail() { CHECK_FAILED=1; echo "fail: $1"; }
 	stop() { echo "stop: $1"; exit 1; }
-	{ "$@"; still_muted; } | grep -v '^service-health \|^exit=\|^deaf_pkts=' | tr '\n' '|'
+	{ "$@"; still_muted; cat "${RED}/state/started"; } | grep -v '^service-health \|^exit=\|^deaf_pkts=' | tr '\n' '|'
 	[ -z "${UNREAD:-}" ] || printf '' > "${RED}/state/${UNREAD}.mode"
 )
 slow="these hosts are too slow for a tick of 10 ms"
@@ -886,38 +923,96 @@ row "S6" "${wanted} (got exit=0 pkts=4 and lost the lead 0 times before and 0 af
 row "S7" "${wanted} (got exit=1 pkts=0 and lost the lead 0 times before and 0 after)|roles|end|" "$(NO_HIT=1 health "stays" held SH.x 3)" "and when the rule drops nothing"
 row "S8" "${wanted} (got exit=1 pkts=4 and lost the lead 0 times before and 0 after)|roles|end|" "$(DOWN=2 health "stays" held SH.x 3)" "and when the leader does not run any more"
 row "S9" "${wanted} (got exit=1 pkts=4 and lost the lead 0 times before and unread after)|roles|end|" "$(UNREAD=2 health "stays" held SH.x 3)" "and when its log cannot be read"
-row "S10" "pass: for another reason, 1 times|end|" "$(health "term" negative)" "nobody muted: a lead that is lost for another reason is counted, and is no failure"
+row "S55" "${wanted} (got exit=1 pkts=4 and lost the lead 0 times before and unread after)|roles|end|" "$(NO_COUNT=1 health "stays" held SH.x 3)" "also when only the first of the two looks at it fails"
+row "S39" "fail: SH.x: a node lost the lead for this signal, and it is off|roles|end|" "$(health "client stays" held SH.x 3)" "a node that loses the lead for this signal fails the check at once, because nobody turned it on"
+row "S40" "roles|again|roles|again|fail: SH.x: the leader lost the lead by itself in each of 2 tries; ${slow}|end|" "$(LEADS=1 health "stays" held SH.x 3)" "and a lead that moves to node 1 before the mute says nothing"
+row "S47" "roles|again|${kept}" "$(MOVES=1 health "stays stays" held SH.x 3)" "and a lead that is lost while the leader is looked for counts too"
+row "S48" "${wanted} (got exit=1 pkts=4 and lost the lead 0 times before and 1 after)|roles|end|" "$(NO_REASON=1 health "alone" held SH.x 3)" "one that is lost for a reason that could not be read fails the check"
+row "S49" "|${wanted} (got exit=none pkts=4 and lost the lead 0 times before and 0 after)|roles|end|" "$(set -e; CUT=1 health "gone" held SH.x 3)" "and a client whose connection is cut"
+row "S10" "roles|pass: for another reason, 1 times|end|" "$(health "term" negative)" "nobody muted: a lead that is lost for another reason is shown and counted, and is no failure"
 row "S11" "fail: SH.negative: a node lost the lead for this signal, and nothing was muted|roles|end|" "$(health "client" negative)" "one that is lost for this signal is"
 row "S12" "fail: SH.negative: expected exit 0, and every operation served but for the last one (got exit=1 served=9 attempted=20)|fail: SH.negative: a node lost the lead for this signal, and nothing was muted|roles|end|" "$(health "some served" negative)" "and the load is not tried again after that"
 row "S13" "fail: SH.negative: expected exit 0, and every operation served but for the last one (got exit=0 served=8 attempted=10)|roles|end|" "$(health "short" negative)" "and so are two writes with no answer"
 row "S14" "fail: SH.negative: expected exit 0, and every operation served but for the last one (got exit=1 served=9 attempted=10)|roles|end|" "$(STATUS=1 health "served" negative)" "and a client that ends with status 1"
+row "S41" "fail: SH.negative: expected exit 0, and every operation served but for the last one (got exit=1 served=none attempted=none)|roles|end|" "$(health "silent" negative)" "and one that does not say what it did"
 row "S15" "roles|again|pass: for another reason, 0 times|end|" "$(health "stall served" negative)" "but when the lead was lost for another reason meanwhile, the load is tried again"
 row "S16" "roles|again|roles|again|fail: SH.negative: a node lost the lead for something else while writes waited in each of 2 tries; ${slow}|roles|end|" "$(health "stall stall" negative)" "and not for ever"
+row "S50" "|fail: SH.negative: expected exit 0, and every operation served but for the last one (got exit=none served=none attempted=none)|roles|end|" "$(set -e; CUT=1 health "gone" negative)" "a client whose connection is cut fails the check, and does not end the gate"
 row "S17" "fail: SH.negative: the log of a node could not be read, so it is not known whether the signal took the lead from it|roles|end|" "$(UNREAD=3 health "served" negative)" "a log that cannot be read is a failure"
 row "S18" "fail: SH.negative: node 1 is not running, or it could not be read|roles|end|" "$(DOWN=1 health "served" negative)" "and a node that does not run"
 waited="pass: the first answer came after 1401 1407 ms|end|"
 row "S19" "${waited}" "$(health "client client" positive)" "feature on: the muted leader leaves in every round, with one caller and with many"
 row "S20" "roles|again|${waited}" "$(health "client term client" positive)" "a round in which it lost the lead by itself is made again"
-row "S21" "roles|again|roles|again|fail: SH.positive: the leader lost the lead by itself in 2 rounds; ${slow}|roles|end|" "$(health "term client quorum" positive)" "and not for ever"
+row "S21" "roles|again|roles|again|roles|again|fail: SH.positive: the leader lost the lead by itself in 3 rounds; ${slow}|roles|end|" "$(health "term client quorum term" positive)" "and not for ever"
 row "S22" "fail: SH.positive, round 1: the log of node 2 has no new line with lost=client, so the muted leader did not step down|fail: SH.positive, round 1: callers that were not served in 1s: 1 of 1 (exit 1)|fail: SH.positive, round 1: no node other than 2 took the lead|roles|end|" "$(health "stays client" positive)" "a leader that stays fails the check in that round"
 row "S23" "fail: SH.positive, round 2: callers that were not served in 1s: 1 of 7 (exit 1)|fail: SH.positive, round 2: no node other than 2 took the lead|roles|end|" "$(health "client alone" positive)" "and so does one that leaves and nobody takes its place"
 row "S24" "fail: SH.positive, round 2: callers that were not served in 1s: 2 of 7 (exit 1)|roles|end|" "$(health "client some" positive)" "and one that leaves some of the callers with no answer"
-row "S25" "fail: SH.positive, round 1: the log of node 2 could not be read after the load, so it is not known whether it stepped down|roles|end|" "$(UNREAD=2 health "client" positive)" "and one whose log cannot be read after it"
-row "S26" "fail: SH.positive, round 1: the log of node 3 could not be read after the load, so it is not known whether it took the lead|fail: SH.positive, round 1: no node other than 2 took the lead|roles|end|" "$(UNREAD=3 health "client" positive)" "and one after which the log of the next leader cannot be read"
+unread="fail: SH.positive, round 1: the log of a node could not be read after the load, so it is not known which of them stepped down"
+row "S25" "${unread}|roles|end|" "$(UNREAD=2 health "client" positive)" "and one whose log cannot be read after it"
+row "S26" "${unread}|fail: SH.positive, round 1: the log of node 3 could not be read after the load, so it is not known whether it took the lead|fail: SH.positive, round 1: no node other than 2 took the lead|roles|end|" "$(UNREAD=3 health "client" positive)" "and one after which the log of the next leader cannot be read"
+row "S42" "roles|again|${waited}" "$(health "back client client" positive)" "and a round in which the muted leader has the lead again says nothing"
+row "S43" "fail: SH.positive, round 2: a node that was not muted lost the lead for this signal|roles|end|" "$(health "client both" positive)" "but one in which the next leader loses it for this signal fails the check"
+row "S44" "fail: SH.positive, round 1: the log of node 2 has no new line with lost=client, so the muted leader did not step down|fail: SH.positive, round 1: callers that were not served in 1s: unknown of 1 (exit 1)|fail: SH.positive, round 1: no node other than 2 took the lead|roles|end|" "$(health "silent" positive)" "and so does a client that does not say what it did"
+row "S51" "roles|again|${waited}" "$(MOVES=1 health "client client client" positive)" "and a round before which the lead was lost while the leader was looked for says nothing"
 row "S27" "fail: SH.positive, round 1: the rule was not on node 2 after the load, or it could not be read|roles|end|" "$(NO_RULE=1 health "client" positive)" "and a rule that is gone before the last write"
 row "S28" "fail: SH.positive, round 1: the rule on node 2 dropped no packet, or its counter could not be read (0)|roles|end|" "$(NO_HIT=1 health "client" positive)" "and one that drops nothing"
-held="pass: SH.deaf: in each of 2 rounds the client heard no node for 3s, no node lost the lead for this signal, and the client was served again|end|"
-row "S30" "${held}" "$(health "served served" deaf)" "a client that hears no node for a while, and the leader stays"
-row "S31" "fail: SH.deaf, round 2: a node lost the lead for this signal, and it was the client that heard nobody|roles|end|" "$(health "served client" deaf)" "one that leaves for that fails the check in that round"
-row "S32" "fail: SH.deaf, round 1: the client was not served again (exit 0 served=8)|roles|end|" "$(health "short" deaf)" "and so does a client that is not served any more"
-row "S33" "fail: SH.deaf, round 1: the client was not served again (exit 1 served=900)|roles|end|" "$(STATUS=1 health "served" deaf)" "and one that ends with status 1"
-row "S34" "fail: SH.deaf, round 1: the rule dropped no packet|roles|end|" "$(NO_HIT=1 health "served" deaf)" "and a rule that drops nothing"
-row "S35" "fail: SH.deaf, round 1: the log of a node could not be read after the load, so it is not known whether the signal took the lead from it|roles|end|" "$(UNREAD=3 health "served" deaf)" "and a log that cannot be read after it"
-gone="pass: SH.hygiene: no rule of this gate remains on any host, and all three ran the same naylampd (sha256 abc)|end|"
-left() { printf 'fail: SH.hygiene: a rule remained on node(s)%s, or the fleet was not homogeneous (same_binary=%s digest=abc); a node marked unreadable could not be read|end|' "$1" "$2"; }
-row "S36" "${gone}" "$(RULES="1 1 1" health "" hygiene)" "at the end no host has a rule, and all have one binary"
+held="pass: no node lost the lead for this signal, and the client was served again|end|"
+row "S30" "${held}silent 9 3|silent 5 1 2 1|" "$(health "served served" deaf)" "a client that hears no node for a while, and the leader stays"
+row "S31" "fail: SH.deaf, round 2: a node lost the lead for this signal, and it was the client that heard nobody|roles|end|silent 9 3|silent 5 1 2 1|" "$(health "served client" deaf)" "one that leaves for that fails the check in that round"
+row "S32" "fail: SH.deaf, round 1: the client was not served again (exit 0 served=8)|roles|end|silent 9 3|" "$(health "short" deaf)" "and so does a client that is not served any more"
+row "S33" "fail: SH.deaf, round 1: the client was not served again (exit 1 served=900)|roles|end|silent 9 3|" "$(STATUS=1 health "served" deaf)" "and one that ends with status 1"
+row "S34" "fail: SH.deaf, round 1: the rule dropped no packet|roles|end|silent 9 3|" "$(NO_HIT=1 health "served" deaf)" "and a rule that drops nothing"
+row "S35" "fail: SH.deaf, round 1: the log of a node could not be read after the load, so it is not known whether the signal took the lead from it|roles|end|silent 9 3|" "$(UNREAD=3 health "served" deaf)" "and a log that cannot be read after it"
+off="stop []|start []|"
+gone="pass: SH.hygiene: no rule of this gate remains on any host, all three ran the same naylampd to the end (sha256 abc), and they run with the feature off again|end|${off}"
+left() { printf 'fail: SH.hygiene: a rule remained on node(s)%s, or the fleet was not homogeneous (same_binary=%s digest=abc at the start and %s at the end); a node marked unreadable could not be read|end|%s' "$1" "$2" "${3:-abc}" "${off}"; }
+row "S36" "${gone}" "$(RULES="1 1 1" health "" hygiene)" "at the end no host has a rule, all have one binary, and the nodes are started with the feature off"
 row "S37" "$(left " 1" 1)$(left " 3" 1)" "$(RULES="0 1 1" health "" hygiene)$(RULES="1 1 0" health "" hygiene)" "a rule that is left on any of them fails the check"
-row "S38" "$(left " 2(unreadable)" 1)$(left " none" "")" "$(RULES="1 2 1" health "" hygiene)$(OTHER=1 RULES="1 1 1" health "" hygiene)" "and so do a host that does not answer and one with another binary"
+row "S38" "$(left " 2(unreadable)" 1)$(left " none" "")$(left " none" 1 new)" "$(RULES="1 2 1" health "" hygiene)$(OTHER=1 RULES="1 1 1" health "" hygiene)$(NEWER=new RULES="1 1 1" health "" hygiene)" "and so do a host that does not answer, one with another binary, and three with one that was not there at the start"
+row "S45" "fail: SH.hygiene: no leader within ${ELECT_TIMEOUT_S}s of starting the nodes with the feature off|end|${off}" "$(NOBODY=1 RULES="1 1 1" health "" hygiene)" "and nodes that do not elect a leader then"
+row "S52" "fail: SH.hygiene: node 3 does not run with the feature off, or it could not be read|end|${off}" "$(ON=3 RULES="1 1 1" health "" hygiene)" "and a node that did not end, and has the feature on"
+row "S46" "[][12]" "$(set -e; for said in 'exit=1' 'served=3 served=12'; do got="$(field served "${said}")"; printf '[%s]' "${got}"; done)" "field: what the client did not print is nothing, and does not end the gate"
+# What a node runs with, as its host says it: node 1 is not there any more, node
+# 2 has the feature off and node 3 on, and then node 2 cannot be read.
+fl_take "${GATE_DIR}/servicehealth.sh" runs_plain 1 'cmdline' || exit 1
+eval "${fl_src}"
+for n in 1 2 3; do cp "${RED}/home/${n}/naylamp/naylampd.pid" "${RED}/state/pid.${n}"; echo 77 > "${RED}/home/${n}/naylamp/naylampd.pid"; done
+mkdir -p "${RED}/home/2/proc/77" "${RED}/home/3/proc/77"
+printf './bin/naylampd\0node\0-tick\00010ms\0' > "${RED}/home/2/proc/77/cmdline"
+printf './bin/naylampd\0node\0-tick\00010ms\0-service-health\0' > "${RED}/home/3/proc/77/cmdline"
+got=""
+for n in 1 2 3; do rc=0; runs_plain "$n" || rc=$?; got="${got}${rc}/"; done
+printf 'down' > "${RED}/state/2.mode"
+rc=0; runs_plain 2 || rc=$?
+printf '' > "${RED}/state/2.mode"
+for n in 1 2 3; do mv "${RED}/state/pid.${n}" "${RED}/home/${n}/naylamp/naylampd.pid"; done
+row "S57" "1/0/1/2" "${got}${rc}" "runs_plain: a node that is gone, one with the feature off, one with it on, and one that cannot be read"
+# stopped <0 or 1>: what the exit trap of servicehealth.sh asks of cluster.sh,
+# when the gate had started the nodes, and when it had not.
+stopped() (
+	fl_take "${GATE_DIR}/servicehealth.sh" cleanup 10 '' || exit 1
+	eval "${fl_src}"
+	: > "${RED}/state/started"
+	export NAYLAMP_GATE_NODE_FLAGS=-service-health
+	STARTED_HERE="$1" EXPECTED="" GATE_DIR="${RED}/healthgate"
+	teardown() { :; }
+	verify_unmuted() { :; }
+	emit_final_verdict() { :; }
+	(cleanup) > /dev/null
+	tr '\n' '|' < "${RED}/state/started"
+)
+row "S54" "stop []|start []|/" "$(stopped 1)/$(stopped 0)" "a run that stops in the middle starts the nodes again with the feature off, when it had started them"
+# The whole gate, beside a cluster.sh that only takes note of what it is asked.
+mkdir -p "${RED}/heal"
+cp "${GATE_DIR}"/*.sh "${RED}/heal/"
+cp "${RED}/healthgate/cluster.sh" "${RED}/heal/"
+: > "${RED}/state/started"
+out="$(bash "${RED}/heal/servicehealth.sh" heal 2>&1)" && rc=0 || rc=$?
+case "${out}" in
+	*removed\ any\ rule*) got="clean" ;;
+	*) got="other" ;;
+esac
+row "S56" "0/clean/" "${rc}/${got}/$(tr '\n' '|' < "${RED}/state/started")" "servicehealth.sh heal takes the rules away and starts no node"
 # demoted <reason>: what checkquorum.sh says of a leader that was cut off and
 # lost the lead for that.
 demoted() (

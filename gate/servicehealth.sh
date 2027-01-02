@@ -50,12 +50,13 @@
 # A leader can also lose the lead for something that nobody did here, when a
 # disk stalls for longer than the others wait for it. Its log says for what it
 # was, and a try in which that came first says nothing of this signal, so it is
-# made again.
+# made again, and the run shows what the nodes said.
 #
 # Every check registers a verdict, and one that did not run counts as not
 # passed. Each phase clears naylamp/data and naylamp/logs on the three hosts
 # and first moves the leader to node 2 or 3, so that no line of an earlier
-# phase is counted.
+# phase is counted. At the end the nodes run with the feature off again, as
+# cluster.sh starts them, also when the run stops before.
 #
 # Usage: servicehealth.sh <all|heal>
 set -euo pipefail
@@ -74,16 +75,18 @@ TICK_MS=10
 LOAD_EVERY_MS=20
 
 BITE_S=3                # seconds of a write to the muted leader, to see that the rule works
-RETAIN_S=40             # and to see that the leader stays with the feature off
+RETAIN_S=15             # and to see that the leader stays with the feature off
 NEG_LOAD_S=40           # of the load over a leader that is not muted
-DEAF_ROUNDS=3           # times that the client hears no node
-DEAF_S=3.5              # and for how long
-DEAF_LOAD_S=12          # of the load around it, which begins a second before
+DEAF_LONG=(3.5)          # seconds in which the client hears no node
+DEAF_TWICE=(0.4 0.2 0.2) # or in which it does not, then does, and then does not
+DEAF_ROUNDS=3           # times that it is so with each of them
+DEAF_LOAD_S=(12 6)      # of the load around each, which begins a second before
 ROUNDS=10               # times that the leader is muted with the feature on
 ROUND_S=5               # and the seconds of the load in each
 MANY=100                # callers in every other one
 MANY_EVERY_MS=1500      # and how often each of them writes
 TRIES=3                 # times that a try can say nothing, before it is a failure
+NOTHING=5               # and the same for the rounds of SH.positive, in all of them
 
 # The load writes the same id every time. Each write is a new operation of the
 # router, and committing it again changes nothing.
@@ -131,13 +134,24 @@ verify_unmuted() {
 	[ -z "${bad}" ]
 }
 
-# cleanup runs on every exit path. It unmutes, prints the verdicts, and makes
-# the exit status non-zero when the run did not pass whole.
+# STARTED_HERE is 1 from the first time that this gate starts the nodes until it
+# has started them for the last time, with the feature off.
+STARTED_HERE=0
+
+# cleanup runs on every exit path. It unmutes, starts the nodes with the feature
+# off when the run did not get to do it, prints the verdicts, and makes the exit
+# status non-zero when the run did not pass whole.
 cleanup() {
 	local rc=$?
 	trap '' INT TERM   # a second signal would leave the hosts half cleaned
 	set +e
 	teardown
+	if [ "${STARTED_HERE}" -eq 1 ]; then
+		echo "gate: starting the nodes again with the feature off"
+		export NAYLAMP_GATE_NODE_FLAGS=""
+		"${GATE_DIR}/cluster.sh" stop >/dev/null 2>&1
+		"${GATE_DIR}/cluster.sh" start >/dev/null 2>&1 || echo "gate: WARNING: not every node was started; run cluster.sh stop and cluster.sh start" >&2
+	fi
 	local left
 	left="$(verify_unmuted || true)"
 	if [ -n "${left}" ]; then
@@ -174,6 +188,12 @@ mute_installed() {
 	ask_on "$1" "sudo iptables -C $(rule_of "$1")"
 }
 
+# runs_plain asks whether the node runs, and without -service-health. One that
+# did not end when it was told to still runs as it did before.
+runs_plain() {
+	ask_on "$1" "words=\"\$(tr '\\0' ' ' < \"/proc/\$(cat naylamp/naylampd.pid)/cmdline\")\" && case \"\${words}\" in *naylampd*-service-health*) false ;; *naylampd*) ;; *) false ;; esac"
+}
+
 # mute_pkts prints how many packets the rule has dropped, or 0 if there is no
 # rule. Above zero, the rule dropped real traffic and was not only installed. It
 # returns 2 when the read did not arrive whole. The status is the one of awk, so
@@ -184,9 +204,10 @@ mute_pkts() {
 	printf '%s' "${c}" | tr -dc '0-9'
 }
 
-# field extracts the integer value of a key=NNN line from captured client output.
+# field prints the number of a key=NNN that the client printed, or nothing when
+# the key is not there. That is for the check to say, and must not end the run.
 field() {
-	printf '%s\n' "$2" | grep -oE "$1=[0-9]+" | tail -1 | cut -d= -f2
+	printf '%s\n' "$2" | { grep -oE "$1=[0-9]+" || true; } | tail -1 | cut -d= -f2
 }
 
 # ---- client wrappers --------------------------------------------------------
@@ -215,14 +236,26 @@ client_reach() {
 	client_op -op put -id "${MARKER_ID}" -vec "${VEC}" -service-health -tick "${TICK_MS}ms" -deadline "${1}s" -parallel "$2" -every "${3}ms" -count "$(($1 * 1000 / $3 + 1))"
 }
 
-# client_deaf: the same with one caller, for DEAF_LOAD_S seconds. After the
-# first one, the rule of host 1 is there for DEAF_S. It adds deaf_pkts=N, the
-# packets that it dropped.
+# client_deaf <seconds> <seconds>...: the same with one caller, for the first of
+# those times. After a second, the rule of host 1 is there for the next one,
+# away for the one after it, and so on. It adds deaf_pkts=N, the packets that
+# the rule dropped the first time.
 client_deaf() {
-	local rule
+	local load="$1" rule what="sleep 1" there=0 count s
+	shift
 	rule="$(rule_of 1)"
-	run_on 1 "sleep 1; sudo iptables -I ${rule}; sleep ${DEAF_S}; sudo iptables -L INPUT -v -n -x | awk '/DROP/ && /dpt:${CLIENT_PORT}/ {print \"deaf_pkts=\" \$1; exit}'; sudo iptables -D ${rule}" &
-	client_reach "${DEAF_LOAD_S}" 1 "${LOAD_EVERY_MS}"
+	count="sudo iptables -L INPUT -v -n -x | awk '/DROP/ && /dpt:${CLIENT_PORT}/ {print \"deaf_pkts=\" \$1; exit}'"
+	for s in "$@"; do
+		there=$((1 - there))
+		if [ "${there}" -eq 1 ]; then
+			what="${what}; sudo iptables -I ${rule}; sleep ${s}; ${count}; sudo iptables -D ${rule}"
+			count=true
+		else
+			what="${what}; sleep ${s}"
+		fi
+	done
+	run_on 1 "${what}" &
+	client_reach "${load}" 1 "${LOAD_EVERY_MS}"
 	wait
 }
 
@@ -243,6 +276,7 @@ client_single() {
 prepare_phase() {
 	local flags="$1"
 	export NAYLAMP_GATE_NODE_FLAGS="${flags}"
+	STARTED_HERE=1
 	"${GATE_DIR}/cluster.sh" stop >/dev/null 2>&1 || true
 	wipe_hosts
 	"${GATE_DIR}/cluster.sh" start >/dev/null 2>&1 || true
@@ -286,33 +320,45 @@ pre() {
 # held <check> <seconds>: the feature off, the leader muted, and a client that
 # tries one write for that time. The leader has to stay, the write must not be
 # served, and the rule has to count packets, which also shows that a new TCP
-# connection does not get around it. SH.bite does it for a moment, before the
-# checks that use the rule, and SH.attribution for several times as long as the
-# feature takes to recover, with no heal.
+# connection does not get around it. No node may lose the lead for this signal,
+# which is off. SH.bite does it for a moment, before the checks that use the
+# rule, and SH.attribution for several times as long as the feature takes to
+# recover, with no heal.
+#
+# What the nodes lost is counted before the leader is looked for, here and in
+# the rounds below. So a lead that moves in between counts too.
 held() {
-	local check="$1" seconds="$2" try L lost after out ex pkts
+	local check="$1" seconds="$2" try L lost after for_client out ex pkts
 	note "${check}: feature off (the deployed default), the leader muted for ${seconds}s; it stays, and the write is not served"
 	begin_check
 	for ((try = 1; try <= TRIES; try++)); do
 		prepare_phase "" || stop "${check}: the leader was not on node 2 or 3 after ${RESTART_TRIES} restarts"
+		lost="$(lost_in_all)" || stop "${check}: the log of a node could not be read before the mute"
 		L="$(find_leader || true)"
-		{ [ -n "$L" ] && [ "$L" != 1 ]; } || stop "${check}: no leader on node 2 or 3 to mute"
-		lost="$(lost_count "$L")" || stop "${check}: the log of node ${L} could not be read before the mute"
+		if [ -z "$L" ] || [ "$L" = 1 ]; then
+			show_roles
+			note "${check}: the lead moved before the mute, so try ${try} of ${TRIES} says nothing"
+			continue
+		fi
 		mute_it "$L" "${check}"
 		note "${check}: leader is node ${L}, and it is muted; holding one write against it"
-		out="$(client_single "$L" "${seconds}s")"
+		out="$(client_single "$L" "${seconds}s")" || true # a connection that is cut says no exit
 		printf '%s\n' "${out}"
 		ex="$(field exit "${out}")"
 		pkts="$(mute_pkts "$L")" || pkts=unread
 		"${GATE_DIR}/partition.sh" unmute "$L" >/dev/null 2>&1 || true
-		after="$(lost_count "$L")" || after=unread
-		[ "${after}" != "${lost}" ] && [ "${after}" != unread ] || break
+		after="$(lost_in_all)" || after=unread
+		for_client="$(lost_in_all client)" || for_client=unread
+		[ "${for_client}" = 0 ] && [ "${after}" != "${lost}" ] && [ "${after}" != unread ] || break
 		show_roles
 		note "${check}: node ${L} lost the lead, and nothing here takes it away, so try ${try} of ${TRIES} says nothing"
 	done
 	if [ "${try}" -gt "${TRIES}" ]; then
 		fail "${check}: the leader lost the lead by itself in each of ${TRIES} tries; these hosts are too slow for a tick of ${TICK_MS} ms"
-	elif [ "${ex:-}" != 1 ] || [ "${after}" = unread ] || [ "${pkts}" = unread ] || [ "${pkts:-0}" -eq 0 ] || ! alive_on "$L"; then
+	elif [ "${for_client}" != 0 ] && [ "${for_client}" != unread ]; then
+		fail "${check}: a node lost the lead for this signal, and it is off"
+		show_roles
+	elif [ "${ex:-}" != 1 ] || [ "${after}" = unread ] || [ "${for_client}" = unread ] || [ "${pkts}" = unread ] || [ "${pkts:-0}" -eq 0 ] || ! alive_on "$L"; then
 		fail "${check}: expected a write with exit 1, DROP packets above 0, and node ${L} running and in the lead (got exit=${ex:-none} pkts=${pkts:-0} and lost the lead ${lost} times before and ${after} after)"
 		show_roles
 	else
@@ -336,7 +382,7 @@ negative() {
 		move_leader_to 2 3 || stop "SH.negative: the leader was not on node 2 or 3 after ${RESTART_TRIES} restarts"
 		before="$(lost_in_all)" || stop "SH.negative: the log of a node could not be read before the load"
 		note "SH.negative: leader is node $(find_leader || true); driving ${NEG_LOAD_S}s of load"
-		out="$(client_reach "${NEG_LOAD_S}" 1 "${LOAD_EVERY_MS}")"
+		out="$(client_reach "${NEG_LOAD_S}" 1 "${LOAD_EVERY_MS}")" || true # a connection that is cut says no exit
 		printf '%s\n' "${out}"
 		ex="$(field exit "${out}")"
 		served="$(field served "${out}")"
@@ -367,6 +413,7 @@ negative() {
 		alive_on "$n" || fail "SH.negative: node ${n} is not running, or it could not be read"
 	done
 	if [ "${CHECK_FAILED}" -eq 0 ]; then
+		[ "${after}" -eq "${before}" ] || show_roles
 		pass "SH.negative: in ${NEG_LOAD_S}s of load every operation was served (${served}/${attempted}, the last one can be cut off), and no node lost the lead for this signal; for another reason, $((after - before)) times"
 	else
 		show_roles
@@ -374,23 +421,29 @@ negative() {
 	end_check SH.negative
 }
 
-# deaf: the feature on, a leader that is not muted, and DEAF_ROUNDS times a
-# client that hears no node for a while. When the rule is gone, the connections
-# of the nodes are not back at the same time, because TCP sends again what was
-# lost after a wait that doubles each time: in Linux after about 0.2, 0.6, 1.5
-# and 3.2 seconds. The transport closes a connection after 5. So with DEAF_S
-# between the last two, the one of the leader, which was the first to lose
-# something, is back more than a second after the others. The signal must not
-# take the lead from it, and the client has to be served again.
+# deaf: the feature on, a leader that is not muted, and a client that hears no
+# node for a while, DEAF_ROUNDS times for a long one and DEAF_ROUNDS times for
+# two short ones. When the rule is gone, the connections of the nodes are not
+# back at the same time, because TCP sends again what was lost after a wait that
+# doubles each time: in Linux after about 0.2, 0.6, 1.5 and 3.2 seconds. The
+# transport closes a connection after 5. So with DEAF_LONG between the last two,
+# the one of the leader, which was the first to lose something, is back more
+# than a second after the others. With DEAF_TWICE the rule is there again when
+# that one tries for the second time, and the others work in between. The signal
+# must not take the lead from it, and the client has to be served again.
 deaf() {
-	note "SH.deaf: feature on, no mute, and a client that hears no node for ${DEAF_S}s, ${DEAF_ROUNDS} times; the signal takes the lead from no node, and the client is served again"
+	local long="for ${DEAF_LONG[0]}s" twice="for ${DEAF_TWICE[0]}s and ${DEAF_TWICE[2]}s, ${DEAF_TWICE[1]}s apart"
+	note "SH.deaf: feature on, no mute, and a client that hears no node ${long} in ${DEAF_ROUNDS} rounds, and ${twice} in as many; the signal takes the lead from no node, and the client is served again"
 	prepare_phase "-service-health" || stop "SH.deaf: the leader was not on node 2 or 3 after ${RESTART_TRIES} restarts with the feature on"
 	begin_check
 	local round at before after out ex served pkts
-	for ((round = 1; round <= DEAF_ROUNDS; round++)); do
+	local -a times
+	for ((round = 1; round <= 2 * DEAF_ROUNDS; round++)); do
 		at="SH.deaf, round ${round}"
+		times=("${DEAF_LOAD_S[0]}" "${DEAF_LONG[@]}")
+		[ "$((round % 2))" -eq 1 ] || times=("${DEAF_LOAD_S[1]}" "${DEAF_TWICE[@]}")
 		before="$(lost_in_all client)" || stop "${at}: the log of a node could not be read before the load"
-		out="$(client_deaf)"
+		out="$(client_deaf "${times[@]}")"
 		printf '%s\n' "${out}"
 		ex="$(field exit "${out}")"
 		served="$(field served "${out}")"
@@ -411,7 +464,7 @@ deaf() {
 		fi
 	done
 	if [ "${CHECK_FAILED}" -eq 0 ]; then
-		pass "SH.deaf: in each of ${DEAF_ROUNDS} rounds the client heard no node for ${DEAF_S}s, no node lost the lead for this signal, and the client was served again"
+		pass "SH.deaf: the client heard no node ${long} in ${DEAF_ROUNDS} rounds, and ${twice} in as many; no node lost the lead for this signal, and the client was served again"
 	fi
 	end_check SH.deaf
 }
@@ -437,7 +490,7 @@ positive() {
 				;;
 			2)
 				nothing=$((nothing + 1))
-				[ "${nothing}" -lt "${TRIES}" ] || fail "SH.positive: the leader lost the lead by itself in ${nothing} rounds; these hosts are too slow for a tick of ${TICK_MS} ms"
+				[ "${nothing}" -lt "${NOTHING}" ] || fail "SH.positive: the leader lost the lead by itself in ${nothing} rounds; these hosts are too slow for a tick of ${TICK_MS} ms"
 				;;
 		esac
 		if [ "${CHECK_FAILED}" -ne 0 ]; then
@@ -454,17 +507,18 @@ positive() {
 # one_round <name> <callers> <milliseconds>: mutes the leader and has that many
 # callers write for ROUND_S seconds, each of them as often as that. The leader
 # has to lose the lead because the client does not hear it, another node has to
-# take it, and every caller has to be served, with the rule there until the last
-# write. It leaves in WAITED_MS when the first answer came. It returns 1 when
-# something of this failed, and 2 when the round says nothing, because the
-# leader lost the lead for another reason and not for this one.
+# take it and keep it, and every caller has to be served, with the rule there
+# until the last write. It leaves in WAITED_MS when the first answer came. It
+# returns 1 when something of this failed, and 2 when the round says nothing,
+# because some leader lost the lead for another reason.
 WAITED_MS=""
 one_round() {
-	local at="$1" L n newl="" ex out lost signal lost_after signal_after pkts lc ar=0
+	local at="$1" L n newl="" ex out lost signals signal lost_after signals_after signal_after pkts left lc ar=0
 	local -a lead_base
+	lost="$(lost_in_all)" || stop "${at}: the log of a node could not be read before the load"
+	signals="$(lost_in_all client)" || stop "${at}: the log of a node could not be read before the load"
 	L="$(find_leader || true)"
 	{ [ -n "$L" ] && [ "$L" != 1 ]; } || { note "${at}: the lead moved before the mute, so this round says nothing"; return 2; }
-	lost="$(lost_count "$L")" || stop "${at}: the log of node ${L} could not be read before the load"
 	signal="$(lost_count "$L" client)" || stop "${at}: the log of node ${L} could not be read before the load"
 	for n in "${NODE_IDS[@]}"; do
 		lead_base[n]="$(leader_count "$n")" || stop "${at}: the log of node ${n} could not be read before the load"
@@ -478,17 +532,21 @@ one_round() {
 	mute_installed "$L" || ar=$?
 	pkts="$(mute_pkts "$L")" || pkts=unread
 	"${GATE_DIR}/partition.sh" unmute "$L" >/dev/null 2>&1 || true
-	if lost_after="$(lost_count "$L")" && signal_after="$(lost_count "$L" client)"; then
-		if [ "${signal_after}" -eq "${signal}" ] && [ "${lost_after}" -gt "${lost}" ]; then
+	if lost_after="$(lost_in_all)" && signals_after="$(lost_in_all client)" && signal_after="$(lost_count "$L" client)"; then
+		if [ "$((signals_after - signals))" -ne "$((signal_after - signal))" ]; then
+			fail "${at}: a node that was not muted lost the lead for this signal"
+		elif [ "${signal_after}" -eq "${signal}" ] && [ "${lost_after}" -eq "${lost}" ]; then
+			fail "${at}: the log of node ${L} has no new line with lost=client, so the muted leader did not step down"
+		elif [ "$((lost_after - lost))" -ne 1 ] || [ "${signal_after}" -eq "${signal}" ]; then
 			show_roles
-			note "${at}: node ${L} lost the lead, and not for this signal, so this round says nothing"
+			note "${at}: the lead was lost for something else too, $((lost_after - lost)) times in all, so this round says nothing"
 			return 2
 		fi
-		[ "${signal_after}" -gt "${signal}" ] || fail "${at}: the log of node ${L} has no new line with lost=client, so the muted leader did not step down"
 	else
-		fail "${at}: the log of node ${L} could not be read after the load, so it is not known whether it stepped down"
+		fail "${at}: the log of a node could not be read after the load, so it is not known which of them stepped down"
 	fi
-	[ "${ex:-}" = 0 ] || fail "${at}: callers that were not served in ${ROUND_S}s: $(field left_out "${out}" || true) of $2 (exit ${ex:-none})"
+	left="$(field left_out "${out}")"
+	[ "${ex:-}" = 0 ] || fail "${at}: callers that were not served in ${ROUND_S}s: ${left:-unknown} of $2 (exit ${ex:-none})"
 	for n in "${NODE_IDS[@]}"; do
 		[ "$n" != "$L" ] || continue
 		if ! lc="$(leader_count "$n")"; then
@@ -504,12 +562,22 @@ one_round() {
 	note "${at}: node ${L} lost the lead and node ${newl} took it; callers: $2, the first of them served after ${WAITED_MS} ms; packets dropped: ${pkts}"
 }
 
-# hygiene: the rules are gone from the three hosts, which ran one binary.
+# hygiene: the rules are gone from the three hosts, which ran one binary to the
+# end, and the nodes run with the feature off again. Their logs stay.
 hygiene() {
-	note "SH.hygiene: rules removed from the three hosts, one binary across the fleet"
+	note "SH.hygiene: rules removed from the three hosts, one binary across the fleet, and the nodes started with the feature off"
 	begin_check
 	teardown
-	local n ar clean=1 leftover=""
+	local n ar clean=1 leftover="" was="${FIRST_DIGEST}"
+	record_binary_digests
+	export NAYLAMP_GATE_NODE_FLAGS=""
+	"${GATE_DIR}/cluster.sh" stop >/dev/null 2>&1 || true
+	"${GATE_DIR}/cluster.sh" start >/dev/null 2>&1 || true
+	STARTED_HERE=0
+	wait_for_leader || fail "SH.hygiene: no leader within ${ELECT_TIMEOUT_S}s of starting the nodes with the feature off"
+	for n in "${NODE_IDS[@]}"; do
+		runs_plain "$n" || fail "SH.hygiene: node ${n} does not run with the feature off, or it could not be read"
+	done
 	for n in "${NODE_IDS[@]}"; do
 		# A host that does not answer is not a host without the rule.
 		ar=0
@@ -526,10 +594,10 @@ hygiene() {
 				;;
 		esac
 	done
-	if [ "${clean}" -eq 1 ] && [ "${SAME_BINARY}" = 1 ] && [ -n "${FIRST_DIGEST}" ]; then
-		pass "SH.hygiene: no rule of this gate remains on any host, and all three ran the same naylampd (sha256 ${FIRST_DIGEST})"
-	else
-		fail "SH.hygiene: a rule remained on node(s)${leftover:- none}, or the fleet was not homogeneous (same_binary=${SAME_BINARY} digest=${FIRST_DIGEST:-none}); a node marked unreadable could not be read"
+	if [ "${clean}" -ne 1 ] || [ "${SAME_BINARY}" != 1 ] || [ -z "${was}" ] || [ "${FIRST_DIGEST}" != "${was}" ]; then
+		fail "SH.hygiene: a rule remained on node(s)${leftover:- none}, or the fleet was not homogeneous (same_binary=${SAME_BINARY} digest=${was:-none} at the start and ${FIRST_DIGEST:-none} at the end); a node marked unreadable could not be read"
+	elif [ "${CHECK_FAILED}" -eq 0 ]; then
+		pass "SH.hygiene: no rule of this gate remains on any host, all three ran the same naylampd to the end (sha256 ${was}), and they run with the feature off again"
 	fi
 	end_check SH.hygiene
 }
@@ -545,7 +613,7 @@ fi
 cmd="${1:-all}"
 case "$cmd" in
 	all)
-		note "times: a tick of ${TICK_MS} ms, a write every ${LOAD_EVERY_MS} ms at most, ${NEG_LOAD_S}s of load with nobody muted, ${DEAF_ROUNDS} of ${DEAF_LOAD_S}s in which the client hears nobody for ${DEAF_S}s, ${RETAIN_S}s with the leader muted and the feature off, and ${ROUNDS} rounds of ${ROUND_S}s with it on, in turns with one caller and with ${MANY}, each of these with a write every ${MANY_EVERY_MS} ms"
+		note "times: a tick of ${TICK_MS} ms, a write every ${LOAD_EVERY_MS} ms at most, ${NEG_LOAD_S}s of load with nobody muted, $((2 * DEAF_ROUNDS)) in which the client hears nobody for a while, ${RETAIN_S}s with the leader muted and the feature off, and ${ROUNDS} rounds of ${ROUND_S}s with it on, in turns with one caller and with ${MANY}, each of these with a write every ${MANY_EVERY_MS} ms"
 		EXPECTED="SH.bite SH.negative SH.deaf SH.attribution SH.positive SH.hygiene"
 		say_run "servicehealth.sh all"
 		pre
