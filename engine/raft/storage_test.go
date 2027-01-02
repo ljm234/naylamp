@@ -10,6 +10,7 @@ import (
 	"testing/iotest"
 
 	"naylamp/engine/cluster"
+	"naylamp/engine/faultio"
 	"naylamp/engine/persist"
 )
 
@@ -165,6 +166,68 @@ func TestStorage_TornTailTruncatedAndAppendContinues(t *testing.T) {
 	_, _, _, got2 := func() (*Storage, HardState, *Snapshot, []Entry) { return openForTest(t, dir) }()
 	if len(got2) != 3 || string(got2[2].Data) != "after-tear" {
 		t.Fatalf("post-tear append lost: %+v", got2)
+	}
+}
+
+// TestStorage_APartThatNeverReachedTheDisk is for the Raft log what the test of
+// that name is for the log of engine/persist: zeros in a part of the second of
+// three entries, up to its end or to the end of the log.
+func TestStorage_APartThatNeverReachedTheDisk(t *testing.T) {
+	disk := faultio.NewDisk()
+	disk.SkipRealSync()
+	dir := t.TempDir()
+	open := func() (*Storage, []Entry) {
+		s, _, _, entries, err := OpenStorageWith(dir, 0, disk.Opener())
+		if err != nil {
+			t.Fatalf("open: %v", err)
+		}
+		return s, entries
+	}
+	s, _ := open()
+	const entries = 3
+	for i := uint64(1); i <= entries; i++ {
+		if err := s.AppendEntries([]Entry{dataEnt(i, 1, "some data")}); err != nil {
+			t.Fatalf("append %d: %v", i, err)
+		}
+	}
+	path := s.segmentPath(s.activeNum)
+	if err := s.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	raw, err := os.ReadFile(path) //nolint:gosec // test-controlled path
+	if err != nil {
+		t.Fatalf("read the segment: %v", err)
+	}
+	size := len(raw) / entries
+	for from := size; from < 2*size; from++ {
+		for _, to := range []int{2 * size, len(raw)} {
+			damaged := bytes.Clone(raw)
+			clear(damaged[from:to])
+			whole := 0
+			for whole < entries && bytes.Equal(damaged[whole*size:(whole+1)*size], raw[whole*size:(whole+1)*size]) {
+				whole++
+			}
+			if err := os.WriteFile(path, damaged, 0o600); err != nil { //nolint:gosec // test-controlled path
+				t.Fatalf("write the segment: %v", err)
+			}
+			s, got := open()
+			if len(got) != whole {
+				t.Fatalf("without the bytes from %d to %d: %d entries, want %d", from, to, len(got), whole)
+			}
+			if err := s.AppendEntries([]Entry{dataEnt(uint64(whole+1), 2, "one more")}); err != nil {
+				t.Fatalf("without the bytes from %d to %d: append: %v", from, to, err)
+			}
+			if err := s.Close(); err != nil {
+				t.Fatalf("close: %v", err)
+			}
+			s, got = open()
+			if len(got) != whole+1 || got[whole].Term != 2 {
+				t.Fatalf("without the bytes from %d to %d: %d entries after one more, want %d", from, to, len(got), whole+1)
+			}
+			if err := s.Close(); err != nil {
+				t.Fatalf("close: %v", err)
+			}
+		}
 	}
 }
 

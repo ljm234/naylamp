@@ -55,6 +55,10 @@ var (
 	// ErrShortBlock means the data ended before a full block was read (a torn
 	// or truncated write, e.g. a crash mid-write).
 	ErrShortBlock = errors.New("persist: short block (truncated data)")
+	// errUnwritten means that the version or the type of a header is 0, which no
+	// block has. Those bytes were never written, which can happen when a crash
+	// cuts a block after the first ones.
+	errUnwritten = errors.New("persist: a header that was never written whole")
 	// ErrBlockTooLarge means the payload does not fit in the length of a block, or
 	// is over the limit of the one who reads it.
 	ErrBlockTooLarge = errors.New("persist: payload too large for a block")
@@ -166,13 +170,16 @@ func readBlockUpTo(r io.Reader, limit uint32) (BlockType, []byte, error) {
 	switch got := binary.LittleEndian.Uint16(header[4:]); got {
 	case formatVersion:
 	case 0:
-		// No version is 0. These bytes were never written, which can happen
-		// when a crash cuts a block at the end of a page.
-		return 0, nil, fmt.Errorf("%w: a header with no version", ErrShortBlock)
+		return 0, nil, fmt.Errorf("%w: it has no version", errUnwritten)
 	default:
 		return 0, nil, fmt.Errorf("%w: got %d, support %d", ErrUnknownVersion, got, formatVersion)
 	}
 	typ := BlockType(binary.LittleEndian.Uint16(header[6:]))
+	if typ == 0 {
+		// When the rest of the block is missing too, its length and its checksum are
+		// 0, and those are the ones of an empty payload.
+		return 0, nil, fmt.Errorf("%w: it has no type", errUnwritten)
+	}
 	length := binary.LittleEndian.Uint32(header[8:])
 	if length > limit {
 		return 0, nil, fmt.Errorf("%w: %d bytes, and the limit here is %d", ErrBlockTooLarge, length, limit)

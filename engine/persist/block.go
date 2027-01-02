@@ -55,5 +55,5 @@ func ReadBlockUpTo(r io.Reader, limit uint32) (BlockType, []byte, error) {
 // truncate it. A read that failed says nothing of what the file holds, and a
 // block of a version that this code does not know was written whole by another.
 func IsTorn(err error) bool {
-	return errors.Is(err, ErrShortBlock) || errors.Is(err, ErrChecksum) || errors.Is(err, ErrBadMagic)
+	return errors.Is(err, ErrShortBlock) || errors.Is(err, errUnwritten) || errors.Is(err, ErrChecksum) || errors.Is(err, ErrBadMagic)
 }

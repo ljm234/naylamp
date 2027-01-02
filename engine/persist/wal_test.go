@@ -10,6 +10,7 @@ import (
 	"testing"
 	"testing/iotest"
 
+	"naylamp/engine/faultio"
 	"naylamp/engine/vector"
 )
 
@@ -406,6 +407,66 @@ func TestWAL_AnotherVersionIsNotATornTail(t *testing.T) {
 		}
 		if got := fileSize(t, path); got != whole {
 			t.Errorf("version %d: the segment has %d bytes, want %d", version, got, whole)
+		}
+	}
+}
+
+// TestWAL_APartThatNeverReachedTheDisk puts zeros in a part of the second of
+// three records, up to the end of that record or of the log. A loss of power
+// leaves that when the disk had written some of its sectors and not the others.
+// Wherever the part begins, the log ends at the first record that is not whole,
+// and goes on from there.
+func TestWAL_APartThatNeverReachedTheDisk(t *testing.T) {
+	disk := faultio.NewDisk()
+	disk.SkipRealSync()
+	open := func(dir string) *WAL {
+		wal, err := openWALWith(dir, FsyncAlways, defaultSegmentBytes, disk.Opener())
+		if err != nil {
+			t.Fatalf("open: %v", err)
+		}
+		return wal
+	}
+	dir := t.TempDir()
+	wal := open(dir)
+	const records = 3
+	for id := uint64(1); id <= records; id++ {
+		if _, err := wal.Append(OpUpsert, makeVec(id, 4)); err != nil {
+			t.Fatalf("append %d: %v", id, err)
+		}
+	}
+	if err := wal.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	path := segmentPath(dir, 1)
+	raw, err := os.ReadFile(path) //nolint:gosec // test-controlled path
+	if err != nil {
+		t.Fatalf("read the segment: %v", err)
+	}
+	size := len(raw) / records
+	for from := size; from < 2*size; from++ {
+		for _, to := range []int{2 * size, len(raw)} {
+			damaged := bytes.Clone(raw)
+			clear(damaged[from:to])
+			whole := 0
+			for whole < records && bytes.Equal(damaged[whole*size:(whole+1)*size], raw[whole*size:(whole+1)*size]) {
+				whole++
+			}
+			if err := os.WriteFile(path, damaged, 0o600); err != nil { //nolint:gosec // test-controlled path
+				t.Fatalf("write the segment: %v", err)
+			}
+			if got, err := ReadAllRecords(dir); len(got) != whole || err != nil {
+				t.Fatalf("without the bytes from %d to %d: %d records and %v, want %d", from, to, len(got), err, whole)
+			}
+			wal := open(dir)
+			if lsn, err := wal.Append(OpDelete, vector.Vector{ID: 9}); err != nil || lsn != uint64(whole+1) {
+				t.Fatalf("without the bytes from %d to %d: the next record has lsn %d and %v, want %d", from, to, lsn, err, whole+1)
+			}
+			if err := wal.Close(); err != nil {
+				t.Fatalf("close: %v", err)
+			}
+			if got, err := ReadAllRecords(dir); len(got) != whole+1 || err != nil {
+				t.Fatalf("without the bytes from %d to %d: %d records after one more and %v, want %d", from, to, len(got), err, whole+1)
+			}
 		}
 	}
 }

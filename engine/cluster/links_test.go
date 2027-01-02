@@ -1,6 +1,7 @@
 package cluster
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"fmt"
@@ -10,6 +11,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"naylamp/engine/persist"
 )
 
 // linkEvents gathers what Links is told, in order.
@@ -248,6 +251,41 @@ func TestLinks_RefusedConnections(t *testing.T) {
 	knock()
 	if got := events.next(t); !strings.HasPrefix(got, "refused 127.0.0.1 4: ") {
 		t.Fatalf("told %q, want four connections", got)
+	}
+}
+
+// TestLinks_HowAFrameEnds cuts or damages a frame. A link that ends in the
+// middle of one ended as links do. What came whole and is no frame is the fault
+// of the peer, also when it is a header that was never written, which at the
+// end of a file is nothing strange.
+func TestLinks_HowAFrameEnds(t *testing.T) {
+	var frame bytes.Buffer
+	if _, err := persist.WriteBlock(&frame, persist.BlockClusterMessage, []byte("hello")); err != nil {
+		t.Fatalf("write a frame: %v", err)
+	}
+	damaged := func(at int, b byte) []byte {
+		raw := bytes.Clone(frame.Bytes())
+		raw[at] = b
+		return raw
+	}
+	for _, tc := range []struct {
+		name  string
+		sent  []byte
+		quiet bool
+	}{
+		{"nothing", nil, true},
+		{"a part of a header", frame.Bytes()[:7], true},
+		{"a part of a payload", frame.Bytes()[:14], true},
+		{"a frame without its last byte", frame.Bytes()[:frame.Len()-1], true},
+		{"another magic number", damaged(0, 'x'), false},
+		{"a header with no version", damaged(4, 0), false},
+		{"a header with no type", damaged(6, 0), false},
+		{"a byte of the payload changed", damaged(13, 'x'), false},
+	} {
+		_, _, err := persist.ReadBlockUpTo(bytes.NewReader(tc.sent), maxFrame)
+		if err == nil || quietEnd(err) != tc.quiet {
+			t.Errorf("%s: it ends with %v, and quietly: %t, want %t", tc.name, err, quietEnd(err), tc.quiet)
+		}
 	}
 }
 
