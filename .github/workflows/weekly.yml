@@ -1,9 +1,10 @@
 name: Weekly
 # The suites that CI makes smaller with -short run here whole, once a week and
 # when someone asks for it. The two tests that build an index of 1,500,000
-# vectors take hours and stay out. The sweeps also run with many more seeds than
-# their default. The seeds are the same every week, but a change in the code
-# gives each of them another history.
+# vectors take hours and stay out, and the one of SIFT1M needs files that are not
+# here. The sweeps also run with many more seeds than their default. The seeds are
+# the same every week, but a change in the code gives each of them another
+# history.
 on:
   schedule:
     - cron: "17 7 * * 1"

@@ -69,9 +69,10 @@ that take the place of the hosts in the tests that run a gate whole.
 ## Running them on hosts
 
 Three Linux hosts are needed, in one private network, with `ssh` open to this
-machine and TCP ports 9401 and 9490 open between them. The user needs `sudo`
-without a password. On the hosts, `p2.sh` also needs `python3`, and `tls.sh` needs
-`tcpdump`, `openssl`, `nc`, `od` and `timeout`.
+machine and TCP ports 9401 and 9490 open between them, and for the red arm of
+`p2.sh` also 9411 and 9500. The user needs `sudo` without a password. On the hosts,
+`p2.sh` and `persist.sh` also need `python3`, and `tls.sh` needs `tcpdump`,
+`openssl`, `nc`, `od` and `timeout`.
 
     export NAYLAMP_GATE_HOSTS=<public 1>,<public 2>,<public 3>
     export NAYLAMP_GATE_PRIVATE=<private 1>,<private 2>,<private 3>
@@ -115,7 +116,8 @@ To cut a node off by hand, `./gate/partition.sh apply 2`, and
 and so does `persist.sh`. With `NAYLAMP_GATE_ROUND=2`, and any number after it,
 `persist.sh` writes other operations. `p2-preflight.sh` looks at what can stop them
 half way: `cold` at this machine, with a rehearsal, and `hot` at the hosts, which
-it leaves with the cluster that `p2.sh` takes. `cold` needs `gh`.
+it leaves with the cluster that `p2.sh` takes. `cold` needs `gh`, and the signature
+of HEAD has to verify on this machine.
 
     ./gate/p2-preflight.sh cold
     ./gate/p2-preflight.sh hot
@@ -197,13 +199,13 @@ for the key.
   error of the system. The computer may have no file left to open.
 - The lead moves and nobody killed a node or cut it off: when a node stops leading,
   its log says why. `lost=quorum` is that a majority did not answer it, `lost=term`
-  that the others had elected another one, and `lost=client` that clients do not
-  hear it and hear another node, which only nodes with `-service-health` look at. The
-  first two can be a disk: the others wait for their leader for ten to twenty
-  ticks, which are one or two tenths of a second with the `-tick` that a node has by
-  itself, and when a sync takes longer they elect another. No write is lost. Where
-  the disks are slow, or somebody else uses them, give every node a longer `-tick`,
-  and the client the same one.
+  that another node stood for election at a higher term, and `lost=client` that
+  clients do not hear it and hear another node, which only nodes with
+  `-service-health` look at. The first two can be a disk: the others wait for their
+  leader for ten to twenty ticks, which are one or two tenths of a second with the
+  `-tick` that a node has by itself, and when a sync takes longer they elect another.
+  No acknowledged write is lost. Where the disks are slow, or somebody else uses
+  them, give every node a longer `-tick`, and the client the same one.
 - The client gets no answer, and a node says that it leads: its answers may not reach
   the client, for example because of a firewall. With `-service-health` in every node
   and in the client, a leader that the client does not hear gives up its place, in

@@ -10,9 +10,12 @@ A write is acknowledged once a majority of its shard's replicas have it on disk,
 in the Raft log, and the leader has applied it. A replica that restarts rebuilds
 its vectors and its index from that log. Folding a long log into a snapshot is
 implemented and tested, but no command turns it on yet, so the log of a running
-node only grows. A client that waits too long for an answer sends the write again,
-and the nodes do not tell a repeated write from a new one yet: when the copy
-arrives after another client wrote the same id, it replaces that newer vector.
+node only grows. A damaged entry in the last file of that log, which holds up to 64
+MiB, is taken for one that the power cut short, also when it had been synced: the
+replica drops it with all the ones after it, and does not say so yet. A client that
+waits too long for an answer sends the write again, and the nodes do not tell a
+repeated write from a new one yet: when the copy arrives after a newer write of the
+same id, it replaces that vector.
 
 The cluster is tested in deterministic simulation. One seed fixes every message
 delay, drop and duplicate, every partition, every crash and restart and the speed
@@ -83,9 +86,10 @@ turned into a no-op brings the write back on none of the three replicas.
 
 Seven fuzz tests put arbitrary bytes in the place of what comes over the
 network. Whatever a client sends, a node refuses it or answers it, and goes on. A
-client also goes on after anything that comes to it. What is read as a message is
-what would be written for it. The nodes of a group trust each other, as in Raft,
-but none of them writes to its disk a command or an image that it cannot read.
+client also goes on after anything that comes to it. Bytes that are read as a
+message come out the same when that message is written again. The nodes of a group
+trust each other, as in Raft, but none of them writes to its disk a command or an
+image that it cannot read.
 
 ## Build and run
 
@@ -106,8 +110,9 @@ The commands from here on run in `engine/`. The full sweeps:
 
 `NAYLAMP_CLUSTER_SEEDS`, `NAYLAMP_RAFT_SEEDS`, `NAYLAMP_DST_SEEDS` and, for the
 power sweep of a group, `NAYLAMP_CUT_SEEDS` set the number of seeds (defaults 500,
-300, 1,000 and 300). To replay one seed of the cluster sweep or of the power sweep,
-here seed 17:
+300, 1,000 and 300). With fewer than 40, a sweep can fail because too few faults
+came up in it. To replay one seed of the cluster sweep or of the power sweep, here
+seed 17:
 
     NAYLAMP_CLUSTER_SEED=17 go test ./naylamp/ -run '^TestClusterDST_SeededReplay$' -count=1 -v
     NAYLAMP_CUT_SEED=17 go test ./naylamp/ -run '^TestPowerDST_SeededReplay$' -count=1 -v
@@ -151,10 +156,11 @@ machines while they write, in five rounds each:
 | `p2.sh`, the log of a group of three | 178 writes | all of them, on the three machines | acknowledged writes were lost on the three in every round |
 | `persist.sh`, the engine of one node | 7,742 operations | all of them | acknowledged operations were lost on the three in every round |
 
-A write of a client that stays connected took 13.8 ms there, which is the median
-of 199. The three machines share one computer, so that time has no real network
-in it, and these cuts do not lose what a disk holds in its cache. The disks of
-`engine/faultio/drive` lose that too.
+A cut is a restart of the kernel without a sync: it takes what a machine had
+only in its memory, and not what its disk holds in its cache. The disks of
+`engine/faultio/drive` lose that too. On the three machines a write of a client
+that stays connected took 13.8 ms, the median of 199, with no real network in
+it, because they share one computer.
 
 Every push to main and every pull request to it runs `.github/workflows/ci.yml`:
 build, vet, the tests with `-short` under the race detector, the recall floor at
@@ -162,11 +168,11 @@ build, vet, the tests with `-short` under the race detector, the recall floor at
 scripts in `gate/`, which [its README](gate/README.md) lists. In one of them, real
 nodes run on three network namespaces with a firewall each, and lose their leader
 by a kill and by a cut of the network. Another job takes the power of the disks
-under ext4, XFS and Btrfs. Once a week,
-`.github/workflows/weekly.yml` runs the tests without `-short`, except two that
-build an index of 1,500,000 vectors, the cluster, power and Raft sweeps with many
-more seeds, the tests of those disks, and the fuzz tests for ten minutes each. Also
-once a week,
+under ext4, XFS and Btrfs. Once a week, `.github/workflows/weekly.yml` runs the
+tests without `-short`, but for two that build an index of 1,500,000 vectors and the
+one of SIFT1M, which needs its files. It also runs the cluster, power and Raft
+sweeps, the tests of `-service-health` and the ones of those disks with many more
+seeds, and the fuzz tests for ten minutes each. Also once a week,
 `.github/workflows/power.yml` makes three virtual machines, runs every gate on
 them, and cuts their power while they write.
 
