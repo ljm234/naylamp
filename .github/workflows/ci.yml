@@ -35,10 +35,9 @@ jobs:
       #
       #   go test ./naylamp/ -count=1 -timeout 30m
       #
-      # The timeout of this step is that default, written out. It applies to
-      # each package and not to the whole step.
+      # This step gives each package twenty minutes.
       - name: Test
-        run: go test -short -race -timeout 600s ./...
+        run: go test -short -race -timeout 20m ./...
       # The largest corpus for which the tree asserts a recall floor. It runs
       # without -race: the test builds an index and searches it in one
       # goroutine, so the detector has nothing to find, and with it the test

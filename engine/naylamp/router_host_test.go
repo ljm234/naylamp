@@ -408,3 +408,108 @@ func TestRouterHost_WaitEndsWithTheOperation(t *testing.T) {
 		})
 	})
 }
+
+// TestRouterHost_WhatNobodyWaitsForEnds has two callers that wait for an
+// operation that no node answers, or only one of its two groups, and then stop
+// waiting, one after the other. While one of them waits it is sent again. After
+// that it is not, and nothing of it stays. With the signal the nodes that did
+// not answer it are asked who leads for five seconds more, also when it ended
+// before the first question.
+func TestRouterHost_WhatNobodyWaitsForEnds(t *testing.T) {
+	const wait, asksOn = 2 * retransmitTimeout, longestReturn * defaultProbeTicks
+	groups := groupsOf([]cluster.NodeID{1, 2, 3}, []cluster.NodeID{4, 5, 6})
+	write := func(rh *RouterHost) (uint64, error) { return rh.Upsert(7, []float32{1, 0, 0}) }
+	search := func(rh *RouterHost) (uint64, error) { return rh.Search([]float32{1, 0, 0}, 1) }
+	shard := cluster.ShardMap{Groups: groups}.ShardFor(7)
+	for _, tc := range []struct {
+		name   string
+		begin  func(*RouterHost) (uint64, error)
+		served bool         // whether the second group answers it
+		first  cluster.Tick // for how long both of them wait
+		asked  []int        // the groups that are asked after that
+	}{
+		{"a write", write, false, wait, []int{shard}},
+		{"a write that ends soon", write, false, 1, []int{shard}},
+		{"a search", search, false, wait, []int{0, 1}},
+		{"a search that one group answered", search, true, wait, []int{0}},
+	} {
+		for _, on := range []bool{false, true} {
+			synctest.Test(t, func(t *testing.T) {
+				router, err := NewRouterWithOptions(routerID, cluster.ShardMap{Groups: groups}, RouterOptions{ServiceHealth: on})
+				if err != nil {
+					t.Fatalf("%s: new router: %v", tc.name, err)
+				}
+				sent := &sentFrames{}
+				rh, err := NewRouterHost(router, func(cluster.Handler) cluster.Transport { return sent })
+				if err != nil {
+					t.Fatalf("%s: router host: %v", tc.name, err)
+				}
+				op, err := tc.begin(rh)
+				if err != nil {
+					t.Fatalf("%s: %v", tc.name, err)
+				}
+				now := cluster.Tick(0)
+				goesOut := func(ticks cluster.Tick) (operations int, asked []int) {
+					before := len(sent.frames)
+					for range ticks {
+						now++
+						if err := rh.Tick(now); err != nil {
+							t.Fatalf("%s: tick %d: %v", tc.name, now, err)
+						}
+					}
+					for _, frame := range sent.frames[before:] {
+						env, _ := cluster.DecodeMessage(frame)
+						req, err := DecodeClientRequest(env)
+						if err != nil {
+							t.Fatalf("%s: %v", tc.name, err)
+						}
+						if req.Op != ReqLeader {
+							operations++
+						} else if group := int(env.To-1) / 3; !slices.Contains(asked, group) { //nolint:gosec // one of six nodes
+							asked = append(asked, group)
+						}
+					}
+					slices.Sort(asked)
+					return operations, asked
+				}
+				if tc.served {
+					_, reqID := decodeReq(t, sent.frames[1])
+					rh.deliver(4, mustEncodeRespFrom(t, 4, ClientResponse{ReqID: reqID, Status: StatusOK}))
+				}
+				var leave [2]context.CancelFunc
+				for k := range leave {
+					ctx, cancel := context.WithCancel(t.Context())
+					leave[k] = cancel
+					go func() {
+						if res, ok := rh.Wait(ctx, op); ok {
+							t.Errorf("%s, the signal %t: caller %d has the result %+v", tc.name, on, k, res)
+						}
+					}()
+				}
+				synctest.Wait()
+				for k := range leave {
+					if n, _ := goesOut(tc.first); n > 0 != (tc.first > 1) {
+						t.Errorf("%s, the signal %t: when %d of 2 callers have stopped waiting it goes out %d times", tc.name, on, k, n)
+					}
+					leave[k]()
+					synctest.Wait()
+				}
+				if n := len(rh.waiting) + len(router.ops) + len(router.searchOps) + len(router.pending) + len(router.results); n != 0 {
+					t.Errorf("%s, the signal %t: when nobody waits for it something of it stays", tc.name, on)
+				}
+				want := tc.asked
+				if !on {
+					want = nil
+				}
+				for _, ticks := range []cluster.Tick{wait, asksOn - wait - 2*defaultProbeTicks, 2*defaultProbeTicks - 1} {
+					if n, asked := goesOut(ticks); n != 0 || !slices.Equal(asked, want) {
+						t.Errorf("%s, the signal %t: when nobody waits for it, it goes out %d times, and the groups %d are asked who leads, want %d", tc.name, on, n, asked, want)
+					}
+				}
+				if n, asked := goesOut(2 * asksOn); n != 0 || len(asked) != 0 {
+					t.Errorf("%s, the signal %t: five seconds after that it goes out %d times, and the groups %d are asked who leads", tc.name, on, n, asked)
+				}
+			})
+		}
+	}
+}

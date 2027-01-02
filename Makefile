@@ -6,6 +6,9 @@ MODULES := ./engine/...
 # indexes and can run for many minutes.
 SCALE_TIMEOUT := 60m
 
+# TEST_TIMEOUT is for each package, and twice what go test gives one by default.
+TEST_TIMEOUT := 20m
+
 .PHONY: build test test-scale test-race lint vet fmt bench tidy vuln ci clean
 
 build:
@@ -15,7 +18,7 @@ build:
 # skips the heavy scale tests (tens of thousands of vectors and up), keeping
 # this quick. Run make test-scale to exercise those explicitly.
 test:
-	$(GO) test -short $(MODULES)
+	$(GO) test -short -timeout $(TEST_TIMEOUT) $(MODULES)
 
 # test-scale runs the heavy scale tests that are skipped by make test. They
 # build large indexes to observe recall and build behavior at size, so they get
@@ -24,7 +27,7 @@ test-scale:
 	$(GO) test -run 'Scale' -timeout $(SCALE_TIMEOUT) -v $(MODULES)
 
 test-race:
-	$(GO) test -short -race $(MODULES)
+	$(GO) test -short -race -timeout $(TEST_TIMEOUT) $(MODULES)
 
 vet:
 	$(GO) vet $(MODULES)

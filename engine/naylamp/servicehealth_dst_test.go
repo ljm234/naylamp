@@ -35,12 +35,15 @@ type clock struct{ every, offset cluster.Tick }
 func (c clock) ticks(now cluster.Tick) bool { return now%c.every == c.offset }
 
 // caller runs one operation of a client again and again, each one so many
-// milliseconds after the last one was served.
+// milliseconds after the last one was served, or after it stopped waiting for
+// it.
 type caller struct {
 	begin func() (uint64, error)
 	pause cluster.Tick
-	off   bool // it begins no other one
+	waits cluster.Tick // for how long it waits for each one, or zero for as long as it takes
+	off   bool         // it begins no other one
 	op    uint64
+	began cluster.Tick
 	next  cluster.Tick
 	first cluster.Tick // when it was served for the first time, or zero
 	last  cluster.Tick // and for the last time
@@ -383,11 +386,15 @@ func (r *room) pass(millis int) {
 			for _, j := range c.callers {
 				if j.op != 0 {
 					res, ended := c.host.Result(j.op)
-					if !ended {
+					if !ended && (j.waits == 0 || r.now < j.began+j.waits) {
 						continue
 					}
+					if !ended {
+						c.host.router.drop(j.op) // as Wait does
+						j.next = r.now + j.pause
+					}
 					j.op = 0
-					if res.Status == StatusOK && !res.Exhausted {
+					if ended && res.Status == StatusOK && !res.Exhausted {
 						j.last, j.next, j.times = r.now, r.now+j.pause, j.times+1
 						if j.first == 0 {
 							j.first = r.now
@@ -397,6 +404,7 @@ func (r *room) pass(millis int) {
 				if !j.off && r.now >= j.next {
 					var err error
 					j.op, err = j.begin()
+					j.began = r.now
 					fail(c.id, err)
 				}
 			}
@@ -1080,20 +1088,24 @@ func TestServiceHealthDST_TheFirstPacketIsLost(t *testing.T) {
 }
 
 // TestServiceHealthDST_RestsAfterASilence has a client that does nothing for a
-// while after each operation. Its link is down for some seconds, and when it is
-// back the leader is the only node that the client does not hear. Each
-// operation ends before the leader has had its time to come back, so the client
-// has to go on from one to the next, until the leader leaves and it is served.
+// while after each operation, and waits for half a second for each, or for as
+// long as it takes. Its link is down for some seconds, and when it is back the
+// leader is the only node that the client does not hear. With half a second,
+// each operation ends before the leader has had its time to come back. So the
+// client has to go on asking after it, until the leader leaves.
 func TestServiceHealthDST_RestsAfterASilence(t *testing.T) {
-	for _, pause := range []cluster.Tick{1, 50, 150, 1000, 6000} {
+	for _, tc := range []struct{ waits, pause cluster.Tick }{
+		{0, 1}, {0, 50}, {0, 150}, {0, 1000}, {0, 6000}, {500, 1}, {500, 150}, {500, 1000}, {500, 6000}, {500, 10_000},
+	} {
 		var served spread
 		for seed := uint64(1); seed <= min(reachSeeds(t, 6, 1), 100); seed++ {
 			for _, size := range []int{2, 3, 5} {
 				for _, silence := range []int{1000, 3000, 5000, 11_000} {
 					r := openRoom(t, seed, plan{size: size, more: int(seed*37) % timeoutMillis, tcp: true})
 					c := r.client()
-					w := c.writes(1, pause)
+					w := c.writes(1, tc.pause)
 					r.until(1000, "a healthy group serves", func() bool { return w.first != 0 })
+					w.waits = tc.waits
 					for _, id := range r.nodes {
 						c.link(id, true, true)
 					}
@@ -1102,12 +1114,12 @@ func TestServiceHealthDST_RestsAfterASilence(t *testing.T) {
 						c.link(id, id == r.lead, false)
 					}
 					back := r.now
-					served = append(served, r.until(40_000, fmt.Sprintf("the client is served, in a group of %d, after a silence of %d ms, with a pause of %d", size, silence, pause), func() bool { return w.last > back }))
+					served = append(served, r.until(40_000, fmt.Sprintf("the client is served, in a group of %d, after a silence of %d ms, with a pause of %d, and waits for %d", size, silence, tc.pause, tc.waits), func() bool { return w.last > back }))
 					r.close()
 				}
 			}
 		}
-		t.Logf("a pause of %d ms: %d clients were served in %v", pause, len(served), served)
+		t.Logf("a pause of %d ms, and %d ms for each operation: %d clients were served in %v", tc.pause, tc.waits, len(served), served)
 	}
 }
 
@@ -1248,6 +1260,111 @@ func TestServiceHealthDST_SlowLeaderIsNotMute(t *testing.T) {
 				r.close()
 			}
 			t.Logf("%s, with searches: %t; a write was served in %v", tc.name, busy, took)
+		}
+	}
+}
+
+// TestServiceHealthDST_BusyLeader has nodes that take four milliseconds for
+// each request, as with a slow disk, and so many callers that each of them has
+// to wait for much longer than RetransmitTicks: all of them in one client, or
+// each in a client of its own, half of them writing and half of them searching.
+// At first they send again what the leader has not got to, because they do not
+// know better, and can even take it for a mute one. Then they do, the leader
+// stays, and nearly all that it does serves somebody, also after a moment in
+// which it did nothing.
+func TestServiceHealthDST_BusyLeader(t *testing.T) {
+	const takes, learns, goesOn = 4, 10_000, 5000 // milliseconds
+	for _, tc := range []struct {
+		name             string
+		clients, callers int
+		off              bool
+	}{
+		{"a client with 600 callers", 1, 600, false},
+		{"a client with 600 callers, without the signal", 1, 600, true},
+		{"300 clients", 300, 1, false},
+		{"300 clients, without the signal", 300, 1, true},
+	} {
+		var shares spread
+		for seed := uint64(1); seed <= min(reachSeeds(t, 3, 1), 10); seed++ {
+			r := openRoom(t, seed, plan{takes: takes, noClient: tc.off, noNodes: tc.off})
+			for n := range tc.clients {
+				c := r.client()
+				for i := range tc.callers {
+					if 2*i+n%2 < tc.callers {
+						c.writes(1, 0)
+					} else {
+						c.searches(0)
+					}
+				}
+			}
+			r.pass(learns)
+			lead := r.leader(0)
+			term := r.hosts[lead].Consensus().Term
+			for _, rests := range []int{0, 700} {
+				for _, c := range r.clients {
+					for _, j := range c.callers {
+						j.times = 0
+					}
+				}
+				r.inboxes[lead].next = r.now + cluster.Tick(rests) //nolint:gosec // milliseconds of the test
+				r.pass(goesOn)
+				served := 0
+				for _, c := range r.clients {
+					for _, j := range c.callers {
+						served += j.times
+					}
+				}
+				share := 100 * served * takes / (goesOn - rests)
+				if shares = append(shares, share); share < 90 {
+					t.Errorf("%s, seed %d, after a rest of %d ms: %d were served in %d ms, which is %d of 100 that could be", tc.name, seed, rests, served, goesOn, share)
+				}
+			}
+			if st := r.hosts[lead].Consensus(); st.Role != raft.RoleLeader || st.Term != term {
+				t.Errorf("%s, seed %d: a leader that is only busy left, for %v", tc.name, seed, st.Lost)
+			}
+			r.close()
+		}
+		slices.Sort(shares)
+		t.Logf("%s: of 100 requests that the leader had time for, it served %d in half of the rooms, and %d at least", tc.name, shares[len(shares)/2], shares[0])
+	}
+}
+
+// TestServiceHealthDST_MoreThanANodeCanDo has clients with one caller each,
+// which rests for five seconds after each write, and a few more of them than
+// one node can serve. So each write waits for more than a second, and no client
+// hears the leader in that time. Once they have been served, they know how long
+// that takes, also when another node leads. After two minutes the leader stays,
+// and does as much as it can.
+func TestServiceHealthDST_MoreThanANodeCanDo(t *testing.T) {
+	const takes, settles, measured = 50, 120_000, 60_000 // milliseconds
+	for _, clients := range []int{120, 140} {
+		for seed := uint64(1); seed <= min(reachSeeds(t, 5, 1), 100); seed++ {
+			r := openRoom(t, seed, plan{takes: takes, more: int(seed*37) % timeoutMillis})
+			var all []*caller
+			for range clients {
+				j := r.client().writes(1, 5000)
+				j.next = r.now + cluster.Tick(r.rng.IntN(5000)) //nolint:gosec // milliseconds of the test
+				all = append(all, j)
+			}
+			r.pass(settles)
+			for _, j := range all {
+				j.times = 0
+			}
+			lead, left := r.leader(0), 0
+			for range measured {
+				r.pass(1)
+				if now := r.leader(0); now != lead && now != cluster.None {
+					lead, left = now, left+1
+				}
+			}
+			served := 0
+			for _, j := range all {
+				served += j.times
+			}
+			if can := measured / takes; left > 0 || served < can*95/100 {
+				t.Errorf("seed %d, %d clients: in a minute %d writes were served, of the %d that a node can, and the leader changed %d times", seed, clients, served, can, left)
+			}
+			r.close()
 		}
 	}
 }

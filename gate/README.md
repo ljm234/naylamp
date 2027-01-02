@@ -204,7 +204,8 @@ for the key.
   about a second, to one that it does. When the client heard no node for a while,
   the leader gets that long once more first, because TCP can need it to bring the
   connection back. With a client that has just begun it takes nearly two seconds,
-  because it has to open its connections.
+  because it has to open its connections. And when the last answer of the leader
+  took long, it has more than twice that time besides, because it can be busy.
 - `ssh` says permission denied: the file of the key needs `chmod 600`.
 - The hosts do not answer after a restart: many providers give them another
   public address. The private ones stay.

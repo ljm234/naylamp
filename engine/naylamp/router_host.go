@@ -14,9 +14,9 @@ import (
 // exactly as Host does for a Node.
 //
 // The caller waits for an outcome with Wait, under a deadline of its own, and
-// issues a new operation when it expires. A simulation, which has one goroutine,
-// asks with Result instead. A lost message is sent again only if the caller also
-// drives Tick.
+// issues a new operation when it expires, because Wait ends the one before. A
+// simulation, which has one goroutine, asks with Result instead. A lost message
+// is sent again only if the caller also drives Tick.
 //
 // The failure taxonomy mirrors Host. ErrInvalidArgument propagates clean, a
 // caller mistake that left the router untouched. A frame that cannot be used is
@@ -30,7 +30,14 @@ type RouterHost struct {
 	mu      sync.Mutex
 	err     error // first fatal error; once set the RouterHost is poisoned
 	refused Refused
-	waiting map[uint64]chan struct{} // op id -> closed when that operation ends
+	waiting map[uint64]*waiters // op id -> the callers that wait for that operation
+}
+
+// waiters is how many callers wait for an operation, and what is closed when it
+// ends.
+type waiters struct {
+	count int
+	done  chan struct{}
 }
 
 // errRouterHostClosed poisons a closed RouterHost so a late inbound frame is
@@ -48,7 +55,7 @@ func NewRouterHost(router *Router, bind func(cluster.Handler) cluster.Transport)
 	if bind == nil {
 		return nil, errors.New("naylamp: router host needs a bind function")
 	}
-	rh := &RouterHost{router: router, waiting: make(map[uint64]chan struct{})}
+	rh := &RouterHost{router: router, waiting: make(map[uint64]*waiters)}
 	router.onEnd = rh.wakeLocked
 	// The lock is held across bind so a transport whose reader goroutines start
 	// delivering immediately blocks in deliver until the wiring below
@@ -118,10 +125,10 @@ func (rh *RouterHost) stopLocked(err error) {
 	}
 }
 
-// wakeLocked wakes the one who waits for an operation, if there is one.
+// wakeLocked wakes the ones who wait for an operation, if there are any.
 func (rh *RouterHost) wakeLocked(opID uint64) {
-	if done := rh.waiting[opID]; done != nil {
-		close(done)
+	if w := rh.waiting[opID]; w != nil {
+		close(w.done)
 		delete(rh.waiting, opID)
 	}
 }
@@ -209,23 +216,44 @@ func (rh *RouterHost) Result(opID uint64) (RouteResult, bool) {
 // ends. It returns as soon as that happens, or without a result when ctx ends
 // first or the host is poisoned. When several callers wait for one operation, one
 // of them gets its result.
+//
+// An operation that nobody waits for any more, because every ctx ended, is not
+// sent again. Otherwise a write could go out after a newer one of the same
+// caller, and replace it. What it had sent by then can still arrive.
 func (rh *RouterHost) Wait(ctx context.Context, opID uint64) (RouteResult, bool) {
-	var done chan struct{}
+	var w *waiters
 	rh.mu.Lock()
 	if rh.err == nil && rh.router.running(opID) {
-		if done = rh.waiting[opID]; done == nil {
-			done = make(chan struct{})
-			rh.waiting[opID] = done
+		if w = rh.waiting[opID]; w == nil {
+			w = &waiters{done: make(chan struct{})}
+			rh.waiting[opID] = w
 		}
+		w.count++
 	}
 	rh.mu.Unlock()
-	if done != nil {
+	if w != nil {
 		select {
-		case <-done:
+		case <-w.done:
 		case <-ctx.Done():
+			rh.leave(opID)
 		}
 	}
 	return rh.Result(opID)
+}
+
+// leave is for a caller that waits no more for an operation. The last one drops
+// it, unless it has just ended.
+func (rh *RouterHost) leave(opID uint64) {
+	rh.mu.Lock()
+	defer rh.mu.Unlock()
+	w := rh.waiting[opID]
+	if w == nil {
+		return
+	}
+	if w.count--; w.count == 0 {
+		delete(rh.waiting, opID)
+		rh.router.drop(opID)
+	}
 }
 
 // NumberFrom is Router.NumberFrom.

@@ -809,6 +809,118 @@ func TestRouter_RetransmitOnTimeout(t *testing.T) {
 	}
 }
 
+// TestRouter_WaitsAsLongAsTheLastOneTook has a node that takes long to answer.
+// An attempt is sent again when it has waited for twice as long as the last one
+// of its kind that the node served, or as one that it answered after that, and
+// for RetransmitTicks at least. The answer to an attempt that was sent again,
+// or that nobody waits for, says how long it took and does nothing else.
+func TestRouter_WaitsAsLongAsTheLastOneTook(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		lines []line
+	}{
+		{"longer, and then quick again", []line{
+			{1, "write", "1 write"}, {51, "", "1 write"}, {80, "1 serves 1", ""}, // 79 ticks
+			{51 + 2*79, "", "1 write"}, {300, "1 serves 2", ""}, {400, "1 serves 3", "by 1"}, // and 249, and 191
+			{401, "write", "1 write"}, {401 + 2*191, "", "1 write"}, {784, "1 serves", "by 1"}, // and 1
+			{785, "write", "1 write"}, {785 + 50, "", "1 write"}, {836, "1 serves", "by 1"},
+		}},
+		{"a search waits as long as a write did, until it is known how long a search takes", []line{
+			{1, "write", "1 write"}, {41, "1 serves", "by 1"}, {42, "search", "1 search"}, {42 + 2*40, "", "1 search"}, {150, "1 serves 2", ""},
+			{122 + 2*108, "", "1 search"}, {339, "1 serves", "by 1"}, {340, "search", "1 search"}, {340 + 50, "", "1 search"}, {391, "1 serves", "by 1"},
+		}},
+		{"and a write as long as a search did", []line{
+			{1, "search", "1 search"}, {41, "1 serves", "by 1"}, {42, "write", "1 write"}, {42 + 2*40, "", "1 write"}, {123, "1 serves", "by 1"},
+			{124, "write", "1 write"}, {124 + 50, "", "1 write"}, {175, "1 serves", "by 1"},
+		}},
+		{"a search that took long counts for a write that comes after it, and not once a write was quick", []line{
+			{1, "write", "1 write"}, {2, "1 serves", "by 1"}, {3, "search", "1 search"}, {43, "1 serves", "by 1"},
+			{44, "write", "1 write"}, {44 + 2*40, "", "1 write"}, {125, "1 serves", "by 1"}, {126, "write", "1 write"}, {126 + 50, "", "1 write"}, {177, "1 serves", "by 1"},
+		}},
+		{"and a write that took long for a search, which goes on waiting as long as the last one of its kind", []line{
+			{1, "search", "1 search"}, {2, "1 serves", "by 1"}, {3, "write", "1 write"}, {43, "1 serves", "by 1"},
+			{44, "search", "1 search"}, {74, "1 serves", "by 1"}, {75, "write", "1 write"}, {76, "1 serves", "by 1"},
+			{77, "search", "1 search"}, {77 + 2*30, "", "1 search"}, {138, "1 serves", "by 1"},
+		}},
+		{"and as long as one that it sent on after that", []line{
+			{1, "write", "1 write"}, {2, "1 serves", "by 1"}, {3, "write", "1 write"}, {53, "", "1 write"}, {73, "1 sends 2 to 0", ""}, // 70 ticks
+			{53 + 2*70, "", "1 write"}, {194, "1 serves", "by 1"}, {195, "write", "1 write"}, {195 + 50, "", "1 write"}, {246, "1 serves", "by 1"},
+		}},
+		{"but one that it sends on at once does not hide a write that took long", []line{
+			{1, "write", "1 write"}, {41, "1 serves", "by 1"}, {42, "write", "1 write"}, {43, "1 sends to 0", ""}, {44, "", "1 write"},
+			{44 + 2*40, "", "1 write"}, {125, "1 serves", "by 1"},
+		}},
+		{"nor a search", []line{
+			{1, "search", "1 search"}, {41, "1 serves", "by 1"}, {42, "search", "1 search"}, {43, "1 sends to 0", ""}, {44, "", "1 search"},
+			{44 + 2*40, "", "1 search"}, {125, "1 serves", "by 1"},
+		}},
+		{"the answer to an operation that was given up says it too", []line{
+			{1, "write", "1 write"}, {51, "", "1 write"}, {101, "", "1 write"}, {151, "", "given up"}, {161, "1 serves 3", ""}, // 60 ticks
+			{162, "write", "1 write"}, {162 + 2*60, "", "1 write"}, {283, "1 serves", "by 1"},
+		}},
+		{"one that took more than a minute says nothing", []line{
+			{1, "write", "1 write"}, {51, "", "1 write"}, {101, "", "1 write"}, {151, "", "given up"},
+			{6002, "1 serves 1", ""}, {6003, "write", "1 write"}, {6003 + 50, "", "1 write"},
+			{6060, "1 serves 3", ""}, {6060 + 6001, "", "1 write"}, {12_062, "1 serves", "by 1"},
+		}},
+		{"nor one that it did not serve, when a minute went by since", []line{
+			{1, "write", "1 write"}, {51, "", "1 write"}, {71, "1 sends 1 to 0", ""}, {51 + 2*70, "", "1 write"}, {191 + 2*70, "", "given up"},
+			{71 + 6001, "write", "1 write"}, {6072 + 50, "", "1 write"}, {6123, "1 serves", "by 1"},
+		}},
+		{"and how long one took says nothing after another one", []line{
+			{1, "write", "1 write"}, {41, "1 serves", "by 1"}, {5961, "write", "1 write"}, {5961 + 2*40, "", "1 write"},
+			{6041 + 50, "", "1 write"}, {6092, "1 serves", "by 1"},
+		}},
+	} {
+		s := newScript(t, tc.name, groupsOf([]cluster.NodeID{1}), RouterOptions{})
+		s.play(tc.lines...)
+	}
+}
+
+// TestSends_When asks when a request went out, with several in a tick and ticks
+// with none. Nothing is known of an id that did not go out yet, nor of the ones
+// of more than a minute ago.
+func TestSends_When(t *testing.T) {
+	var s sends
+	first := map[cluster.Tick]uint64{}
+	id := uint64(700)
+	for now := cluster.Tick(1); now <= 20_000; now += 1 + now%3 {
+		first[now] = id
+		for range 1 + now%4 {
+			s.add(id, now)
+			id++
+		}
+		if len(s.ids) != len(s.ticks) || cluster.Tick(len(s.ids)) > forgetTicks+1 {
+			t.Fatalf("at tick %d it keeps %d ids and %d ticks", now, len(s.ids), len(s.ticks))
+		}
+		for _, ago := range []cluster.Tick{0, 1, 3, 100, forgetTicks, forgetTicks + 3} {
+			if at, went := now-ago, first[now-ago]; went != 0 {
+				want := at
+				if ago > forgetTicks {
+					want = 0
+				}
+				for n := range uint64(1 + at%4) {
+					if got := s.when(went + n); got != want {
+						t.Fatalf("at tick %d, id %d went out at %d, and it says %d, want %d", now, went+n, at, got, want)
+					}
+				}
+			}
+		}
+		if got := s.when(id); got != 0 {
+			t.Fatalf("at tick %d, id %d did not go out yet, and it says %d", now, id, got)
+		}
+	}
+}
+
+// TestRouter_ForgetsWhatTook numbers the requests of a router anew. An answer
+// to one of before says nothing any more.
+func TestRouter_ForgetsWhatTook(t *testing.T) {
+	s := newScript(t, "numbered anew", groupsOf([]cluster.NodeID{1}), RouterOptions{FirstRequest: 5000})
+	s.play(line{1, "write", "1 write"}, line{51, "", "1 write"}, line{52, "1 serves", "by 1"})
+	s.router.NumberFrom(10)
+	s.play(line{200, "1 serves 1", ""}, line{201, "write", "1 write"}, line{251, "", "1 write"})
+}
+
 func TestRouter_TimeoutRespectsExhaustion(t *testing.T) {
 	cfg := cluster.Config{Nodes: []cluster.NodeAddr{{ID: 1}, {ID: 2}, {ID: 3}}}
 	sm := cluster.ShardMap{Groups: []cluster.Config{cfg}}

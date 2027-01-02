@@ -51,6 +51,11 @@ type Router struct {
 	// leader is sent on.
 	leaders []int
 
+	// sent is when each request of the last minute went out, and took is how long
+	// the last ones that each node answered had waited, by their kind.
+	sent sends
+	took map[cluster.NodeID]*[kinds]wait
+
 	// health is the client's half of the service-health signal, or nil when it is
 	// off.
 	health *health
@@ -60,17 +65,17 @@ type Router struct {
 }
 
 // course is how a routeOp or a searchLeg goes about its shard: which target
-// within the group it aims at, how many attempts it has made and how many
-// remain, and the last retryable status that it saw, so an exhausted operation
-// can report why it gave up. reqID is the request id of its last attempt.
-// holdUntil parks it until a tick, when its next attempt goes out: an election
-// is waited for, without a tight re-emit loop spending the whole retry budget
-// at once.
+// within the group it aims at, how many attempts remain, how many in a row
+// nobody has answered, and the last retryable status that it saw, so an
+// exhausted operation can report why it gave up. reqID is the request id of its
+// last attempt. holdUntil parks it until a tick, when its next attempt goes
+// out: an election is waited for, without a tight re-emit loop spending the
+// whole retry budget at once.
 type course struct {
 	shard         int
 	targetIdx     int
-	attempts      cluster.Tick // as many ticks as attempts, which is what waited needs
 	attemptsLeft  int
+	silent        int
 	lastRetryable ClientStatus
 	reqID         uint64
 	holdUntil     cluster.Tick
@@ -108,17 +113,69 @@ func (p *pace) next(from, to int, hinted bool, longest cluster.Tick) cluster.Tic
 // pendingRef correlates a response to the attempt that provoked it, by attempt
 // and by leg: a search has independent legs, and a response must find its own.
 // Leg -1 marks a write. emittedAt records the tick the attempt went out on, so
-// that Tick can send again a frame that was lost, and nth says which attempt of
-// its operation it is, from one. target is the node the attempt was aimed at,
+// that Tick can send again a frame that was lost, and silent is how many before
+// it, in a row, nobody answered. target is the node the attempt was aimed at,
 // so a reply with this reqID from any other node is dropped as stale and never
 // resolves the operation.
 type pendingRef struct {
 	opID      uint64
 	leg       int
 	emittedAt cluster.Tick
-	nth       cluster.Tick
+	silent    int
 	target    cluster.NodeID
 }
+
+// sends is when each request went out. The ids only go up, so the first one of
+// each tick is enough. With that, the answer to an attempt that nobody waits
+// for any more still says how long it took, and no attempt has to be kept for
+// that.
+type sends struct {
+	ids   []uint64
+	ticks []cluster.Tick
+	last  uint64
+}
+
+// forgetTicks is for how long it is known when a request went out, and for how
+// long what an answer had waited says something of the next ones.
+const forgetTicks cluster.Tick = 6000
+
+// add takes note that a request goes out.
+func (s *sends) add(id uint64, now cluster.Tick) {
+	s.last = id
+	if n := len(s.ticks); n > 0 && s.ticks[n-1] == now {
+		return
+	}
+	s.ids, s.ticks = append(s.ids, id), append(s.ticks, now)
+	for now-s.ticks[0] > forgetTicks {
+		s.ids, s.ticks = s.ids[1:], s.ticks[1:]
+	}
+}
+
+// when returns the tick in which a request went out, or zero when it is not
+// known.
+func (s *sends) when(id uint64) cluster.Tick {
+	i, found := slices.BinarySearch(s.ids, id)
+	if !found {
+		i--
+	}
+	if i < 0 || id > s.last {
+		return 0
+	}
+	return s.ticks[i]
+}
+
+// The kinds of an answer: to a search that was served, to a write that was, and
+// to any of the two that was not.
+const (
+	searched = iota
+	written
+	refused
+	kinds
+)
+
+// wait is how long an attempt had waited when its answer came, and when that
+// was. It is zero when there was none.
+type wait struct{ long, until cluster.Tick }
 
 // routeOp is one write operation in flight: which command, and its course.
 type routeOp struct {
@@ -182,8 +239,10 @@ type RouterOptions struct {
 	// the nodes have to be upgraded before it.
 	ServiceHealth bool
 	// RetransmitTicks is how long an attempt may go unanswered before a Tick sends
-	// it again. With ServiceHealth it is twice or four times that while its target
-	// answers something else. Zero uses retransmitTimeout.
+	// it again, or twice as long as the last one of its kind that its target
+	// served had to wait, or one that it answered after that, if that is more.
+	// With ServiceHealth it is also twice as long for each attempt as for the one
+	// before it. Zero uses retransmitTimeout.
 	RetransmitTicks cluster.Tick
 	// ProbeTicks is the longest wait between two attempts while a group has no
 	// leader, and the one between two rounds of the questions of ServiceHealth.
@@ -228,8 +287,14 @@ func NewRouterWithOptions(id cluster.NodeID, m cluster.ShardMap, opts RouterOpti
 		searchOps:       make(map[uint64]*searchOp),
 		results:         make(map[uint64]RouteResult),
 		leaders:         make([]int, m.K()),
+		took:            make(map[cluster.NodeID]*[kinds]wait),
 		retransmitTicks: retransmitTimeout,
 		probeTicks:      defaultProbeTicks,
+	}
+	for _, g := range m.Groups {
+		for _, node := range g.Nodes {
+			r.took[node.ID] = new([kinds]wait)
+		}
 	}
 	if opts.ServiceHealth {
 		r.health = newHealth(m)
@@ -252,8 +317,9 @@ func NewRouterWithOptions(id cluster.NodeID, m cluster.ShardMap, opts RouterOpti
 func (r *Router) NumberFrom(first uint64) {
 	if first > 0 {
 		r.reqSeq = first - 1
+		r.sent = sends{} // it has request ids of the ones before
 		if r.health != nil {
-			r.health = newHealth(r.shards) // it has request ids of the ones before
+			r.health = newHealth(r.shards) // and so has this
 		}
 	}
 }
@@ -358,14 +424,35 @@ func (r *Router) end(opID uint64, res RouteResult) {
 	}
 }
 
+// drop ends an operation that nobody waits for any more. It is not sent again,
+// and it leaves no result. The groups that had not answered it are asked who
+// leads for some time more.
+func (r *Router) drop(opID uint64) {
+	if o := r.ops[opID]; o != nil {
+		delete(r.pending, o.reqID)
+		delete(r.ops, opID)
+		r.askOn(o.shard)
+	}
+	if o := r.searchOps[opID]; o != nil {
+		delete(r.searchOps, opID)
+		for _, leg := range o.legs {
+			if !leg.done {
+				delete(r.pending, leg.reqID)
+				r.askOn(leg.shard)
+			}
+		}
+	}
+}
+
 // attempt registers the next attempt of a course and returns its request id.
 func (r *Router) attempt(c *course, ref pendingRef) uint64 {
 	r.reqSeq++
 	c.reqID = r.reqSeq
-	c.attempts++
 	c.attemptsLeft--
-	ref.emittedAt, ref.nth = r.now, c.attempts
+	ref.emittedAt, ref.silent = r.now, c.silent
+	c.silent++ // until somebody answers it
 	r.pending[c.reqID] = ref
+	r.sent.add(c.reqID, r.now)
 	if r.health != nil {
 		_, m := r.health.of(ref.target)
 		m.goes(r.now, r.probeTicks)
@@ -424,13 +511,50 @@ func (r *Router) emitLegAttempt(opID uint64, o *searchOp, leg int) ([][]byte, er
 // short enough to recover a dropped frame within a couple of election cycles.
 const retransmitTimeout cluster.Tick = 50
 
-// Tick advances the logical clock of the Router to now and sends again every
-// live attempt that has gone unanswered for RetransmitTicks, or for as long as
-// waited says. now only advances. A retransmission takes the same path as a
-// retryable response, emitAttempt for a write and emitLegAttempt for a search
-// leg, so it spends one attempt of the budget and retires the operation as
-// exhausted on the last one. The request id of the superseded attempt is
-// consumed, so at most one reply ever resolves the operation.
+// waited reports whether an attempt has waited for its answer for long enough
+// to be sent again. A node takes the requests in the order in which they
+// arrive, so with a lot of them each one waits for its turn. Sent again, it is
+// one more, and the next ones wait for longer. So an attempt waits for twice as
+// long as the last one of its kind that its target served had to. Another one
+// that it answered after that counts too, when it took longer: the next ones
+// wait behind the same others.
+func (r *Router) waited(ref pendingRef) bool {
+	took, own, enough := r.took[ref.target], searched, r.patience(ref)
+	if ref.leg < 0 {
+		own = written
+	}
+	for _, last := range took {
+		if r.now-last.until <= forgetTicks && last.until >= took[own].until {
+			enough = max(enough, 2*last.long)
+		}
+	}
+	return r.now-ref.emittedAt >= enough
+}
+
+// learns takes note of how long an attempt had waited for an answer. One that
+// was sent again since, or whose operation ended, says it too.
+func (r *Router) learns(from cluster.NodeID, resp ClientResponse) {
+	took, at := r.took[from], r.sent.when(resp.ReqID)
+	if took == nil || at == 0 || r.now-at > forgetTicks {
+		return
+	}
+	kind := refused
+	if resp.Status == StatusOK {
+		kind = searched
+		if resp.Index > 0 {
+			kind = written
+		}
+	}
+	took[kind] = wait{long: r.now - at, until: r.now}
+}
+
+// Tick advances the logical clock of the Router to now, and sends again every
+// live attempt that has waited for its answer for long enough (see waited). now
+// only advances. A retransmission takes the same path as a retryable response,
+// emitAttempt for a write and emitLegAttempt for a search leg, so it spends one
+// attempt of the budget and retires the operation as exhausted on the last one.
+// The request id of the attempt that it takes the place of is consumed, so at
+// most one reply ever resolves the operation.
 //
 // The clock is the argument, never time.Now, so a seeded simulation replays
 // the same retransmissions. The attempts that are due are collected from
@@ -445,7 +569,7 @@ func (r *Router) Tick(now cluster.Tick) ([][]byte, error) {
 	// sorted slice.
 	var due []uint64
 	for reqID, ref := range r.pending {
-		if r.waited(reqID, ref) {
+		if r.waited(ref) {
 			due = append(due, reqID)
 		}
 	}
@@ -598,21 +722,25 @@ func (r *Router) HandleEnvelope(env cluster.Envelope) ([][]byte, error) {
 	// an earlier router can come from the right node, so only the reqID tells
 	// it apart: see RouterOptions.FirstRequest.
 	//
-	// With no live request under that id, it is a late or duplicate reply for an
-	// attempt already superseded, or for a leg of a search that another leg
-	// retired. Dropping it is the only deterministic choice. The OK of a
-	// superseded attempt is dropped too: the one that took its place can still be
+	// With no live request under that id, it is a late or duplicate reply to an
+	// attempt that was sent again, or to a leg of a search that ended with another
+	// one. It says how long it took, and does nothing else. An OK does not end the
+	// operation either: the attempt that took the place of that one can still be
 	// on its way, and it would be applied after the caller had its result, over a
 	// newer write.
 	ref, live := r.pending[resp.ReqID]
-	if !live || env.From != ref.target {
+	if live && env.From != ref.target {
 		return nil, nil
 	}
 	// A write is acknowledged with the log index it committed under, and a
 	// search is answered with neighbors and a zero index. An OK that breaks this
 	// answers something else.
-	if write := ref.leg < 0; resp.Status == StatusOK && write != (resp.Index > 0) {
+	if write := ref.leg < 0; live && resp.Status == StatusOK && write != (resp.Index > 0) {
 		return nil, refuse("an OK with index %d, and the request is a write: %t", resp.Index, write)
+	}
+	r.learns(env.From, resp)
+	if !live {
+		return nil, nil
 	}
 	delete(r.pending, resp.ReqID)
 	if ref.leg < 0 {
@@ -662,6 +790,7 @@ func (r *Router) handleWriteResponse(opID uint64, resp ClientResponse) ([][]byte
 // soon to ask its target, after the one at index from sent it on. Tick sends
 // the attempt when the wait is over.
 func (r *Router) hold(c *course, from int, hinted bool) bool {
+	c.silent = 0 // that one answered
 	if r.now == 0 || c.attemptsLeft == 0 {
 		return false
 	}

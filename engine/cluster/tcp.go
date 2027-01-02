@@ -123,10 +123,10 @@ type outFrame struct {
 //
 // Whoever waits for an answer sends the same again before long: raft offers a
 // batch again when it gets none, and the router sends an operation again after
-// half a second, where a tick is ten milliseconds. So what waits for long has
-// its copies behind it. With many of them, a slow link is busy with one batch
-// over and over, and a group commits the same writes several times when a
-// client is back. That is why the limits are not higher.
+// half a second or more, where a tick is ten milliseconds. So what waits for
+// long has its copies behind it. With many of them, a slow link is busy with
+// one batch over and over, and a group commits the same writes several times
+// when a client is back. That is why the limits are not higher.
 const (
 	outboxFrames = 4096
 	outboxBytes  = 4 << 20
