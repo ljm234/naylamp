@@ -20,28 +20,27 @@
 //
 // Covered: the loss of bytes written and not fsynced, with Sync as the barrier.
 // Everything before a Sync that returned survives; anything after it may not.
-// Files are independent of each other.
+// Files are independent of each other. What a crash leaves of a file is what
+// was written up to some point. On a Disk that is asked to with LeaveHoles,
+// parts before that point can be missing too, because a real device writes in
+// an order of its own.
 //
 // Not covered, and each of these is a separate axis:
 //
-//  1. Reordering. This is the prefix crash model, the standard one in the
-//     literature: a crash state is a prefix of what was written. A real device
-//     or writeback can persist a later page and lose an earlier one, leaving a
-//     hole, and this package never produces that state. Along the ordering axis
-//     the model is strictly poorer than reality, so a green here is a green
-//     about prefixes, not about every crash the hardware can produce.
-//  2. The drive's volatile cache. The model assumes that Sync is a real barrier.
+//  1. The drive's volatile cache. The model assumes that Sync is a real barrier.
 //     The one of os.File asks the drive to flush its cache: with fsync(2) on
 //     Linux, and on macOS, where fsync(2) does not ask for that, with
 //     F_FULLFSYNC. On a volume that has no F_FULLFSYNC, such as a network share,
 //     it is fsync(2) there too. Whether the drive obeys cannot be seen from here.
-//  3. Names. The model takes the creation, the rename and the removal of a file
+//  2. Names. The model takes the creation, the rename and the removal of a file
 //     as durable the instant they happen, which is optimistic. On a Disk that is
 //     asked to with LoseNames, a crash undoes the ones that no sync of the folder
-//     came after.
-//  4. Torn sectors, bit rot and partial page writes, which are already the job
+//     came after. A file that is cut short is taken as cut at once too, and the
+//     Disk cannot undo that. Both engines sync the log after they cut a torn
+//     tail, and before they write in it.
+//  3. Damage to bytes that were synced, such as bit rot, which is already the job
 //     of the byte-sabotage tests in engine/persist.
-//  5. A sync that fails. Linux can drop the bytes that it could not write, show
+//  4. A sync that fails. Linux can drop the bytes that it could not write, show
 //     them to the next process from its memory, and let the sync of that one
 //     succeed. A node stops at the first sync that fails, and the next start
 //     cannot know that it did.

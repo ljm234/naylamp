@@ -57,6 +57,7 @@ type cutCounts struct {
 	acked, terms, installs                 int
 	kills, cuts, blackouts, endedInTheOpen int
 	losses                                 int // the times that a machine lost something with its power
+	holes                                  int // the ones that left a hole in a file
 }
 
 // cutFlight is a frame on its way, and the round when it arrives.
@@ -96,6 +97,7 @@ func (g *cutGroup) fatalf(format string, args ...any) {
 func (g *cutGroup) powerBack(m *cutMachine) {
 	m.disk = faultio.NewDisk()
 	m.disk.LoseNames()
+	m.disk.LeaveHoles(g.rng)
 	m.disk.SkipRealSync()
 }
 
@@ -105,6 +107,9 @@ func (g *cutGroup) losePower(m *cutMachine) {
 	}
 	if m.disk.BytesCut() > 0 {
 		g.counts.losses++
+	}
+	if m.disk.Holes() > 0 {
+		g.counts.holes++
 	}
 	m.node, m.left, m.ended = nil, 0, false
 	g.powerBack(m)
@@ -396,9 +401,10 @@ func TestPowerDST_Seeded(t *testing.T) {
 		sum.blackouts += c.blackouts
 		sum.endedInTheOpen += c.endedInTheOpen
 		sum.losses += c.losses
+		sum.holes += c.holes
 	}
-	t.Logf("power DST: seeds=%d acked=%d terms=%d installs=%d kills=%d cuts=%d blackouts=%d endedInTheOpen=%d losses=%d",
-		seeds, sum.acked, sum.terms, sum.installs, sum.kills, sum.cuts, sum.blackouts, sum.endedInTheOpen, sum.losses)
+	t.Logf("power DST: seeds=%d acked=%d terms=%d installs=%d kills=%d cuts=%d blackouts=%d endedInTheOpen=%d losses=%d holes=%d",
+		seeds, sum.acked, sum.terms, sum.installs, sum.kills, sum.cuts, sum.blackouts, sum.endedInTheOpen, sum.losses, sum.holes)
 	for _, f := range []struct {
 		what       string
 		got, floor int // in all the seeds, and what every ten of them have to give
@@ -411,6 +417,7 @@ func TestPowerDST_Seeded(t *testing.T) {
 		{"times that the three lost it at once", sum.blackouts, 20},
 		{"processes that ended while they started", sum.endedInTheOpen, 17},
 		{"times that a machine lost something with it", sum.losses, 28},
+		{"times that it left a hole in a file", sum.holes, 4},
 	} {
 		if floor := seeds / 10 * f.floor; f.got < floor {
 			t.Errorf("%s: %d in %d seeds, and the floor is %d", f.what, f.got, seeds, floor)

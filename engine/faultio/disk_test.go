@@ -5,6 +5,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 )
@@ -136,6 +137,59 @@ func TestDisk_LoseSuffixNeverEatsSyncedBytes(t *testing.T) {
 	// durable, which is the other policy wearing this one's name.
 	if !sawPartial {
 		t.Fatal("every seed survived whole or died whole: LoseSuffixAt is not drawing from the unsynced region")
+	}
+}
+
+// TestDisk_LeaveHoles crashes a file that has some bytes synced and more that
+// are not, with one seed after another. What was synced is always there. Of the
+// rest, each byte is there or reads as zero, with some before others that are
+// there, and the Disk says how many are missing and whether there is a hole.
+// The same seed leaves the same file.
+func TestDisk_LeaveHoles(t *testing.T) {
+	const synced, written = "synced ", 700
+	crash := func(seed uint64, cut CutPolicy) (string, *Disk) {
+		path := filepath.Join(t.TempDir(), "log")
+		d := NewDisk()
+		d.LeaveHoles(rand.New(rand.NewPCG(seed, 0))) //nolint:gosec // a seeded generator, for a crash that can be made again
+		f := mustOpen(t, d, path)
+		mustWrite(t, f, synced)
+		if err := f.Sync(); err != nil {
+			t.Fatalf("sync: %v", err)
+		}
+		mustWrite(t, f, strings.Repeat("x", written))
+		if err := d.Crash(cut); err != nil {
+			t.Fatalf("seed %d: crash: %v", seed, err)
+		}
+		return readFile(t, path), d
+	}
+	keepAll := func(_ string, _, size int64) int64 { return size }
+	whole, holes, shortest := 0, 0, written
+	for seed := uint64(1); seed <= 60; seed++ {
+		left, d := crash(seed, keepAll)
+		if again, _ := crash(seed, keepAll); again != left {
+			t.Fatalf("seed %d leaves two different files", seed)
+		}
+		rest, ok := strings.CutPrefix(left, synced)
+		missing := strings.Count(rest, "\x00")
+		hole := missing > 0 && strings.Contains(rest[strings.IndexByte(rest, 0):], "x")
+		if !ok || len(rest) != written || missing+strings.Count(rest, "x") != written || d.BytesCut() != int64(missing) || (d.Holes() == 1) != hole {
+			t.Fatalf("seed %d: the crash leaves %q and says that it took %d bytes, with %d holes", seed, left, d.BytesCut(), d.Holes())
+		}
+		if missing == 0 {
+			whole++
+		}
+		if hole {
+			holes++
+		}
+		for _, there := range strings.FieldsFunc(rest, func(r rune) bool { return r == 'x' }) {
+			shortest = min(shortest, len(there))
+		}
+		if left, d := crash(seed, LoseAllUnsynced()); left != synced || d.BytesCut() != written || d.Holes() != 0 {
+			t.Fatalf("seed %d: with nothing left of the rest, the file is %q and the crash took %d bytes, with %d holes", seed, left, d.BytesCut(), d.Holes())
+		}
+	}
+	if whole < 5 || holes < 20 || shortest != 1 {
+		t.Errorf("of 60 crashes %d left everything and %d left a hole, the shortest of %d bytes; want 5, 20 and one of 1", whole, holes, shortest)
 	}
 }
 

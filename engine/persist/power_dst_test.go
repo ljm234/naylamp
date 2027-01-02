@@ -22,6 +22,7 @@ type cutCounts struct {
 	acked, checkpoints          int
 	kills, cuts, endedInTheOpen int
 	losses                      int // the cuts that took something
+	holes                       int // the ones that left a hole in a file
 }
 
 func runCutSeed(t *testing.T, seed uint64) cutCounts {
@@ -36,6 +37,7 @@ func runCutSeed(t *testing.T, seed uint64) cutCounts {
 	powerOn := func() {
 		disk = faultio.NewDisk()
 		disk.LoseNames()
+		disk.LeaveHoles(rng)
 		disk.SkipRealSync()
 	}
 	powerOn()
@@ -103,6 +105,9 @@ func runCutSeed(t *testing.T, seed uint64) cutCounts {
 		if disk.BytesCut() > 0 {
 			counts.losses++
 		}
+		if disk.Holes() > 0 {
+			counts.holes++
+		}
 		powerOn()
 	}
 	counts.acked = int(acked)
@@ -125,9 +130,10 @@ func TestPowerDST_Seeded(t *testing.T) {
 		sum.cuts += c.cuts
 		sum.endedInTheOpen += c.endedInTheOpen
 		sum.losses += c.losses
+		sum.holes += c.holes
 	}
-	t.Logf("power DST: seeds=%d acked=%d checkpoints=%d kills=%d cuts=%d endedInTheOpen=%d losses=%d",
-		seeds, sum.acked, sum.checkpoints, sum.kills, sum.cuts, sum.endedInTheOpen, sum.losses)
+	t.Logf("power DST: seeds=%d acked=%d checkpoints=%d kills=%d cuts=%d endedInTheOpen=%d losses=%d holes=%d",
+		seeds, sum.acked, sum.checkpoints, sum.kills, sum.cuts, sum.endedInTheOpen, sum.losses, sum.holes)
 	for _, f := range []struct {
 		what       string
 		got, floor int // in all the seeds, and what each of them has to give
@@ -138,6 +144,7 @@ func TestPowerDST_Seeded(t *testing.T) {
 		{"cuts of the power", sum.cuts, 15},
 		{"processes that ended while they opened the database", sum.endedInTheOpen, 8},
 		{"cuts that took something", sum.losses, 9},
+		{"cuts that left a hole in a file", sum.holes, 2},
 	} {
 		if f.got < f.floor*seeds {
 			t.Errorf("%s: %d in %d seeds, and the floor is %d", f.what, f.got, seeds, f.floor*seeds)

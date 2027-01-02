@@ -59,6 +59,11 @@ type Disk struct {
 	bytesCut int64
 	cutPaths []string
 
+	// holes makes a crash also lose parts from the middle of what was not synced.
+	// See LeaveHoles. holed counts the files where it left one.
+	holes *rand.Rand
+	holed int
+
 	// loseNames makes a crash also undo the names that nobody made durable. See
 	// LoseNames. seen has the folders whose files are tracked already.
 	loseNames bool
@@ -116,6 +121,17 @@ func (d *Disk) LoseNames(folders ...string) {
 	}
 }
 
+// LeaveHoles makes the crash of this Disk also lose parts from the middle of
+// what was not synced, and not only the end of it. A drive writes its sectors
+// in an order of its own, so a later part of a file can be there without an
+// earlier one, which then reads as zeros. For each file, rng draws how long the
+// parts are, from one byte to 512, and which of them are missing.
+//
+// The sectors of a drive have 512 bytes or more, and a record can begin at any
+// byte of one. Shorter parts stand for that: a few seeds are enough to cut a
+// record at each of its bytes.
+func (d *Disk) LeaveHoles(rng *rand.Rand) { d.holes = rng }
+
 // Opener returns the Opener to hand to the code under test. A folder opened with
 // it to be synced goes through the Disk too.
 func (d *Disk) Opener() Opener {
@@ -145,6 +161,13 @@ func (d *Disk) BytesCut() int64 {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.bytesCut
+}
+
+// Holes reports in how many files the crash took a part and left a later one.
+func (d *Disk) Holes() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.holed
 }
 
 // CutPaths reports which files lost bytes to the crash, in the sorted order
@@ -373,7 +396,8 @@ func (d *Disk) syncNames(folder string) {
 // generator has to produce the same cut on every run.
 //
 // A file that was renamed is found under its new name and cut there. On a Disk
-// that loses names, the policy says first which of the two it has.
+// that loses names, the policy says first which of the two it has. On one that
+// leaves holes, what the policy leaves of a file can have them.
 //
 // The policy is called with the Disk's lock held, so a policy that calls back
 // into the Disk deadlocks. See CutPolicy.
@@ -465,11 +489,15 @@ func (d *Disk) crashLocked(cut CutPolicy) error {
 		} else if at < size {
 			err = os.Truncate(name, at)
 		}
+		missing := int64(0)
+		if err == nil && d.holes != nil {
+			missing, err = d.punch(name, min(tf.durable, size), at)
+		}
 		if err != nil {
 			return fmt.Errorf("faultio: leave %s at crash: %w", name, err)
 		}
-		if at < size {
-			note(name, size-at)
+		if lost := size - at + missing; lost > 0 {
+			note(name, lost)
 		}
 	}
 	for _, nf := range d.folders {
@@ -485,6 +513,33 @@ func (d *Disk) crashLocked(cut CutPolicy) error {
 		}
 	}
 	return nil
+}
+
+// punch puts zeros in some parts of a file between two offsets, and returns how
+// many bytes it took. One file of three keeps all of them.
+func (d *Disk) punch(name string, from, to int64) (int64, error) {
+	if from >= to || d.holes.IntN(3) == 0 {
+		return 0, nil
+	}
+	f, err := os.OpenFile(name, os.O_WRONLY, 0) //nolint:gosec // a file that the Disk opened before
+	if err != nil {
+		return 0, err
+	}
+	part, took, hole := int64(1)<<d.holes.IntN(10), int64(0), false
+	for at := from; at < to && err == nil; {
+		end := min(at-at%part+part, to)
+		if d.holes.IntN(2) == 0 {
+			_, err = f.WriteAt(make([]byte, end-at), at)
+			took += end - at
+		} else if took > 0 {
+			hole = true
+		}
+		at = end
+	}
+	if hole {
+		d.holed++
+	}
+	return took, errors.Join(err, f.Close())
 }
 
 // CutPolicy decides how much of one file's unsynced region survives the crash.
