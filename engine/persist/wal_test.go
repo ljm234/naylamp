@@ -157,6 +157,46 @@ func TestWAL_DetectsTornTail(t *testing.T) {
 	}
 }
 
+// TestWAL_SyncsTheCutOfATornTail opens a log that ends in a torn record, and
+// looks at how long the log is when it is synced. The last time has to be after
+// the cut and before anything is appended.
+func TestWAL_SyncsTheCutOfATornTail(t *testing.T) {
+	dir := t.TempDir()
+	wal, err := OpenWAL(dir, FsyncAlways)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	if _, err := wal.Append(OpUpsert, makeVec(1, 4)); err != nil {
+		t.Fatalf("append: %v", err)
+	}
+	if err := wal.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	path := segmentPath(dir, 1)
+	whole := fileSize(t, path)
+	if err := appendBytes(path, []byte("a torn record")); err != nil {
+		t.Fatalf("append the torn record: %v", err)
+	}
+	synced := int64(-1)
+	watched := faultio.KilledAtSync(faultio.OSOpener, func() bool {
+		synced = fileSize(t, path)
+		return false
+	})
+	wal, err = openWALWith(dir, FsyncAlways, defaultSegmentBytes, func(name string, flag int, perm os.FileMode) (faultio.File, error) {
+		if name == path {
+			return watched(name, flag, perm)
+		}
+		return faultio.OSOpener(name, flag, perm)
+	})
+	if err != nil {
+		t.Fatalf("open the log with a torn record: %v", err)
+	}
+	defer func() { _ = wal.Close() }()
+	if synced != whole {
+		t.Fatalf("at the last sync the log had %d bytes, want %d", synced, whole)
+	}
+}
+
 // TestWAL_MonotonicLSN checks that LSNs are assigned strictly increasing with
 // no gaps, both within a session and across a reopen.
 func TestWAL_MonotonicLSN(t *testing.T) {

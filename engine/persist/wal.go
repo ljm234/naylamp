@@ -152,6 +152,11 @@ func openWALWith(dir string, policy FsyncPolicy, segmentBytes int64, open faulti
 		if err := os.Truncate(path, activeValidEnd); err != nil {
 			return nil, fmt.Errorf("persist: truncate torn tail: %w", err)
 		}
+		// Before anything is appended. Until the first new record is synced, a loss
+		// of power could otherwise bring the old end back behind it.
+		if err := syncLeft(dir, policy, open); err != nil {
+			return nil, err
+		}
 	}
 
 	// A checkpoint deletes every segment but the active one, and that one can be
