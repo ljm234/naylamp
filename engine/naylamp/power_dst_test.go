@@ -50,7 +50,9 @@ func (m *cutMachine) atSync() bool {
 }
 
 // plan says that the process ends at one of its next syncs.
-func (m *cutMachine) plan(rng *rand.Rand) { m.left, m.power = 1+rng.IntN(6), rng.IntN(2) == 0 }
+func (g *cutGroup) plan(m *cutMachine) {
+	m.left, m.power = 1+g.rng.IntN(6), g.rng.IntN(2) == 0 && !g.real
+}
 
 // cutCounts is what happened in one seed, or in all of them.
 type cutCounts struct {
@@ -74,6 +76,9 @@ type cutGroup struct {
 	cfg      cluster.Config
 	opts     NodeOptions
 	machines []*cutMachine
+	real     bool            // the folders are on drives, whose power goes when this is over
+	deaf     bool            // and nothing is synced there
+	said     func(id uint64) // told of every acknowledgement, if it is there
 
 	round int
 	wire  []cutFlight
@@ -93,12 +98,17 @@ func (g *cutGroup) fatalf(format string, args ...any) {
 	g.t.Fatalf("seed %d, round %d: "+format, append([]any{g.seed, g.round}, args...)...)
 }
 
-// powerBack gives a machine that has no power a memory with nothing in it.
+// powerBack gives a machine that has no power a memory with nothing in it. Over
+// a drive the memory is the one of the kernel, and a sync is one of its own.
 func (g *cutGroup) powerBack(m *cutMachine) {
 	m.disk = faultio.NewDisk()
-	m.disk.LoseNames()
-	m.disk.LeaveHoles(g.rng)
-	m.disk.SkipRealSync()
+	if !g.real || g.deaf {
+		m.disk.SkipRealSync()
+	}
+	if !g.real {
+		m.disk.LoseNames()
+		m.disk.LeaveHoles(g.rng)
+	}
 }
 
 func (g *cutGroup) losePower(m *cutMachine) {
@@ -188,7 +198,9 @@ func (g *cutGroup) send(frame []byte) {
 			g.fatalf("decode an answer: %v", err)
 		}
 		if resp.Status == StatusOK {
-			g.acked[resp.ReqID] = true
+			if g.acked[resp.ReqID] = true; g.said != nil {
+				g.said(resp.ReqID)
+			}
 		}
 		return
 	}
@@ -271,9 +283,9 @@ func (g *cutGroup) faults() {
 	switch p := g.rng.Float64(); {
 	case p < 0.06:
 		if m := g.machines[g.rng.IntN(len(g.machines))]; m.node != nil && m.left == 0 {
-			m.plan(g.rng)
+			g.plan(m)
 		}
-	case p < 0.07:
+	case p < 0.07 && !g.real:
 		g.counts.blackouts++
 		for _, m := range g.machines {
 			g.losePower(m)
@@ -284,7 +296,7 @@ func (g *cutGroup) faults() {
 	for _, m := range g.machines {
 		if m.node == nil && g.rng.Float64() < 0.1 {
 			if g.rng.IntN(4) == 0 {
-				m.plan(g.rng)
+				g.plan(m)
 			}
 			g.start(m)
 		}
@@ -302,8 +314,8 @@ func (g *cutGroup) agree() bool {
 	return true
 }
 
-func runCutSeed(t *testing.T, seed uint64) cutCounts {
-	t.Helper()
+// newCutGroup makes the simulation of a seed, with the folder of each machine.
+func newCutGroup(t *testing.T, seed uint64, dirs ...string) *cutGroup {
 	g := &cutGroup{
 		t: t, seed: seed, rng: testRNG(seed ^ 0x90E72C0790E72C07),
 		cfg:   cluster.Config{Nodes: []cluster.NodeAddr{{ID: 1}, {ID: 2}, {ID: 3}}},
@@ -316,19 +328,16 @@ func runCutSeed(t *testing.T, seed uint64) cutCounts {
 		SegmentBytes: []int64{0, 200, 600}[(seed/3)%3],
 		ApplyLater:   (seed/9)%2 == 0,
 	}
-	for _, n := range g.cfg.Nodes {
-		m := &cutMachine{id: n.ID, dir: t.TempDir()}
-		g.powerBack(m)
-		g.machines = append(g.machines, m)
+	for i, n := range g.cfg.Nodes {
+		g.machines = append(g.machines, &cutMachine{id: n.ID, dir: dirs[i]})
 	}
-	defer func() {
-		for _, m := range g.machines {
-			_ = m.disk.Crash(faultio.LoseAllUnsynced()) // it closes every file
-			_ = os.RemoveAll(m.dir)                     // so that many seeds do not fill the disk
-		}
-	}()
+	return g
+}
 
+// rounds runs the group with its faults.
+func (g *cutGroup) rounds() {
 	for _, m := range g.machines {
+		g.powerBack(m)
 		g.start(m)
 	}
 	for range 400 {
@@ -338,6 +347,18 @@ func runCutSeed(t *testing.T, seed uint64) cutCounts {
 		}
 		g.faults()
 	}
+}
+
+func runCutSeed(t *testing.T, seed uint64) cutCounts {
+	t.Helper()
+	g := newCutGroup(t, seed, t.TempDir(), t.TempDir(), t.TempDir())
+	defer func() {
+		for _, m := range g.machines {
+			_ = m.disk.Crash(faultio.LoseAllUnsynced()) // it closes every file
+			_ = os.RemoveAll(m.dir)                     // so that many seeds do not fill the disk
+		}
+	}()
+	g.rounds()
 
 	// No more faults. They all start, take one more write, and agree.
 	g.calm, g.until = true, 0

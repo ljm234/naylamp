@@ -53,6 +53,9 @@ BIN="${OUT_DIR}/persist.test"
 CANARY_REMOTE="${REMOTE_DIR}/canary.bin"
 
 TESTS='^Test'     # which tests of the package PS.tests runs
+# The ones that say that they are skipped: the two halves of the cut, and the
+# one of a disk that loses its cache, which runs in CI.
+NOT_HERE='TestPower_Write|TestPower_Check|TestDrive_EveryAcknowledgedOperationIsThere'
 TESTS_TIMEOUT=60m
 ACKS_MIN=300      # what each host has acknowledged when the power goes
 ACKS_WAIT=180     # how long to wait for that, in seconds
@@ -186,22 +189,23 @@ pre() {
 
 # ---- the tests of the package -----------------------------------------------
 
-# tests runs all of them, on the disk of each host. The two halves of the cut say
-# that they are skipped, and nothing else may.
+# tests runs all of them, on the disk of each host. Nothing but the ones of
+# NOT_HERE may be skipped.
 tests() {
 	note "PS.tests: the tests of engine/persist, whole, on the three hosts at the same time"
 	begin_check
 	on_the_three tests "TMPDIR=\$PWD/tmp ./persist.test -test.run '${TESTS}' -test.v -test.timeout ${TESTS_TIMEOUT}"
-	local n out there passed
+	local n out there passed skipped why
 	for n in "${NODE_IDS[@]}"; do
 		out="${OUT_LOCAL}/tests-${n}.txt"
 		there="$(read_on "$n" 0 "./${REMOTE_DIR}/persist.test -test.list '${TESTS}' | grep -c '^Test'")" || there=unknown
 		passed="$(count_of '^--- PASS: ' "${out}")"
-		if [ "$(tail -n 1 "${out}")" = exit=0 ] && [ "$(count_of '^--- SKIP: ' "${out}")" -eq "$(count_of '^--- SKIP: TestPower_(Write|Check) ' "${out}")" ] \
-			&& [ "$((passed + 2))" = "${there}" ]; then
-			pass "PS.tests: host ${n} passes ${passed} of its ${there} tests, and the other two are the halves of the cut"
+		skipped="$(count_of "^--- SKIP: (${NOT_HERE}) " "${out}")"
+		if [ "$(tail -n 1 "${out}")" = exit=0 ] && [ "$(count_of '^--- SKIP: ' "${out}")" -eq "${skipped}" ] && [ "$((passed + skipped))" = "${there}" ]; then
+			pass "PS.tests: host ${n} passes ${passed} of its ${there} tests, and the other ${skipped} are not for this gate"
 		else
-			fail "PS.tests: host ${n} passes ${passed} of its ${there} tests: $(grep -m 1 -E '^--- (FAIL: |SKIP: Test[^P])|^panic: ' "${out}" || tail -n 1 "${out}")"
+			why="$(sed -nE "/^--- SKIP: (${NOT_HERE}) /d; /^--- (FAIL|SKIP): |^panic: /{p;q;}" "${out}")"
+			fail "PS.tests: host ${n} passes ${passed} of its ${there} tests: ${why:-$(tail -n 1 "${out}")}"
 		fi
 	done
 	end_check PS.tests

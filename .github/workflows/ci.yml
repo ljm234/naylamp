@@ -46,6 +46,28 @@ jobs:
       - name: Recall floor at n=50000
         run: go test -run '^TestHNSW_RecallLargeScale$' -count=1 -timeout 600s ./hnsw/
 
+  # The engines over the file systems of this kernel, on disks that lose what they
+  # had in their cache with the power (engine/faultio/drive). Mounting them needs
+  # root. Without NAYLAMP_DRIVES these tests are skipped, and with it they fail
+  # when one of those file systems is not there.
+  drives:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: engine
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Go
+        working-directory: .
+        run: ./.github/install.sh go
+      - name: What makes the file systems
+        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends xfsprogs btrfs-progs
+      - name: Disks that lose their power
+        run: go test -race -exec 'sudo NAYLAMP_DRIVES=ext4,xfs,btrfs unshare -m' ./faultio/drive ./naylamp ./persist -run '^Test(Left|Drive)_' -count=1 -v
+
   # What reads the source and runs none of it.
   source:
     runs-on: ubuntu-24.04

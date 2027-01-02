@@ -127,6 +127,15 @@ row_test-fails() {
 	undo
 }
 
+row_test-skipped() {
+	new_hosts
+	change persist.sh "TESTS='^Test'" "TESTS='^TestPower_'"
+	mistake persist.sh 'TestPower_Check|' ''
+	one_arm test-skipped tests "1|fail|pass" "a test that is skipped and should not be" PS.tests PS.hygiene
+	row test-skipped-which yes "$(says "${L}-test-skipped" ' tests: --- SKIP: TestPower_Check ')" "and the gate says which" "${L}-test-skipped"
+	undo
+}
+
 row_test-missing() {
 	new_hosts
 	mistake persist.sh "-test.run '\${TESTS}'" "-test.run '^TestWAL'"
@@ -162,4 +171,4 @@ row_cut-line() {
 	row cut-line 9 "${got}" "a line that was cut short is not read" "${WORK}/lines"
 }
 
-run_rows "whole not-cut clean-restart not-back lost damaged round red red-keeps test-fails test-missing password uncommitted writer cut-line" "$@"
+run_rows "whole not-cut clean-restart not-back lost damaged round red red-keeps test-fails test-skipped test-missing password uncommitted writer cut-line" "$@"

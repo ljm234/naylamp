@@ -38,6 +38,7 @@ ends with the same state hash on every shard (`TestClusterDST_DeterministicRepla
 | Clocks | the clock of each node runs at a speed of its own, from a fifth slower to a quarter faster than the network's | `engine/naylamp/cluster_dst_test.go` |
 | Power loss | all three replicas of a group lose power, the followers in the middle of their own writes; every file is cut back to its size at the last fsync, and one that was created, renamed or removed since the last fsync of its directory is as it was then | `engine/faultio/disk.go`, `engine/naylamp/quorum_powerloss_test.go` |
 | Kills and power loss at random moments | a process ends when it asks for a sync, while it writes or while it starts: it is killed, or its machine loses the power; and now and then the three machines of a group lose it at once. Of what was not synced, any part can be missing, and not only the end | `engine/naylamp/power_dst_test.go`, `engine/persist/power_dst_test.go` |
+| Power loss under a file system | a disk that the kernel takes for a real one loses its power: of what was written since its last flush any part can be there, sector by sector; ext4, XFS and Btrfs are mounted again over what is left, and the databases in them are opened | `engine/faultio/drive`, `engine/naylamp/drive_linux_test.go`, `engine/persist/drive_linux_test.go` |
 | Torn and corrupted log tails | in the Raft log, a record cut short by a power loss and a byte that fails its checksum; in the log of `engine/persist`, garbage bytes and a cut at every byte; in both, zeros from every byte of a record on | `engine/raft/persisted_test.go`, `engine/raft/storage_test.go`, `engine/persist/crash_inject_test.go`, `engine/persist/wal_test.go` |
 
 The cluster sweep, `TestClusterDST_Seeded`, runs two shards of three replicas
@@ -111,6 +112,11 @@ here seed 17:
     NAYLAMP_CLUSTER_SEED=17 go test ./naylamp/ -run '^TestClusterDST_SeededReplay$' -count=1 -v
     NAYLAMP_CUT_SEED=17 go test ./naylamp/ -run '^TestPowerDST_SeededReplay$' -count=1 -v
 
+The disks that lose their power under a file system need Linux, root, `xfsprogs` and
+`btrfs-progs`:
+
+    go test -exec 'sudo NAYLAMP_DRIVES=ext4,xfs,btrfs unshare -m' ./faultio/drive ./naylamp ./persist -run '^Test(Left|Drive)_' -count=1 -v
+
 SIFT1M is the ANN_SIFT1M set of the TEXMEX corpus (http://corpus-texmex.irisa.fr/).
 With `sift_base.fvecs`, `sift_query.fvecs` and `sift_groundtruth.ivecs` in one directory:
 
@@ -147,17 +153,20 @@ machines while they write, in five rounds each:
 
 A write of a client that stays connected took 13.8 ms there, which is the median
 of 199. The three machines share one computer, so that time has no real network
-in it, and these cuts do not lose what a disk holds in its cache.
+in it, and these cuts do not lose what a disk holds in its cache. The disks of
+`engine/faultio/drive` lose that too.
 
 Every push to main and every pull request to it runs `.github/workflows/ci.yml`:
 build, vet, the tests with `-short` under the race detector, the recall floor at
 50,000 vectors, govulncheck, golangci-lint, ShellCheck, and the tests of the
 scripts in `gate/`, which [its README](gate/README.md) lists. In one of them, real
 nodes run on three network namespaces with a firewall each, and lose their leader
-by a kill and by a cut of the network. Once a week,
+by a kill and by a cut of the network. Another job takes the power of the disks
+under ext4, XFS and Btrfs. Once a week,
 `.github/workflows/weekly.yml` runs the tests without `-short`, except two that
 build an index of 1,500,000 vectors, the cluster, power and Raft sweeps with many
-more seeds, and the fuzz tests for ten minutes each. Also once a week,
+more seeds, the tests of those disks, and the fuzz tests for ten minutes each. Also
+once a week,
 `.github/workflows/power.yml` makes three virtual machines, runs every gate on
 them, and cuts their power while they write.
 
@@ -171,7 +180,7 @@ them, and cuts their power while they write.
 | `engine/raft` | Raft core: election with pre-vote, log replication, snapshot transfer, read index; its log, vote and snapshot on disk |
 | `engine/cluster` | simulated network, TCP transport with mutual TLS that ties each frame to its sender's certificate, shard map |
 | `engine/naylamp` | replicated nodes, router, client protocol, in-memory collections, cluster tests |
-| `engine/faultio` | file layer and the fsync-boundary disk used in the power-loss tests |
+| `engine/faultio` | file layer, the fsync-boundary disk used in the power-loss tests, and a disk for the kernel of Linux that can lose its power |
 | `engine/dst` | simulation of one in-memory collection against an oracle |
 | `engine/cmd` | `naylampd`, a node or routing client process, and `naylamp`, an interactive demo |
 | `gate` | scripts that run the cluster on three Linux hosts with real failures, and the tests of those scripts; its [README](gate/README.md) is a guide |
