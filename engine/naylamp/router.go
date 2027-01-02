@@ -187,7 +187,9 @@ type RouterOptions struct {
 	RetransmitTicks cluster.Tick
 	// ProbeTicks is the longest wait between two attempts while a group has no
 	// leader, and the one between two rounds of the questions of ServiceHealth.
-	// Zero uses defaultProbeTicks.
+	// For that it has to be from 10 to 25, with the default timeouts of the nodes:
+	// with less, a leader with nothing wrong can lose its place, and with more a
+	// mute one keeps it. Zero uses defaultProbeTicks.
 	ProbeTicks cluster.Tick
 }
 
@@ -364,6 +366,10 @@ func (r *Router) attempt(c *course, ref pendingRef) uint64 {
 	c.attemptsLeft--
 	ref.emittedAt, ref.nth = r.now, c.attempts
 	r.pending[c.reqID] = ref
+	if r.health != nil {
+		_, m := r.health.of(ref.target)
+		m.goes(r.now, r.probeTicks)
+	}
 	return c.reqID
 }
 

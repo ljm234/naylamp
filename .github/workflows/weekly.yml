@@ -32,7 +32,7 @@ jobs:
           - name: the Raft sweep, 100000 seeds
             run: NAYLAMP_RAFT_SEEDS=100000 go test ./raft/ -run '^TestRaft_SafetyInvariants_Seeded$' -count=1 -v -timeout 60m
           - name: a leader that a client does not hear, 500 seeds
-            run: NAYLAMP_REACH_SEEDS=500 go test ./naylamp/ -run '^TestServiceHealthDST_' -count=1 -v -timeout 60m
+            run: NAYLAMP_REACH_SEEDS=500 go test ./naylamp/ -run '^TestServiceHealthDST_' -count=1 -v -timeout 160m
           - name: disks that lose their power under three file systems, 100 seeds
             run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends xfsprogs btrfs-progs && go test -exec 'sudo NAYLAMP_DRIVES=ext4,xfs,btrfs NAYLAMP_DRIVE_SEEDS=100 unshare -m' ./naylamp/ ./persist/ -run '^TestDrive_' -count=1 -v -timeout 120m
           - name: arbitrary bytes in the place of what comes over the network

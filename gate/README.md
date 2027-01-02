@@ -201,7 +201,10 @@ for the key.
 - The client gets no answer, and a node says that it leads: its answers may not reach
   the client, for example because of a firewall. With `-service-health` in every node
   and in the client, a leader that the client does not hear gives up its place, in
-  about a second, to one that it does.
+  about a second, to one that it does. When the client heard no node for a while,
+  the leader gets that long once more first, because TCP can need it to bring the
+  connection back. With a client that has just begun it takes nearly two seconds,
+  because it has to open its connections.
 - `ssh` says permission denied: the file of the key needs `chmod 600`.
 - The hosts do not answer after a restart: many providers give them another
   public address. The private ones stay.

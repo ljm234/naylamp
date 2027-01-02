@@ -17,9 +17,9 @@ import (
 // vector 1, "write 2" of another one, or "search", or an answer of a node to
 // the last request that it got: "2 serves", "2 is not ready", or a NotLeader
 // that names node 1, "2 sends to 1", or none, "2 sends to 0". "2 serves 1" is
-// about the first request that it got, and not the last. The answer to who
-// leads is "2 names 1", and "2 names 1 37" is one to the question of tick 37,
-// and not to the last one.
+// about the first request that it got, and not the last, and so is
+// "2 sends 1 to 3". The answer to who leads is "2 names 1", and "2 names 1 37"
+// is one to the question of tick 37, and not to the last one.
 //
 // What the router does is to send "1 write", "1 search", or "1?", which asks
 // node 1 who leads, with "not 3" when the router does not hear the node 3 that
@@ -32,11 +32,15 @@ type line struct {
 	out  string
 }
 
-// rounds is a line for each round of questions between two ticks, all the same.
-func rounds(from, to cluster.Tick, out string) []line {
+// rounds is a line for each round of questions between two ticks, all the same,
+// and for each answer to it, after which the router does nothing.
+func rounds(from, to cluster.Tick, out string, answers ...string) []line {
 	var ls []line
 	for at := from; at <= to; at += defaultProbeTicks {
 		ls = append(ls, line{at, "", out})
+		for _, answer := range answers {
+			ls = append(ls, line{at, answer, ""})
+		}
 	}
 	return ls
 }
@@ -184,7 +188,11 @@ func (s *script) answer(what string) []byte {
 			resp.Neighbors = []vector.Neighbor{{ID: uint64(from)}}
 		}
 	case "sends":
-		resp = ClientResponse{ReqID: request(0), Status: StatusNotLeader, Leader: cluster.NodeID(number(3))}
+		nth := uint64(0)
+		if words[2] != "to" {
+			nth = number(2)
+		}
+		resp = ClientResponse{ReqID: request(nth), Status: StatusNotLeader, Leader: cluster.NodeID(number(len(words) - 1))}
 	case "is":
 		resp = ClientResponse{ReqID: request(0), Status: StatusNotReady}
 	case "names":
@@ -233,31 +241,51 @@ func TestRouter_AsksWhoLeads(t *testing.T) {
 			{39, "3 serves 1", "by 3"}, {40, "3 serves 2", "by 3"}, {40, "3 serves 3", "by 3"},
 			{50, "write", "3 write h"}, {50, "3 serves", "by 3"},
 		}},
-		{"another one leads, and falls silent too", []line{
-			{27, "", "1? h, 2?, 3?"}, {27, "3 names 0", ""}, {37, "", "1?, 2?, 3? h"}, {37, "3 names 0", ""},
-			{47, "", "1?, 2?, 3? h"}, {47, "3 names 0", ""}, {52, "", "1 write"}, {57, "", "1?, 2?, 3? h"},
-			{57, "3 names 3", "3 write h"},
-			{82, "", "1?, 2?, 3? h"}, {82, "2 names 3", ""}, {92, "", "1?, 2? h, 3?"}, {92, "2 names 1", ""},
-			{102, "", "1?, 2? h, 3?"}, {102, "2 names 3", ""}, {107, "", "3 write"}, {112, "", "1?, 2? not 3 h, 3?"},
-			{112, "1 names 1", "1 write h"}, {112, "1 serves", "by 1"},
-		}},
-		{"the others name it", []line{
-			{27, "", "1? h, 2?, 3?"}, {27, "2 names 1", ""}, {27, "3 names 1", ""},
-			{37, "", "1?, 2? h, 3? h"}, {37, "2 names 1", ""}, {37, "3 names 1", ""},
-			{47, "", "1?, 2? h, 3? h"}, {47, "2 names 1", ""}, {47, "3 names 1", ""},
-			{52, "", "1 write"},
-			{57, "", "1?, 2? not 1 h, 3? not 1 h"}, {57, "2 names 1", ""}, {57, "3 names 0", ""},
-			{67, "", "1?, 2? not 1 h, 3? h"}, {67, "2 names 0", ""}, {67, "3 names 0", ""},
-			{77, "", "1?, 2? h, 3? h"}, {77, "2 names 2", "2 write h"},
-			{77, "2 is not ready", ""}, {78, "", "2 write h"}, {78, "2 serves", "by 2"},
-		}},
-		{"it answers now and then", []line{
-			{27, "", "1? h, 2?, 3?"}, {27, "2 names 1", ""}, {37, "", "1?, 2? h, 3?"}, {37, "2 names 1", ""},
-			{47, "", "1?, 2? h, 3?"}, {47, "2 names 1", ""}, {48, "1 names 1 37", "1 write h"},
-			{73, "", "1? h, 2? h, 3?"}, {73, "2 names 1", ""}, {83, "", "1?, 2? h, 3?"}, {83, "2 names 1", ""},
-			{93, "", "1?, 2? h, 3?"}, {93, "2 names 1", ""}, {98, "", "1 write"}, {103, "", "1?, 2? not 1 h, 3?"},
-			{104, "1 serves", "by 1"},
-		}},
+		{"another one leads, and falls silent too", slices.Concat(
+			[]line{{27, "", "1? h, 2?, 3?"}, {27, "3 names 0", ""}}, rounds(37, 47, "1?, 2?, 3? h", "3 names 0"),
+			[]line{{52, "", "1 write"}, {57, "", "1?, 2?, 3? h"}, {57, "3 names 3", "3 write h"}},
+			[]line{{82, "", "1?, 2?, 3? h"}, {82, "2 names 3", ""}}, rounds(92, 102, "1?, 2? h, 3?", "2 names 1"),
+			[]line{{107, "", "3 write"}}, rounds(112, 132, "1?, 2? h, 3?", "2 names 3"),
+			[]line{{142, "", "1?, 2? not 3 h, 3?"}, {142, "1 names 1", "1 write h"}, {142, "1 serves", "by 1"}},
+		)},
+		{"it is another one that falls silent, after the first answer", slices.Concat(
+			[]line{{27, "", "1? h, 2?, 3?"}, {27, "3 names 0", ""}, {27, "2 names 3", ""}, {37, "", "1?, 2? h, 3? h"}, {37, "2 names 3", ""}},
+			rounds(47, 47, "1?, 2? h, 3?", "2 names 3"), []line{{52, "", "1 write"}}, rounds(57, 67, "1?, 2? h, 3?", "2 names 3"),
+			[]line{{77, "", "1?, 2? not 3 h, 3?"}, {77, "1 serves", "by 1"}},
+		)},
+		{"it answers once after a long time, and falls silent", slices.Concat(
+			[]line{{27, "", "1? h, 2?, 3?"}, {27, "1 names 0", ""}, {37, "", "1? h, 2?, 3?"}, {37, "2 names 1", ""}},
+			rounds(47, 47, "1?, 2? h, 3?", "2 names 1"), []line{{52, "", ""}}, rounds(57, 67, "1?, 2? h, 3?", "2 names 1"),
+			rounds(77, 97, "1?, 2? not 1 h, 3?", "2 names 1"),
+			[]line{{102, "", "1 write"}, {107, "", "1?, 2? not 1 h, 3?"}, {107, "2 names 1", ""}, {108, "1 names 0 37", ""}},
+			// what went out after that question may not have got there, so it has as
+			// long again
+			[]line{{117, "", "1? h, 2? h, 3?"}, {117, "2 names 1", ""}}, rounds(127, 227, "1?, 2? h, 3?", "2 names 1"),
+			[]line{{237, "", "1?, 2? not 1 h, 3?"}, {238, "1 serves", "by 1"}},
+		)},
+		{"another one serves, and falls silent at the next operation", slices.Concat(
+			[]line{{27, "", "1? h, 2?, 3?"}, {27, "2 names 1", ""}}, rounds(37, 47, "1?, 2? h, 3?", "2 names 1"), []line{{52, "", "1 write"}},
+			rounds(57, 77, "1?, 2? h, 3?", "2 names 1"),
+			[]line{{87, "", "1?, 2? not 1 h, 3?"}, {87, "3 names 3", "3 write h"}, {88, "3 serves", "by 3"}},
+			// that node 2 named node 1 is old news now
+			[]line{{89, "write", "3 write h"}, {114, "", "1?, 2?, 3? h"}, {115, "3 serves", "by 3"}},
+		)},
+		{"the others name it", slices.Concat(
+			[]line{{27, "", "1? h, 2?, 3?"}, {27, "2 names 1", ""}, {27, "3 names 1", ""}},
+			rounds(37, 47, "1?, 2? h, 3? h", "2 names 1", "3 names 1"), []line{{52, "", "1 write"}},
+			rounds(57, 77, "1?, 2? h, 3? h", "2 names 1", "3 names 1"),
+			[]line{{87, "", "1?, 2? not 1 h, 3? not 1 h"}, {87, "2 names 1", ""}, {87, "3 names 0", ""},
+				{97, "", "1?, 2? not 1 h, 3? h"}, {97, "2 names 0", ""}, {97, "3 names 0", ""},
+				{102, "", "1 write"}, {107, "", "1?, 2? h, 3? h"}, {107, "2 names 2", "2 write h"},
+				{107, "2 is not ready", ""}, {108, "", "2 write h"}, {108, "2 serves", "by 2"}},
+		)},
+		{"it answers now and then", slices.Concat(
+			[]line{{27, "", "1? h, 2?, 3?"}, {27, "2 names 1", ""}}, rounds(37, 47, "1?, 2? h, 3?", "2 names 1"),
+			[]line{{48, "1 names 1 37", "1 write h"}, {73, "", "1? h, 2? h, 3?"}, {73, "2 names 1", ""}},
+			rounds(83, 93, "1?, 2? h, 3?", "2 names 1"), []line{{98, "", "1 write"}},
+			// at 73 it had owed an answer since 37, which is four rounds to come back
+			rounds(103, 133, "1?, 2? h, 3?", "2 names 1"), []line{{143, "", "1?, 2? not 1 h, 3?"}, {144, "1 serves", "by 1"}},
+		)},
 		{"it answers the second question", []line{
 			{27, "", "1? h, 2?, 3?"}, {30, "write", "1 write"}, {37, "", "1?, 2?, 3?"}, {38, "write", "1 write"},
 			{39, "1 names 1", "1 write h, 1 write h"}, {40, "1 serves 2", ""}, {40, "1 serves 3", ""},
@@ -271,15 +299,24 @@ func TestRouter_AsksWhoLeads(t *testing.T) {
 			{27, "", "1? h, 2?, 3?"}, {27, "2 names 1", ""}, {37, "", "1?, 2? h, 3?"}, {37, "2 names 1", ""},
 			{47, "", "1?, 2? h, 3?"}, {47, "2 names 1", ""}, {47, "1 names 0", ""}, {52, "", ""},
 			{57, "", "1? h, 2? h, 3?"}, {57, "2 names 1", ""}, {67, "", "1?, 2? h, 3?"}, {67, "2 names 1", ""},
-			{77, "", "1?, 2? h, 3?"}, {77, "2 names 1", ""}, {87, "", "1?, 2? not 1 h, 3?"}, {88, "1 serves", "by 1"},
+			{77, "", "1?, 2? h, 3?"}, {77, "2 names 1", ""}, {87, "", "1?, 2? h, 3?"}, {87, "2 names 1", ""},
+			{97, "", "1?, 2? not 1 h, 3?"}, {98, "1 serves", "by 1"},
 		}},
 		{"the client hears nobody for a while", slices.Concat(
 			[]line{{27, "", "1? h, 2?, 3?"}}, rounds(37, 47, "1?, 2?, 3?"), []line{{52, "", "1 write"}}, rounds(57, 97, "1?, 2?, 3?"),
 			[]line{{98, "2 names 1", ""}, {98, "1 names 1", "1 write h"}, {99, "1 serves", "by 1"}},
 			// and after that it does not hear the leader
-			[]line{{100, "write", "1 write h"}, {125, "", "1? h, 2? h, 3?"}, {125, "2 names 1", ""},
-				{135, "", "1?, 2? h, 3?"}, {135, "2 names 1", ""}, {145, "", "1?, 2? h, 3?"}, {145, "2 names 1", ""},
-				{150, "", "1 write"}, {155, "", "1?, 2? not 1 h, 3?"}, {156, "1 serves", "by 1"}},
+			[]line{{100, "write", "1 write h"}, {125, "", "1? h, 2? h, 3?"}, {125, "2 names 1", ""}},
+			rounds(135, 145, "1?, 2? h, 3?", "2 names 1"), []line{{150, "", "1 write"}},
+			rounds(155, 175, "1?, 2? h, 3?", "2 names 1"),
+			[]line{{185, "", "1?, 2? not 1 h, 3?"}, {186, "1 serves", "by 1"}},
+		)},
+		{"another one leads, which was not heard a long time ago", slices.Concat(
+			[]line{{27, "", "1? h, 2?, 3?"}, {27, "3 names 1", ""}}, rounds(37, 47, "1?, 2?, 3? h", "3 names 1"),
+			[]line{{52, "", "1 write"}}, rounds(57, 67, "1?, 2?, 3? h", "3 names 1"), []line{{68, "1 serves", "by 1"}},
+			// and when it leads, nobody answers for a while
+			[]line{{600, "write", "1 write"}, {600, "1 sends to 2", "2 write"}, {601, "", "1? h, 2?, 3?"}},
+			rounds(611, 641, "1?, 2?, 3?"), []line{{641, "3 names 2", ""}, {650, "", "2 write"}, {651, "", "1?, 2?, 3? h"}, {652, "2 serves", "by 2"}},
 		)},
 		{"an answer takes long to arrive", []line{
 			{27, "", "1? h, 2?, 3?"}, {37, "", "1?, 2?, 3?"}, {47, "", "1?, 2?, 3?"}, {50, "1 names 1 27", ""}, {52, "1 serves", "by 1"},
@@ -364,9 +401,9 @@ func TestRouter_AsksWhoLeadsInAGroup(t *testing.T) {
 			{43, "write", "1 write h"}, {43, "1 serves", "by 1"}, {53, "write", "1 write"}, {53, "1 serves", "by 1"},
 		}},
 		{"it asks seldom", groupsOf([]cluster.NodeID{1, 2}), RouterOptions{ServiceHealth: true, RetransmitTicks: 10, ProbeTicks: 8}, []line{
-			{1, "write", "1 write"}, {6, "", "1?, 2?"}, {6, "2 names 1", ""}, {11, "", "1 write"}, {14, "", "1?, 2? h"}, {14, "2 names 1", ""},
-			{21, "", "1 write"}, {22, "", "1?, 2? h"}, {22, "2 names 1", ""}, {30, "", "1?, 2? not 1 h"},
-			{31, "", "1 write"}, {31, "1 serves", "by 1"},
+			{1, "write", "1 write"}, {1, "1 serves", "by 1"}, {2, "write", "1 write h"}, {7, "", "1? h, 2?"}, {7, "2 names 1", ""},
+			{12, "", "1 write"}, {15, "", "1?, 2? h"}, {15, "2 names 1", ""}, {22, "", "1 write"}, {23, "", "1?, 2? h"}, {23, "2 names 1", ""},
+			{31, "", "1?, 2? h"}, {31, "2 names 1", ""}, {32, "", "1 write"}, {39, "", "1?, 2? not 1 h"}, {40, "1 serves", "by 1"},
 		}},
 		{"what was lost was the last attempt", groupsOf([]cluster.NodeID{1}), on, slices.Concat(
 			[]line{{1, "write", "1 write"}}, rounds(26, 46, "1?"), []line{{51, "", "1 write"}}, rounds(56, 96, "1?"),
@@ -425,25 +462,60 @@ func TestRouter_ForgetsWhatItHeard(t *testing.T) {
 	s.play(line{3, "write", "1 write"}, line{28, "", "1?"}, line{38, "", "1?"}, line{48, "", "1?"}, line{53, "", "1 write"})
 }
 
+// TestRouter_AnswersThatTakeLong has a node 2 that answers each question three
+// rounds later, and names node 1, which never answers. That is no silence of
+// the link, so it gives node 1 no more time.
+func TestRouter_AnswersThatTakeLong(t *testing.T) {
+	s := newScript(t, "late answers", groupsOf([]cluster.NodeID{1, 2}), RouterOptions{ServiceHealth: true})
+	s.play(line{1, "write", "1 write"})
+	var questions []cluster.Tick
+	for told := false; !told && s.now < 400; {
+		s.now++
+		did := s.does(s.router.Tick(s.now))
+		told = strings.Contains(did, "2? not 1")
+		if strings.Contains(did, "?") {
+			questions = append(questions, s.now)
+		}
+		if at := s.now - 30; slices.Contains(questions, at) {
+			s.happens(fmt.Sprintf("2 names 1 %d", at))
+		}
+	}
+	// The first answer comes at 56, and node 1 has owed one since 1.
+	if want := cluster.Tick(56 + 10*(3+1+(56-1)/10)); s.now != want {
+		t.Errorf("node 2 is told at %d that node 1 is not heard, want %d", s.now, want)
+	}
+}
+
 // TestRouter_WaitsAsLongAsTheSilence reads in which round of questions a client
-// says first that it does not hear node 1. Each letter is a round: in an a node
-// 2 answers and names node 1, and in a dot nobody answers.
+// says first, after the last silence, that it does not hear node 1. Each letter
+// is a round: in an a node 2 answers and names node 1, and in a dot nobody
+// answers. After the last letter node 2 answers them all. Node 1 has owed an
+// answer since the write that began it, 25 ticks before the first round, and
+// after each silence it has as long again as it has owed it, and three rounds.
+// When it has had its time, another silence gives it none, and the client goes
+// on saying it.
 func TestRouter_WaitsAsLongAsTheSilence(t *testing.T) {
-	a, silent := func(n int) string { return strings.Repeat("a", n) }, func(n int) string { return strings.Repeat(".", n) }
-	for _, rounds := range []string{
-		a(3),
-		silent(1) + a(4),
-		silent(10) + a(13),
-		a(2) + silent(10) + a(11),
-		silent(10) + a(1) + silent(2) + a(12),
-		"a.a.a.a",
-		silent(50) + a(53),
-		silent(60) + a(53),
+	silent := func(n int) string { return strings.Repeat(".", n) }
+	for _, tc := range []struct {
+		rounds string
+		want   int
+	}{
+		{"a", 1 + 3 + 3},
+		{silent(1) + "a", 2 + 4 + 3},
+		{silent(10) + "a", 11 + 13 + 3},
+		{"aa" + silent(10) + "a", 13 + 15 + 3},
+		{silent(4) + "aa" + silent(2) + "a", 9 + 11 + 3}, // it was back for too short
+		{silent(50) + "a", 51 + 50 + 3},
+		{silent(60) + "a", 61 + 50 + 3},
+		{"aaaaaaa" + silent(10) + "a", 18},
 	} {
-		s := newScript(t, rounds, groupsOf([]cluster.NodeID{1, 2}), RouterOptions{ServiceHealth: true})
-		s.play(line{1, "write", "1 write"})
-		round, first := 0, 0
-		for first == 0 && s.now < 2000 {
+		s := newScript(t, tc.rounds, groupsOf([]cluster.NodeID{1, 2}), RouterOptions{ServiceHealth: true})
+		s.play(line{1, "write", "1 write"}, line{1, "1 serves", "by 1"}, line{2, "write", "1 write h"})
+		var says, want []int // the rounds after the last silence in which it does
+		for n := range 4 {
+			want = append(want, tc.want+n)
+		}
+		for round := 0; round < tc.want+3; {
 			s.now++
 			did := s.does(s.router.Tick(s.now))
 			if strings.Contains(did, "given up") {
@@ -453,52 +525,255 @@ func TestRouter_WaitsAsLongAsTheSilence(t *testing.T) {
 				continue
 			}
 			round++
-			if strings.Contains(did, "2? not 1") {
-				first = round
-			}
-			if round > len(rounds) || rounds[round-1] == 'a' {
+			if answered := round > len(tc.rounds) || tc.rounds[round-1] == 'a'; answered {
 				s.happens("2 names 1")
+				if strings.Contains(did, "2? not 1") && !strings.Contains(tc.rounds[min(round, len(tc.rounds)):], ".") {
+					says = append(says, round)
+				}
 			}
 		}
-		if first != len(rounds)+1 {
-			t.Errorf("%s: the client says it in round %d, want %d", rounds, first, len(rounds)+1)
+		if !slices.Equal(says, want) {
+			t.Errorf("%s: the client says it in the rounds %v, want %v", tc.rounds, says, want)
 		}
 	}
 }
 
-// TestRouter_TheSilenceOfAnIdleClient has the link of a client go down when the
-// answer to its write is on its way. The client is idle then for two hundred
-// ticks, and writes again. When nobody has answered its last question by then,
-// its link can have been down for all that time, and it waits as long for node
-// 1, whether node 2 answers the first question after that or the second one. An
-// answer to an earlier client says nothing. When node 2 did answer that
-// question, and its answer took long, three rounds are enough.
-func TestRouter_TheSilenceOfAnIdleClient(t *testing.T) {
-	for _, tc := range []struct {
-		idle    string       // what comes while the client is idle
-		answers cluster.Tick // the first question after that which node 2 answers
-		want    cluster.Tick // and when it is told that the client does not hear node 1
-	}{
-		{"2 names 1 5000", 228, 228 + 10*(3+(228-26)/10)},
-		{"2 names 1 5000", 238, 238 + 10*(3+(238-26)/10)},
-		{"2 names 1 26", 228, 228 + 10*3},
-	} {
-		s := newScript(t, tc.idle, groupsOf([]cluster.NodeID{1, 2}), RouterOptions{ServiceHealth: true})
-		s.play(line{1, "write", "1 write"}, line{26, "", "1?, 2?"}, line{27, "1 serves", "by 1"}, line{100, tc.idle, ""}, line{227, "write", "1 write"})
-		told := false
-		for !told && s.now < 1000 {
+// TestRouter_GoesOnFromOneOperationToTheNext has a client that does nothing for
+// a while after each operation. Nobody answers in its first five seconds. After
+// that node 2 does, and names node 1, which never answers, so every operation
+// ends with no attempts left. An operation ends before node 1 has had its time,
+// and the client has to say that it does not hear it in one of the next ones.
+func TestRouter_GoesOnFromOneOperationToTheNext(t *testing.T) {
+	for _, pause := range []cluster.Tick{1, 5, 15, 100, 3000} {
+		s := newScript(t, fmt.Sprintf("a pause of %d ticks", pause), groupsOf([]cluster.NodeID{1, 2}), RouterOptions{ServiceHealth: true})
+		ended, writes, told := cluster.Tick(0), 0, false
+		for !told && s.now < 30_000 {
 			s.now++
 			did := s.does(s.router.Tick(s.now))
 			told = strings.Contains(did, "2? not 1")
-			if strings.Contains(did, "given up") {
-				s.happens("write")
-			}
-			if strings.Contains(did, "2?") && s.now >= tc.answers {
+			if strings.Contains(did, "2?") && s.now > 500 {
 				s.happens("2 names 1")
 			}
+			if strings.Contains(did, "given up") {
+				ended = s.now
+			}
+			if len(s.ops) == 0 && s.now >= ended+pause {
+				s.happens("write")
+				writes++
+			}
 		}
-		if s.now != tc.want {
-			t.Errorf("%s, and node 2 answers from tick %d on: it is told at %d, want %d", tc.idle, tc.answers, s.now, tc.want)
+		if !told || writes > 5 {
+			t.Errorf("%s: it says that it does not hear node 1: %t, in operation %d, want 5 at most", s.name, told, writes)
+		}
+	}
+}
+
+// TestRouter_WhatANodeOwes has a node 1 that answers for a while and then falls
+// silent, and a node 2 that answers every question from some tick on. Node 1
+// gets as long again as it has owed an answer by the first one of them, which
+// is since the last thing that is known to have got there. The answer to an
+// earlier client, with an id that this one has not reached, says nothing of
+// that, nor of how long its answers take.
+func TestRouter_WhatANodeOwes(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		lines []line
+		from  cluster.Tick // node 2 answers the questions from then on
+		owes  cluster.Tick // and since when node 1 owes an answer
+	}{
+		// The link of the client goes down with the answer to its write on the way.
+		// It is idle then, and writes again.
+		{"nobody answers the last question", []line{
+			{1, "write", "1 write"}, {26, "", "1?, 2?"}, {27, "1 serves", "by 1"}, {227, "write", "1 write"},
+		}, 228, 1},
+		{"node 2 answers the second question after that", []line{
+			{1, "write", "1 write"}, {26, "", "1?, 2?"}, {27, "1 serves", "by 1"}, {227, "write", "1 write"},
+		}, 238, 1},
+		{"node 2 answers an earlier client", []line{
+			{1, "write", "1 write"}, {26, "", "1?, 2?"}, {27, "1 serves", "by 1"}, {100, "2 names 1 5000", ""}, {227, "write", "1 write"},
+		}, 228, 1},
+		// The link goes down with a write on its way, and the connection that brings
+		// the answer of node 1 works again before the one that takes the questions.
+		{"no answer comes", []line{
+			{1, "write", "1 write"}, {1, "1 serves", "by 1"}, {2, "write", "1 write h"}, {2, "write 2", "1 write h"},
+		}, 157, 2},
+		{"an old answer comes first", []line{
+			{1, "write", "1 write"}, {1, "1 serves", "by 1"}, {2, "write", "1 write h"}, {2, "write 2", "1 write h"}, {27, "", "1? h, 2?"},
+			{37, "", "1?, 2?"}, {47, "", "1?, 2?"}, {52, "", "1 write, 1 write"}, {57, "", "1?, 2?"}, {58, "1 serves 2", ""},
+		}, 157, 2},
+		// Node 1 answers all that it got, and one answer passes another one.
+		{"the last answer is to the last request", []line{
+			{1, "write", "1 write"}, {20, "search", "1 search"}, {20, "1 serves 1", "by 1"}, {25, "1 serves 2", "by 1"}, {425, "write", "1 write"},
+		}, 450, 425},
+		{"the last answer is to the one before", []line{
+			{1, "write", "1 write"}, {20, "search", "1 search"}, {20, "1 serves 2", "by 1"}, {25, "1 serves 1", "by 1"}, {425, "write", "1 write"},
+		}, 450, 425},
+		{"and it comes after it began to owe another one", []line{
+			{1, "write", "1 write"}, {20, "search", "1 search"}, {20, "1 serves 2", "by 1"}, {22, "write", "1 write h"}, {25, "1 serves 1", "by 1"},
+		}, 47, 22},
+		// Its connection was closed in the rest, and the answer came over a new one.
+		{"node 1 answers after a rest", []line{
+			{1, "write", "1 write"}, {26, "", "1?, 2?"}, {27, "1 serves", "by 1"}, {627, "write", "1 write"}, {627, "1 serves", "by 1"}, {628, "write", "1 write h"},
+		}, 659, 628},
+		{"node 1 answers an earlier client", []line{{1, "write", "1 write"}, {5, "1 names 1 5000", ""}}, 26, 1},
+		{"node 1 answers an earlier client, and owes nothing", []line{
+			{1, "write", "1 write"}, {1, "1 serves", "by 1"}, {100, "1 names 1 5000", ""}, {127, "write", "1 write h"},
+		}, 152, 127},
+	} {
+		s := newScript(t, tc.name, groupsOf([]cluster.NodeID{1, 2}), RouterOptions{ServiceHealth: true})
+		s.play(tc.lines...)
+		if told, want := s.toldOf1(tc.from), tc.from+10*(3+1+(tc.from-tc.owes)/10); told != want {
+			t.Errorf("%s: node 2 is told at %d that node 1 is not heard, want %d", tc.name, told, want)
+		}
+	}
+}
+
+// toldOf1 goes on until the client says that it does not hear node 1, and
+// returns when that is. Node 2 answers the questions from some tick on, and an
+// operation that is given up begins again.
+func (s *script) toldOf1(from cluster.Tick) cluster.Tick {
+	for s.now < from+2000 {
+		s.now++
+		did := s.does(s.router.Tick(s.now))
+		if strings.Contains(did, "2? not 1") {
+			break
+		}
+		if strings.Contains(did, "given up") {
+			s.happens("write")
+		}
+		if strings.Contains(did, "2?") && s.now >= from {
+			s.happens("2 names 1")
+		}
+	}
+	return s.now
+}
+
+// TestRouter_AfterARest has node 1 serve a write and owe the answer to a
+// question, or nothing, and a client that does nothing for a while then. The
+// link can have been down in that time, so node 1 has as long to come back as
+// it has owed the answer by the next operation. When nothing went out to it for
+// five seconds, what it owed is old news, but its connection can be closed
+// then, and after half a minute it is.
+func TestRouter_AfterARest(t *testing.T) {
+	for _, tc := range []struct {
+		rest   cluster.Tick
+		owes   bool
+		misses cluster.Tick // how many rounds node 1 can miss after it
+	}{
+		{8, true, 3 + 4}, {18, true, 3 + 5}, {100, true, 3 + 13}, {400, true, 3 + 43}, {499, true, 3 + 50}, {500, true, 3 + 11}, {3000, true, 3 + 11},
+		{8, false, 3 + 1}, {100, false, 3 + 1}, {500, false, 3 + 1}, {2999, false, 3 + 1}, {3000, false, 3 + 11},
+	} {
+		again := "1 write"
+		if tc.rest < 50 {
+			again += " h"
+		}
+		s := newScript(t, fmt.Sprintf("a rest of %d ticks, and node 1 owes an answer: %t", tc.rest, tc.owes), groupsOf([]cluster.NodeID{1, 2}), RouterOptions{ServiceHealth: true})
+		s.play(line{1, "write", "1 write"}, line{26, "", "1?, 2?"}, line{26, "2 names 1", ""}, line{27, "1 serves", "by 1"})
+		if !tc.owes {
+			s.happens("1 names 0")
+		}
+		s.play(line{27 + tc.rest, "write", again})
+		first := 28 + tc.rest // the first question after it
+		if told, want := s.toldOf1(first), first+10*tc.misses; told != want {
+			t.Errorf("%s: node 2 is told at %d that node 1 is not heard, want %d", s.name, told, want)
+		}
+	}
+}
+
+// TestRouter_AConnectionToOpen has a node 1 that the client never heard. TCP
+// needs a second to send the first packet of a connection again, and node 1 has
+// that time from when the write went out to it, whenever node 2 answers first.
+// When it has owed an answer for longer than half of that, it has as long again
+// as always.
+func TestRouter_AConnectionToOpen(t *testing.T) {
+	for _, tc := range []struct{ from, misses cluster.Tick }{{26, 3 + 1 + 8}, {46, 3 + 1 + 6}, {56, 3 + 1 + 5}, {66, 3 + 1 + 6}, {96, 3 + 1 + 9}} {
+		s := newScript(t, fmt.Sprintf("node 2 answers from %d on", tc.from), groupsOf([]cluster.NodeID{1, 2}), RouterOptions{ServiceHealth: true})
+		s.play(line{1, "write", "1 write"})
+		if told, want := s.toldOf1(tc.from), tc.from+10*tc.misses; told != want {
+			t.Errorf("%s: it is told at %d that node 1 is not heard, want %d", s.name, told, want)
+		}
+	}
+}
+
+// TestRouter_ALinkThatFailsNowAndThen has a mute leader, and a client whose own
+// link fails for a moment every second, so each time there is a silence. Node 1
+// gets its time anew after each of them, but no more than longestReturn rounds
+// in all, whether the client rests between its operations or not. When it does,
+// the last round of an operation is not counted, and two end in that time.
+func TestRouter_ALinkThatFailsNowAndThen(t *testing.T) {
+	for rest, want := range map[cluster.Tick]int{0: missedRounds + longestReturn, 5: missedRounds + longestReturn + 2} {
+		s := newScript(t, "a silence now and then", groupsOf([]cluster.NodeID{1, 2}), RouterOptions{ServiceHealth: true})
+		if got := s.missesAll(rest, 0); got != want {
+			t.Errorf("with a rest of %d ticks after each operation: node 2 is told at %d that node 1 is not heard, after %d rounds that it answered, want %d", rest, s.now, got, want)
+		}
+	}
+}
+
+// missesAll has node 2 answer seven of every ten rounds of questions, and node
+// 1 none, until the client says that it does not hear node 1, or for that many
+// rounds when it is not zero. It returns how many rounds node 2 answered. An
+// operation that is given up begins again after a rest.
+func (s *script) missesAll(rest cluster.Tick, most int) int {
+	s.play(line{1, "write", "1 write"}, line{1, "1 serves", "by 1"}, line{2, "write", "1 write h"})
+	again, answered := cluster.Tick(0), 0
+	for round := 0; s.now < 5000 && (most == 0 || answered < most); {
+		s.now++
+		did := s.does(s.router.Tick(s.now))
+		if strings.Contains(did, "2? not 1") {
+			break
+		}
+		if strings.Contains(did, "given up") {
+			again = s.now + rest
+		}
+		if again != 0 && s.now >= again {
+			s.happens("write")
+			again = 0
+		}
+		if strings.Contains(did, "2?") {
+			if round++; round%10 > 2 {
+				s.happens("2 names 1")
+				answered++
+			}
+		}
+	}
+	return answered
+}
+
+// TestRouter_StillDoesNotHearIt has node 1 given up in an operation that node 2
+// serves. In the next one node 2 names node 1, and is told at the next question
+// that the client does not hear it.
+func TestRouter_StillDoesNotHearIt(t *testing.T) {
+	s := newScript(t, "the next operation", groupsOf([]cluster.NodeID{1, 2}), RouterOptions{ServiceHealth: true})
+	s.play(line{1, "write", "1 write"})
+	at := s.toldOf1(26)
+	s.play(line{at, "2 names 2", "2 write h"}, line{at, "2 serves", "by 2"}, line{at + 1, "write", "2 write h"}, line{at + 26, "", "1?, 2? h"}, line{at + 26, "2 names 1", ""},
+		line{at + 36, "", "1?, 2? not 1 h"})
+}
+
+// TestRouter_WhatItMissedIsOldNews has node 1 miss nearly as many rounds as it
+// can in all. After that it either answers once, or nothing goes out to it for
+// five seconds. What it misses then is counted from zero.
+func TestRouter_WhatItMissedIsOldNews(t *testing.T) {
+	for _, answers := range []bool{true, false} {
+		s := newScript(t, fmt.Sprintf("node 1 answers: %t", answers), groupsOf([]cluster.NodeID{1, 2}), RouterOptions{ServiceHealth: true})
+		s.missesAll(0, missedRounds+longestReturn-1)
+		for len(s.ops) > 0 {
+			s.now++
+			s.does(s.router.Tick(s.now))
+		}
+		rest, misses := 600, cluster.Tick(3+11) // its connection can be closed then
+		if answers {
+			s.happens("1 names 0")
+			rest, misses = 10, 3+1
+		}
+		for range rest {
+			s.now++
+			s.does(s.router.Tick(s.now))
+		}
+		s.happens("write")
+		first := s.now + 1 // the question of the next tick
+		if told, want := s.toldOf1(first), first+10*misses; told != want {
+			t.Errorf("%s: node 2 is told at %d that node 1 is not heard, want %d", s.name, told, want)
 		}
 	}
 }

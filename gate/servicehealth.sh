@@ -25,10 +25,14 @@
 # and from the constants of the engine:
 #
 #   the client hears nothing for 25 ticks, and asks who leads       0.25 s
-#   the others answer and the leader does not, for 30 more          0.3 s
+#   the others answer and the leader does not, for 120 more         1.2 s
 #   the others are told so and tell the leader, for 20 more         0.2 s
 #   one of them is elected in 15 more                               0.15 s
 #   and the client learns it when it asks again, within 10 more     0.1 s
+#
+# The second one is so long because every client here begins when the leader is
+# muted, and has to open its connections. With one that the leader has served it
+# takes half of that.
 #
 # A real cluster adds the time of the network and of the disks, and an election
 # can have to be repeated. When the client begins, against the clock of the

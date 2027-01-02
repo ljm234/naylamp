@@ -58,6 +58,85 @@ type client struct {
 	// The answers can pass one another.
 	late  func(from cluster.NodeID, resp ClientResponse) cluster.Tick
 	onWay []lateFrame
+
+	// ways has the two ways of the connection with each node, by who sends, and is
+	// nil when a link that is down loses what goes over it.
+	ways map[way]*stream
+}
+
+type way struct{ from, to cluster.NodeID }
+
+// stream is one way of a connection, as TCP has it. What goes out while the
+// link is down stays there. It goes out again after 200 milliseconds, and then
+// each time after twice as long, until the link is up in that moment and all of
+// it arrives. After five seconds the connection is closed, and what it had is
+// lost. One over which nothing went for half a minute is closed too. What goes
+// out when there is no connection goes out again every second.
+type stream struct {
+	down   bool
+	held   [][]byte
+	arrive func(data []byte)
+	since  cluster.Tick // when the first of it went out
+	wait   cluster.Tick
+	next   cluster.Tick // when it goes out again
+	used   cluster.Tick // when something went over the connection last, or zero when there is none
+}
+
+func (s *stream) send(now cluster.Tick, data []byte) {
+	switch {
+	case len(s.held) > 0:
+		s.held = append(s.held, data)
+	case s.down:
+		s.held, s.since, s.wait = [][]byte{data}, now, 200
+		if now-s.used > 30_000 {
+			s.used = 0
+		}
+		if s.used == 0 {
+			s.wait = 1000
+		}
+		s.next = now + s.wait
+	default:
+		s.used = now
+		s.arrive(data)
+	}
+}
+
+func (s *stream) pass(now cluster.Tick) {
+	if len(s.held) == 0 || now < s.next {
+		return
+	}
+	held := s.held
+	switch {
+	case !s.down:
+		s.held, s.used = nil, now
+		for _, data := range held {
+			s.arrive(data)
+		}
+	case s.used == 0:
+		s.next = now + s.wait
+	case now >= s.since+5000:
+		s.held, s.used = nil, 0
+	default:
+		s.wait *= 2
+		s.next = now + s.wait
+	}
+}
+
+// wire is the transport of a client whose connections are streams.
+type wire struct {
+	cluster.Transport
+	room   *room
+	client *client
+}
+
+func (w wire) Send(to cluster.NodeID, data []byte) error {
+	w.client.ways[way{w.client.id, to}].send(w.room.now, slices.Clone(data))
+	return nil
+}
+
+// link is for the two ways between a client and a node: whether each is down.
+func (c *client) link(node cluster.NodeID, fromNode, toNode bool) {
+	c.ways[way{node, c.id}].down, c.ways[way{c.id, node}].down = fromNode, toNode
 }
 
 type lateFrame struct {
@@ -90,6 +169,44 @@ type plan struct {
 	paces    bool         // whether each clock ticks every 8 to 12 ms, and not every 10
 	noNodes  bool         // whether the nodes have the signal off
 	noClient bool         // whether the clients have it off
+	tcp      bool         // whether the clients have connections like the ones of TCP
+	takes    cluster.Tick // the milliseconds that a node takes for each request of a client, one after another
+}
+
+// inbox is what the clients have sent to a node that takes some time for each
+// request. To say who leads takes it none.
+type inbox struct {
+	handle   cluster.Handler
+	frames   []lateFrame
+	next     cluster.Tick // when it can go on with the next one
+	requests int          // how many it has got
+}
+
+func (r *room) inbox(id cluster.NodeID) func(cluster.Handler) cluster.Transport {
+	in := &inbox{}
+	r.inboxes[id] = in
+	return func(h cluster.Handler) cluster.Transport {
+		in.handle = h
+		return r.endpoint(id)(func(from cluster.NodeID, data []byte) {
+			if r.plan.takes == 0 || from <= routerID {
+				h(from, data)
+				return
+			}
+			in.frames = append(in.frames, lateFrame{from: from, data: slices.Clone(data)})
+		})
+	}
+}
+
+func (in *inbox) pass(now, takes cluster.Tick) {
+	for len(in.frames) > 0 && now >= in.next {
+		f := in.frames[0]
+		in.frames = in.frames[1:]
+		in.handle(f.from, f.data)
+		env, _ := cluster.DecodeMessage(f.data)
+		if req, err := DecodeClientRequest(env); err != nil || req.Op != ReqLeader {
+			in.requests, in.next = in.requests+1, now+takes
+		}
+	}
 }
 
 // room is some groups that have a leader, and their clients.
@@ -105,6 +222,7 @@ type room struct {
 	clocks  map[cluster.NodeID]clock
 	hosts   map[cluster.NodeID]*Host
 	stopped map[cluster.NodeID]bool
+	inboxes map[cluster.NodeID]*inbox
 	lead    cluster.NodeID // of the first group, when the room was opened
 	clients []*client
 	lastID  cluster.NodeID // of a client
@@ -119,7 +237,7 @@ func openRoom(t *testing.T, seed uint64, p plan) *room {
 	p.shards, p.delay = max(p.shards, 1), max(p.delay, 1)
 	r := &room{t: t, seed: seed, plan: p, rng: testRNG(seed), dir: t.TempDir(), lastID: routerID,
 		net:    cluster.NewSimNet(seed, cluster.SimConfig{MinLatency: 1, MaxLatency: p.delay}),
-		clocks: map[cluster.NodeID]clock{}, hosts: map[cluster.NodeID]*Host{}, stopped: map[cluster.NodeID]bool{}}
+		clocks: map[cluster.NodeID]clock{}, hosts: map[cluster.NodeID]*Host{}, stopped: map[cluster.NodeID]bool{}, inboxes: map[cluster.NodeID]*inbox{}}
 	id := cluster.NodeID(0)
 	for range p.shards {
 		var g cluster.Config
@@ -139,7 +257,7 @@ func openRoom(t *testing.T, seed uint64, p plan) *room {
 			if err != nil {
 				t.Fatalf("seed %d: open %d: %v", seed, id, err)
 			}
-			if r.hosts[id], err = NewHost(node, r.endpoint(id)); err != nil {
+			if r.hosts[id], err = NewHost(node, r.inbox(id)); err != nil {
 				t.Fatalf("seed %d: host %d: %v", seed, id, err)
 			}
 		}
@@ -180,10 +298,26 @@ func (r *room) client() *client {
 	if err != nil {
 		r.t.Fatalf("seed %d: router: %v", r.seed, err)
 	}
+	if r.plan.tcp {
+		c.ways = map[way]*stream{}
+	}
 	var deliver cluster.Handler
 	c.host, err = NewRouterHost(router, func(h cluster.Handler) cluster.Transport {
 		deliver = h
-		return r.endpoint(c.id)(func(from cluster.NodeID, data []byte) {
+		var tr cluster.Transport
+		defer func() {
+			for _, id := range r.nodes {
+				if r.plan.tcp {
+					c.ways[way{c.id, id}] = &stream{arrive: func(data []byte) { _ = tr.Send(id, data) }}
+					c.ways[way{id, c.id}] = &stream{arrive: func(data []byte) { deliver(id, data) }}
+				}
+			}
+		}()
+		tr = r.endpoint(c.id)(func(from cluster.NodeID, data []byte) {
+			if r.plan.tcp {
+				c.ways[way{from, c.id}].send(r.now, slices.Clone(data))
+				return
+			}
 			if c.late != nil {
 				env, _ := cluster.DecodeMessage(data)
 				if resp, derr := DecodeClientResponse(env); derr == nil {
@@ -193,6 +327,10 @@ func (r *room) client() *client {
 			}
 			deliver(from, data)
 		})
+		if r.plan.tcp {
+			return wire{tr, r, c}
+		}
+		return tr
 	})
 	if err == nil {
 		err = c.host.Tick(1 + r.now/c.clock.every)
@@ -218,12 +356,19 @@ func (r *room) pass(millis int) {
 		r.net.Tick()
 		for _, g := range r.groups {
 			for _, id := range g.IDs() {
+				r.inboxes[id].pass(r.now, r.plan.takes)
 				if !r.stopped[id] && r.clocks[id].ticks(r.now) {
 					fail(id, r.hosts[id].Tick())
 				}
 			}
 		}
 		for _, c := range r.clients {
+			if c.ways != nil {
+				for _, id := range r.nodes {
+					c.ways[way{c.id, id}].pass(r.now)
+					c.ways[way{id, c.id}].pass(r.now)
+				}
+			}
 			for i := 0; i < len(c.onWay); {
 				if f := c.onWay[i]; f.at <= r.now {
 					c.onWay = slices.Delete(c.onWay, i, i+1)
@@ -375,28 +520,43 @@ func (s spread) String() string {
 	return fmt.Sprintf("%d ms in half of them, %d in nine of ten and %d at most", s[len(s)/2], s[9*len(s)/10], s[len(s)-1])
 }
 
-// TestServiceHealthDST_MuteLeaderAtEveryMoment has a leader whose answers do
-// not reach the client. It has to step down at its own term because of that,
-// and soon, and one of the others has to serve the client.
+// TestServiceHealthDST_MuteLeaderAtEveryMoment has a leader whose answers stop
+// reaching a client that it has served, or never reach one that begins. It has
+// to step down at its own term because of that, and soon, and one of the others
+// has to serve the client. One that begins gives the leader the time to open
+// their connection, so it takes longer. Every other client has ten callers, so
+// some node answers it all the time.
 func TestServiceHealthDST_MuteLeaderAtEveryMoment(t *testing.T) {
-	const leavesIn, servedIn = 900, 1200 // milliseconds
-	var left, served spread
-	for seed := uint64(1); seed <= reachSeeds(t, 10, 1); seed++ {
-		for begins := range timeoutMillis {
-			r := openRoom(t, seed, plan{more: begins})
-			c := r.client()
-			r.net.DropsByEdge(r.lead, c.id)
-			w, began, term := c.writes(1, 0), int(r.now), r.hosts[r.lead].Consensus().Term //nolint:gosec // a time of the test
-			left = append(left, r.until(leavesIn, "the mute leader steps down", func() bool { return !r.leads() }))
-			if st := r.hosts[r.lead].Consensus(); st.Lost != raft.LostClient || st.Term != term {
-				t.Fatalf("seed %d, a client that begins at %d ms: the leader of term %d leaves for %v at term %d, want for client and at its own", seed, begins, term, st.Lost, st.Term)
+	for _, tc := range []struct {
+		name               string
+		knows              bool // whether the client has heard the leader before
+		leavesIn, servedIn int  // milliseconds
+	}{{"that the leader has served", true, 1200, 1500}, {"that begin", false, 1800, 2100}} {
+		var left, served spread
+		for seed := uint64(1); seed <= reachSeeds(t, 10, 1); seed++ {
+			for begins := range timeoutMillis {
+				r := openRoom(t, seed, plan{more: begins})
+				c := r.client()
+				w := c.writes(1, 0)
+				for n := range 9 * (begins % 2) {
+					c.writes(2, cluster.Tick(10*n))
+				}
+				if tc.knows {
+					r.until(1000, "a healthy group serves", func() bool { return w.first != 0 })
+				}
+				r.net.DropsByEdge(r.lead, c.id)
+				began, term := r.now, r.hosts[r.lead].Consensus().Term
+				left = append(left, r.until(tc.leavesIn, "the mute leader steps down", func() bool { return !r.leads() }))
+				if st := r.hosts[r.lead].Consensus(); st.Lost != raft.LostClient || st.Term != term {
+					t.Fatalf("seed %d, clients %s, at %d ms: the leader of term %d leaves for %v at term %d, want for client and at its own", seed, tc.name, begins, term, st.Lost, st.Term)
+				}
+				r.until(tc.servedIn, "the client is served", func() bool { return w.last > began })
+				served = append(served, int(w.last-began)) //nolint:gosec // a time of the test
+				r.close()
 			}
-			r.until(servedIn, "the client is served", func() bool { return w.first != 0 })
-			served = append(served, int(w.first)-began) //nolint:gosec // a time of the test
-			r.close()
 		}
+		t.Logf("%d clients %s: the leader left in %v; the client was served in %v", len(left), tc.name, left, served)
 	}
-	t.Logf("%d clients: the leader left in %v; the client was served in %v", len(left), left, served)
 }
 
 // TestServiceHealthDST_WhenAMuteLeaderLeaves has the four faults between a
@@ -405,7 +565,7 @@ func TestServiceHealthDST_MuteLeaderAtEveryMoment(t *testing.T) {
 // serve the client in its place: it is the only node that the client does not
 // hear. A message takes from one to fifty milliseconds.
 func TestServiceHealthDST_WhenAMuteLeaderLeaves(t *testing.T) {
-	const leavesIn, staysFor = 1500, 10_000 // milliseconds
+	const leavesIn, staysFor = 2000, 10_000 // milliseconds
 	for _, tc := range []struct {
 		name     string
 		all      bool // the fault is between the client and every node, and not only the leader
@@ -462,8 +622,8 @@ func TestServiceHealthDST_ManyClients(t *testing.T) {
 	const (
 		many     = 100
 		within   = 1500 // milliseconds in which they begin
-		leavesIn = 900  // after the first of them began
-		servedIn = 2000 // each of them, after it began
+		leavesIn = 1800 // after the first of them began
+		servedIn = 2300 // each of them, after it began
 		staysFor = 6000
 	)
 	for _, tc := range []struct {
@@ -673,9 +833,12 @@ func (c *client) wroteTo(id cluster.NodeID, last uint64, asked cluster.Tick) boo
 // by then the leader answers who leads.
 //
 // When the link of a client is back, its connections are not back at the same
-// time: TCP sends again what was lost after a wait that doubles each time. So
-// here each one on which something was lost takes up to as long as that was
-// ago.
+// time: TCP sends again what was lost after a quarter of a second, and then
+// after a wait that doubles each time. So here each one on which something was
+// lost takes up to that quarter, or up to as long as the loss was ago, and half
+// of them take all of it. But each is back 6.3 seconds after the loss at the
+// latest. With nodes up to 90 milliseconds away, there and back, Linux has sent
+// it again by then, or the transport has opened another connection.
 func TestServiceHealthDST_HealthyLeaderStays(t *testing.T) {
 	const againIn = 1800 // milliseconds
 	var again spread
@@ -727,20 +890,23 @@ func TestServiceHealthDST_HealthyLeaderStays(t *testing.T) {
 				}
 				stays(1)
 			}
-			back := map[cluster.NodeID][2]int{} // in how many milliseconds each connection is
-			longest := 0
+			back := map[way]int{} // in how many milliseconds each connection is
 			for _, id := range r.nodes {
-				most := min(lost[id], 4000) + 1
-				back[id] = [2]int{rng.IntN(most), rng.IntN(most)}
-				longest = max(longest, back[id][0], back[id][1])
-			}
-			for ms := range longest + 1 {
-				for _, id := range r.nodes {
-					if back[id][0] == ms {
-						r.net.RestoreEdge(id, c.id)
+				most := 0
+				if ago := lost[id]; ago > 0 {
+					most = min(max(ago, 250), 6300-ago)
+				}
+				for _, w := range []way{{id, c.id}, {c.id, id}} {
+					if back[w] = most; rng.IntN(2) == 0 {
+						back[w] = rng.IntN(most + 1)
 					}
-					if back[id][1] == ms {
-						r.net.RestoreEdge(c.id, id)
+				}
+			}
+			for ms := 0; len(back) > 0; ms++ {
+				for w, in := range back {
+					if in == ms {
+						r.net.RestoreEdge(w.from, w.to)
+						delete(back, w)
 					}
 				}
 				stays(1)
@@ -754,6 +920,282 @@ func TestServiceHealthDST_HealthyLeaderStays(t *testing.T) {
 		r.close()
 	}
 	t.Logf("%d times a client heard no node and then all of them: it was served in %v", len(again), again)
+}
+
+// TestServiceHealthDST_TheLinkOfAClientComesAndGoes has a leader with nothing
+// wrong and a client whose link goes down and comes back several times in a few
+// seconds, over connections like the ones of TCP. The one with the leader can
+// miss every moment in which the link was back, and be the last one that works
+// again. The leader has to stay, and the client is served as soon as that
+// connection works. Each time the link is down for longer than a round of
+// questions, so the client sees it.
+func TestServiceHealthDST_TheLinkOfAClientComesAndGoes(t *testing.T) {
+	var again spread
+	run := func(name string, seed uint64, pause cluster.Tick, times []int) {
+		r := openRoom(t, seed, plan{size: []int{2, 3, 5}[seed%3], paces: seed%2 == 0, more: int(seed*37) % timeoutMillis, tcp: true}) //nolint:gosec // milliseconds of the test
+		c := r.client()
+		w := c.writes(1, pause)
+		r.until(1000, "a healthy group serves", func() bool { return w.first != 0 })
+		r.pass(1 + int(seed*53)%(1+int(pause))) //nolint:gosec // milliseconds of the test
+		began := r.now
+		stays := func(millis int) {
+			for range millis {
+				if r.pass(1); !r.leads() {
+					t.Fatalf("%s, seed %d, %d ms after the link went down first: a healthy leader left, for %v", name, seed, r.now-began, r.hosts[r.lead].Consensus().Lost)
+				}
+			}
+		}
+		for i, millis := range times {
+			for _, id := range r.nodes {
+				c.link(id, i%2 == 0, i%2 == 0)
+			}
+			stays(millis)
+		}
+		for _, id := range r.nodes {
+			c.link(id, false, false)
+		}
+		back := r.now
+		for w.last <= back {
+			if stays(1); r.now > back+(back-began)+6000 {
+				t.Fatalf("%s, seed %d: %d ms after the link is back the client is not served", name, seed, r.now-back)
+			}
+		}
+		again = append(again, int(w.last-back)) //nolint:gosec // milliseconds of the test
+		stays(3000)
+		r.close()
+	}
+	seeds := min(reachSeeds(t, 20, 2), 100)
+	for seed := uint64(1); seed <= seeds; seed++ {
+		for _, first := range []int{400, 800, 1600} {
+			for _, back := range []int{50, 100, 200, 400} {
+				for _, second := range []int{200, 400, 800} {
+					run(fmt.Sprintf("down for %d ms, back for %d, and down for %d", first, back, second), seed, []cluster.Tick{1, 100, 700}[seed%3], []int{first, back, second})
+				}
+			}
+		}
+	}
+	for seed := uint64(1); seed <= 20*seeds; seed++ {
+		rng := testRNG(seed + 71_000)
+		times := make([]int, 1+2*rng.IntN(10)) // down, back, down, and so on
+		for i := range times {
+			times[i] = []int{125, 1}[i%2] + rng.IntN(1500)
+		}
+		run(fmt.Sprintf("down and back for %v ms", times), seed, []cluster.Tick{1, 100, 1000, 3000}[rng.IntN(4)], times)
+	}
+	t.Logf("%d times the link of a client came and went: it was served in %v after it was back", len(again), again)
+}
+
+// TestServiceHealthDST_TheLinkFailsInARest has a leader with nothing wrong, and
+// a client that does nothing for a while after its operations. A question to
+// the leader is lost in a moment in which the link is down, and the operations
+// end. Then the link is down for longer, while the client rests and sees
+// nothing of that. The question can need as long again when it is back, and the
+// leader has to stay.
+func TestServiceHealthDST_TheLinkFailsInARest(t *testing.T) {
+	rooms := 0
+	for seed := uint64(1); seed <= min(reachSeeds(t, 40, 12), 400); seed++ {
+		for _, down := range []int{300, 700, 1000, 1500, 2000, 3000} {
+			// A node takes 300 ms for a request, so the second write waits for the
+			// first.
+			r := openRoom(t, seed, plan{size: []int{2, 3, 5}[seed%3], more: int(seed*37) % timeoutMillis, tcp: true, takes: 300})
+			c := r.client()
+			a, b := c.writes(1, 1), c.writes(2, 1)
+			rest := func(is bool) { a.off, b.off = is, is }
+			cut := func(is bool, millis int) {
+				for _, id := range r.nodes {
+					c.link(id, is, is)
+				}
+				r.pass(millis)
+			}
+			rest(true)
+			r.pass(500)
+			rest(false)
+			r.until(1000, "the two begin", func() bool { return a.op != 0 && b.op != 0 })
+			rest(true)
+			r.pass(235)
+			cut(true, 30)
+			cut(false, 0)
+			r.until(3000, "the two end", func() bool { return a.op == 0 && b.op == 0 })
+			cut(true, down)
+			cut(false, 5)
+			a.off = false
+			for range 7000 {
+				if r.pass(1); !r.leads() {
+					t.Fatalf("seed %d, a group of %d, and the link down for %d ms while the client rested: a healthy leader left, for %v", seed, len(r.nodes), down, r.hosts[r.lead].Consensus().Lost)
+				}
+			}
+			r.close()
+			rooms++
+		}
+	}
+	t.Logf("%d times the link was down while the client rested, and the leader stayed", rooms)
+}
+
+// TestServiceHealthDST_TheFirstPacketIsLost has a leader with nothing wrong,
+// and a client that has no connection with it, because it begins or has rested
+// for half a minute. Its link is down for a moment when the first write goes
+// out, so that one goes out again after a second. The questions to the others
+// go out when the link is back, and they answer at once. The leader has to
+// stay.
+func TestServiceHealthDST_TheFirstPacketIsLost(t *testing.T) {
+	var served spread
+	for seed := uint64(1); seed <= min(reachSeeds(t, 20, 4), 200); seed++ {
+		for _, size := range []int{2, 3, 5} {
+			for _, down := range []int{20, 60, 150, 230} {
+				r := openRoom(t, seed, plan{size: size, paces: seed%2 == 0, more: int(seed*37) % timeoutMillis, tcp: true})
+				c := r.client()
+				w := c.writes(1, 100)
+				if rests := seed%4 == 0 && down == 150; rests {
+					r.until(1000, "a healthy group serves", func() bool { return w.first != 0 })
+					w.off = true
+					r.pass(31_000)
+					w.off = false
+				}
+				began := r.now
+				for _, id := range r.nodes {
+					c.link(id, true, true)
+				}
+				r.pass(down)
+				for _, id := range r.nodes {
+					c.link(id, false, false)
+				}
+				first := cluster.Tick(0) // when it is served
+				for range 4000 {
+					if r.pass(1); !r.leads() {
+						t.Fatalf("seed %d, a group of %d, and the link down for the first %d ms: a healthy leader left after %d, for %v", seed, size, down, r.now-began, r.hosts[r.lead].Consensus().Lost)
+					}
+					if first == 0 && w.last > began {
+						first = w.last
+					}
+				}
+				if first == 0 {
+					t.Fatalf("seed %d, a group of %d, and the link down for the first %d ms: the client is not served", seed, size, down)
+				}
+				served = append(served, int(first-began))
+				r.close()
+			}
+		}
+	}
+	t.Logf("%d clients with no connection, and the first packet lost: served in %v", len(served), served)
+}
+
+// TestServiceHealthDST_RestsAfterASilence has a client that does nothing for a
+// while after each operation. Its link is down for some seconds, and when it is
+// back the leader is the only node that the client does not hear. Each
+// operation ends before the leader has had its time to come back, so the client
+// has to go on from one to the next, until the leader leaves and it is served.
+func TestServiceHealthDST_RestsAfterASilence(t *testing.T) {
+	for _, pause := range []cluster.Tick{1, 50, 150, 1000, 6000} {
+		var served spread
+		for seed := uint64(1); seed <= min(reachSeeds(t, 6, 1), 100); seed++ {
+			for _, size := range []int{2, 3, 5} {
+				for _, silence := range []int{1000, 3000, 5000, 11_000} {
+					r := openRoom(t, seed, plan{size: size, more: int(seed*37) % timeoutMillis, tcp: true})
+					c := r.client()
+					w := c.writes(1, pause)
+					r.until(1000, "a healthy group serves", func() bool { return w.first != 0 })
+					for _, id := range r.nodes {
+						c.link(id, true, true)
+					}
+					r.pass(silence)
+					for _, id := range r.nodes {
+						c.link(id, id == r.lead, false)
+					}
+					back := r.now
+					served = append(served, r.until(40_000, fmt.Sprintf("the client is served, in a group of %d, after a silence of %d ms, with a pause of %d", size, silence, pause), func() bool { return w.last > back }))
+					r.close()
+				}
+			}
+		}
+		t.Logf("a pause of %d ms: %d clients were served in %v", pause, len(served), served)
+	}
+}
+
+// TestServiceHealthDST_OneCutWhileWritesWait has a leader with nothing wrong
+// that takes some time for each write, so there are always many on their way,
+// and a client whose link goes down once. It is back just after TCP tried again
+// in vain what the client had sent to the leader. So the first thing that comes
+// can be the answer to a write of before, over the other connection, while what
+// the client sends has to wait for as long again. The leader has to stay.
+func TestServiceHealthDST_OneCutWhileWritesWait(t *testing.T) {
+	const callers, after = 20, 6000
+	cuts, first := 0, 0
+	for seed := uint64(1); seed <= min(reachSeeds(t, 20, 2), 200); seed++ {
+		for _, takes := range []cluster.Tick{20, 40} { // milliseconds, and each write waits for the others
+			for _, again := range []cluster.Tick{800, 1600, 3200} { // what TCP waits for after that
+				r := openRoom(t, seed, plan{size: 3, more: int(seed*37) % timeoutMillis, tcp: true, takes: takes})
+				c, rng := r.client(), testRNG(seed<<13+uint64(again)+uint64(takes))
+				for n := range callers {
+					c.writes(uint64(n)+1, cluster.Tick(1+rng.IntN(100))) //nolint:gosec // milliseconds of the test
+				}
+				r.pass(1500 + rng.IntN(1000))
+				began := r.now
+				for _, id := range r.nodes {
+					c.link(id, true, true)
+				}
+				there, back := c.ways[way{c.id, r.lead}], c.ways[way{r.lead, c.id}]
+				r.until(6000, "TCP tries again in vain", func() bool { return len(there.held) > 0 && there.wait == again })
+				for _, id := range r.nodes {
+					c.link(id, false, false)
+				}
+				if back.next < there.next {
+					first++
+				}
+				down := r.now - began
+				for range after {
+					if r.pass(1); !r.leads() {
+						t.Fatalf("seed %d, writes that wait for some %d ms, a cut of %d: a healthy leader left, for %v", seed, callers*takes, down, r.hosts[r.lead].Consensus().Lost)
+					}
+				}
+				r.close()
+				cuts++
+			}
+		}
+	}
+	t.Logf("%d cuts, and in %d of them the answers came back first: the leader stayed", cuts, first)
+	if first < cuts/2 {
+		t.Errorf("the answers came back first in %d of %d cuts, want half of them", first, cuts)
+	}
+}
+
+// TestServiceHealthDST_AMuteLeaderAndABadLink has a leader that its client does
+// not hear, and a client whose own link goes down for a moment now and then.
+// After each of them every node has some time to come back. The leader has to
+// leave all the same, and the client has to be served.
+func TestServiceHealthDST_AMuteLeaderAndABadLink(t *testing.T) {
+	const servedIn = 30_000                       // milliseconds
+	for _, every := range []float64{1000, 3000} { // milliseconds between two of them, in the mean
+		var served spread
+		for seed := uint64(1); seed <= min(reachSeeds(t, 40, 6), 400); seed++ {
+			for _, size := range []int{2, 3} {
+				rng := testRNG(seed + 93_000)
+				r := openRoom(t, seed, plan{size: size, paces: seed%2 == 0, more: int(seed*37) % timeoutMillis, tcp: true})
+				c := r.client()
+				w := c.writes(1, 100)
+				r.until(1000, "a healthy group serves", func() bool { return w.first != 0 })
+				began, down := r.now, false
+				for w.last <= began && r.now < began+servedIn {
+					for _, id := range r.nodes {
+						c.link(id, down || id == r.lead, down)
+					}
+					millis := 1 + int(every*rng.ExpFloat64())
+					if down {
+						millis = 100 + rng.IntN(300)
+					}
+					for ; millis > 0 && w.last <= began; millis-- {
+						r.pass(1)
+					}
+					down = !down
+				}
+				if w.last <= began {
+					t.Errorf("seed %d, a group of %d, a link that goes down every %.0f ms: the client was not served in %d ms, and the leader that it does not hear leads: %t", seed, size, every, servedIn, r.leads())
+				}
+				served = append(served, int(w.last-began)) //nolint:gosec // milliseconds of the test
+				r.close()
+			}
+		}
+		t.Logf("the link goes down about every %.0f ms: %d clients were served in %v", every, len(served), served)
+	}
 }
 
 // TestServiceHealthDST_SlowLeaderIsNotMute has a leader whose answers to a
@@ -875,7 +1317,7 @@ func TestServiceHealthDST_OneFaultAtATime(t *testing.T) {
 // or of the other, or of both. The client writes to both and searches them, and
 // all of it has to be served.
 func TestServiceHealthDST_MuteLeadersOfTwoShards(t *testing.T) {
-	const servedIn = 1500 // milliseconds
+	const servedIn = 2100 // milliseconds
 	for _, muted := range [][]int{{0}, {1}, {0, 1}} {
 		var served spread
 		for seed := uint64(1); seed <= reachSeeds(t, 10, 2); seed++ {
